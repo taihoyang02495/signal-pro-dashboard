@@ -18,16 +18,12 @@ def handler():
     db_error = None
 
     try:
-        from lib.turso_db import get_client
-        client = get_client()
-        try:
-            rs = client.execute("SELECT 1")
-            if rs.rows and rs.rows[0][0] == 1:
-                db_status = "connected"
-            else:
-                db_status = "unexpected_response"
-        finally:
-            client.close()
+        from lib.turso_db import execute
+        rs = execute("SELECT 1")
+        if rs.rows and rs.rows[0][0] == 1:
+            db_status = "connected"
+        else:
+            db_status = "unexpected_response"
     except Exception as e:
         db_status = "error"
         db_error = str(e)

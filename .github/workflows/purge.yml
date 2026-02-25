@@ -23,7 +23,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install libsql_client
+        run: echo "No external dependencies needed (uses stdlib urllib)"
 
       - name: Purge old records
         run: python scripts/purge_old.py --days ${{ inputs.days || 180 }}

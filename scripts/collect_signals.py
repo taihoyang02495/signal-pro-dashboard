@@ -40,7 +40,7 @@ import pandas as pd
 import yfinance as yf
 
 from lib.turso_db import (
-    init_db, get_client,
+    init_db, execute,
     insert_snapshot, insert_inflection,
     insert_strategy_results, insert_trade_log,
     insert_collection_run, update_collection_run,
@@ -287,21 +287,21 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
 
 # ── DB insert helper (batches results from workers into Turso) ───────────
 
-def _insert_ticker_results(client, snapshot, inflection_list, strategy_rows,
+def _insert_ticker_results(snapshot, inflection_list, strategy_rows,
                            bh_row, trade_rows):
-    """Insert all results for one ticker into Turso via the shared client."""
-    insert_snapshot(client, snapshot)
+    """Insert all results for one ticker into Turso."""
+    insert_snapshot(snapshot)
 
     if strategy_rows:
-        insert_strategy_results(client, snapshot["date"], snapshot["ticker"],
+        insert_strategy_results(snapshot["date"], snapshot["ticker"],
                                 strategy_rows, bh_row)
 
     if trade_rows:
-        insert_trade_log(client, snapshot["date"], snapshot["ticker"],
+        insert_trade_log(snapshot["date"], snapshot["ticker"],
                          snapshot.get("best_strategy", ""), trade_rows)
 
     for infl in inflection_list:
-        insert_inflection(client, infl)
+        insert_inflection(infl)
 
 
 # ── Main collection logic ────────────────────────────────────────────────
@@ -313,12 +313,10 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     Returns (processed_count, failed_count, inflection_count).
     """
     log = logger or logging.getLogger("collect")
-    client = get_client()
     now_iso = time.strftime("%Y-%m-%d %H:%M:%S")
 
     # Record collection run
-    run_id = insert_collection_run(client, market, n_stocks)
-    client.close()
+    run_id = insert_collection_run(market, n_stocks)
 
     t0 = time.time()
 
@@ -392,10 +390,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     if not tickers:
         log.info(f"[{market}] All {skipped_count} tickers already collected today. Nothing to do.")
         elapsed = time.time() - t0
-        client = get_client()
-        update_collection_run(client, run_id, skipped_count, 0, 0, elapsed,
+        update_collection_run(run_id, skipped_count, 0, 0, elapsed,
                               status="completed (all skipped)")
-        client.close()
         write_progress(market, {
             "market": market, "status": "completed",
             "total": original_total, "processed": skipped_count,
@@ -438,9 +434,6 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         "elapsed": time.time() - t0,
     })
 
-    # Open a Turso client for main-process DB writes
-    client = get_client()
-
     futures = {}
     with ProcessPoolExecutor(max_workers=workers) as executor:
         for ticker in tickers:
@@ -461,7 +454,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     error_msg = result_tuple[2] if len(result_tuple) > 2 else "Unknown"
                     failed += 1
                     failed_list.append((ticker, error_msg))
-                    insert_failed_ticker(client, run_date, market, ticker, error_msg)
+                    insert_failed_ticker(run_date, market, ticker, error_msg)
                     log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} SKIPPED ({error_msg})")
                     # Update progress every 5 tickers to avoid excessive Turso writes
                     if (i + 1) % 5 == 0 or i == len(tickers) - 1:
@@ -489,7 +482,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     infl["collected_at"] = now_iso
 
                 # Insert into Turso
-                _insert_ticker_results(client, snapshot, inflection_list,
+                _insert_ticker_results(snapshot, inflection_list,
                                        strategy_rows, bh_row, trade_rows)
 
                 inflection_count += len(inflection_list)
@@ -513,10 +506,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             except Exception as e:
                 failed += 1
                 failed_list.append((ticker, str(e)[:200]))
-                insert_failed_ticker(client, run_date, market, ticker, str(e)[:200])
+                insert_failed_ticker(run_date, market, ticker, str(e)[:200])
                 log.error(f"[{market}] [{i+1}/{len(tickers)}] {ticker} ERROR: {e}")
-
-    client.close()
 
     # Phase 4: Retry failed tickers once (no bulk df -- re-download fresh)
     if failed_list:
@@ -527,7 +518,6 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             "failed": failed, "inflections": inflection_count,
             "elapsed": time.time() - t0,
         })
-        client = get_client()
         recovered = 0
         for ticker, _ in failed_list:
             try:
@@ -544,42 +534,35 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                         infl["market"] = market
                         infl["company_name"] = company_name
                         infl["collected_at"] = now_iso
-                    _insert_ticker_results(client, snapshot, inflection_list,
+                    _insert_ticker_results(snapshot, inflection_list,
                                            strategy_rows, bh_row, trade_rows)
-                    update_failed_ticker_retry(client, run_date, market, ticker, True)
+                    update_failed_ticker_retry(run_date, market, ticker, True)
                     inflection_count += len(inflection_list)
                     recovered += 1
                     processed += 1
                     failed -= 1
                     log.info(f"[{market}] Retry OK: {ticker}")
                 else:
-                    update_failed_ticker_retry(client, run_date, market, ticker, False)
+                    update_failed_ticker_retry(run_date, market, ticker, False)
                     log.info(f"[{market}] Retry FAIL: {ticker}")
             except Exception as e:
-                update_failed_ticker_retry(client, run_date, market, ticker, False)
+                update_failed_ticker_retry(run_date, market, ticker, False)
                 log.info(f"[{market}] Retry FAIL: {ticker} ({e})")
-        client.close()
         log.info(f"[{market}] Retry results: {recovered} recovered, "
                  f"{len(failed_list) - recovered} still failed")
 
     # Phase 5: Cleanup stale tickers from previous runs with different top-N
-    client = get_client()
-    try:
-        rs = client.execute(
-            "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [market])
-        trading_date = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
-        if trading_date:
-            stale = cleanup_stale_snapshots(client, trading_date, market, set(tickers))
-            if stale > 0:
-                log.info(f"[{market}] Cleaned {stale} stale tickers from previous runs")
-    finally:
-        client.close()
+    rs = execute(
+        "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [market])
+    trading_date = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
+    if trading_date:
+        stale = cleanup_stale_snapshots(trading_date, market, set(tickers))
+        if stale > 0:
+            log.info(f"[{market}] Cleaned {stale} stale tickers from previous runs")
 
     # Update collection run record
     elapsed = time.time() - t0
-    client = get_client()
-    update_collection_run(client, run_id, processed, failed, inflection_count, elapsed)
-    client.close()
+    update_collection_run(run_id, processed, failed, inflection_count, elapsed)
 
     # Write completed progress, then clear
     write_progress(market, {

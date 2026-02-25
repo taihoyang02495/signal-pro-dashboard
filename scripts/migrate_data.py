@@ -23,8 +23,7 @@ import time
 # ── Fix imports: add project root to sys.path so `lib.*` works ───────────
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import libsql_client
-from lib.turso_db import init_db, get_client
+from lib.turso_db import init_db, execute, execute_batch
 
 
 # ── Table definitions ────────────────────────────────────────────────────────
@@ -99,7 +98,7 @@ def _safe_value(v):
     return v
 
 
-def migrate_table(local_conn, turso_client, table_name, columns):
+def migrate_table(local_conn, table_name, columns):
     """Migrate a single table from local SQLite to Turso."""
     col_list = ", ".join(columns)
     placeholders = ", ".join("?" for _ in columns)
@@ -133,17 +132,17 @@ def migrate_table(local_conn, turso_client, table_name, columns):
     for batch_start in range(0, len(rows), BATCH_SIZE):
         batch = rows[batch_start:batch_start + BATCH_SIZE]
         stmts = [
-            libsql_client.Statement(insert_sql, [_safe_value(v) for v in row])
+            (insert_sql, [_safe_value(v) for v in row])
             for row in batch
         ]
-        turso_client.batch(stmts)
+        execute_batch(stmts)
         migrated += len(batch)
 
     print(f"done ({migrated} rows)")
     return migrated
 
 
-def verify_counts(local_conn, turso_client, table_name):
+def verify_counts(local_conn, table_name):
     """Verify row counts match between local and Turso."""
     # Check if table exists locally
     cursor = local_conn.execute(
@@ -155,7 +154,7 @@ def verify_counts(local_conn, turso_client, table_name):
     cursor = local_conn.execute(f"SELECT COUNT(*) FROM {table_name}")
     local_count = cursor.fetchone()[0]
 
-    rs = turso_client.execute(f"SELECT COUNT(*) FROM {table_name}")
+    rs = execute(f"SELECT COUNT(*) FROM {table_name}")
     turso_count = rs.rows[0][0] if rs.rows else 0
 
     return local_count, turso_count
@@ -222,21 +221,17 @@ def main():
     init_db()
     print("Schema ready.\n")
 
-    # Connect to Turso for batch operations
-    turso_client = get_client()
-
     print("=== Starting Migration ===\n")
     t0 = time.time()
     total_migrated = 0
 
     try:
         for table_name, columns in TABLES:
-            count = migrate_table(local_conn, turso_client, table_name, columns)
+            count = migrate_table(local_conn, table_name, columns)
             total_migrated += count
     except Exception as e:
         print(f"\nERROR during migration: {e}")
         local_conn.close()
-        turso_client.close()
         sys.exit(1)
 
     elapsed = time.time() - t0
@@ -245,7 +240,7 @@ def main():
     print(f"\n=== Verification ===\n")
     all_match = True
     for table_name, columns in TABLES:
-        local_count, turso_count = verify_counts(local_conn, turso_client, table_name)
+        local_count, turso_count = verify_counts(local_conn, table_name)
         status = "OK" if local_count == turso_count else "MISMATCH"
         if local_count != turso_count:
             all_match = False
@@ -254,7 +249,6 @@ def main():
             print(f"  {table_name}: local={local_count}, turso={turso_count} [{status}]")
 
     local_conn.close()
-    turso_client.close()
 
     print(f"\n=== Migration Summary ===")
     print(f"  Total rows migrated: {total_migrated}")
