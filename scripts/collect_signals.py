@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""
+collect_signals.py — Daily Signal Collection for Signal Pro Dashboard (Turso)
+==============================================================================
+Adapted from the local Signal Pro Batch version to run on GitHub Actions
+with Turso (LibSQL) as the database backend instead of local SQLite.
+
+Collects daily signal snapshots for US and KR stocks, stores in Turso.
+Scheduled via GitHub Actions cron or triggered manually.
+
+Usage:
+  python scripts/collect_signals.py --market US             # US only (default 250)
+  python scripts/collect_signals.py --market KR             # KR only (default 150)
+  python scripts/collect_signals.py --market US --n 200     # Custom count
+  python scripts/collect_signals.py --market KR --force     # Force re-collection
+  python scripts/collect_signals.py --market US --workers 3 # Fewer workers
+
+Environment:
+  TURSO_DATABASE_URL  — Turso database URL (required)
+  TURSO_AUTH_TOKEN    — Turso auth token (required)
+"""
+
+import sys
+import os
+
+# ── Fix imports: add project root to sys.path so `lib.*` works ───────────
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import argparse
+import time
+import logging
+import warnings
+from datetime import date, timedelta
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+from lib.turso_db import (
+    init_db, get_client,
+    insert_snapshot, insert_inflection,
+    insert_strategy_results, insert_trade_log,
+    insert_collection_run, update_collection_run,
+    purge_old_records,
+    acquire_collection_lock, release_collection_lock,
+    cleanup_stale_locks,
+    write_progress, clear_progress,
+    insert_failed_ticker, update_failed_ticker_retry,
+    get_collected_tickers,
+    save_market_caps, load_cached_market_caps,
+    cleanup_stale_snapshots,
+)
+from lib.signal_pro import process_ticker
+from lib.batch_signal import (
+    compute_signal_series, detect_transitions,
+    _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
+)
+from lib.universe_builder import get_universe
+
+
+# ── Constants ────────────────────────────────────────────────────────────────
+
+_DEFAULT_WORKERS = 5  # Conservative for GitHub Actions runner (2 vCPU)
+
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+
+def setup_logging():
+    logger = logging.getLogger("collect")
+    logger.setLevel(logging.INFO)
+
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s",
+                            datefmt="%Y-%m-%d %H:%M:%S")
+
+    # Console handler only (no file on GitHub Actions)
+    ch = logging.StreamHandler()
+    ch.setFormatter(fmt)
+    logger.addHandler(ch)
+
+    return logger
+
+
+# ── Bulk OHLCV download ─────────────────────────────────────────────────────
+
+def _bulk_download_ohlcv(tickers, start_date, end_date, batch_size=50, logger=None):
+    """
+    Download OHLCV data for all tickers in bulk batches via yf.download().
+    Returns dict mapping ticker -> DataFrame with [Open, High, Low, Close, Volume].
+    Tickers that fail are silently omitted (process_ticker will fallback to individual download).
+    """
+    log = logger or logging.getLogger("collect")
+    all_dfs = {}
+    batches = [tickers[i:i + batch_size] for i in range(0, len(tickers), batch_size)]
+
+    for batch_idx, batch in enumerate(batches):
+        log.info(f"  Downloading OHLCV batch {batch_idx + 1}/{len(batches)} "
+                 f"({len(batch)} tickers)...")
+        try:
+            if len(batch) == 1:
+                data = yf.download(batch[0], start=start_date, end=end_date,
+                                   auto_adjust=True, progress=False)
+                if not data.empty:
+                    data.columns = (data.columns.get_level_values(0)
+                                    if isinstance(data.columns, pd.MultiIndex)
+                                    else data.columns)
+                    df = data[["Open", "High", "Low", "Close", "Volume"]].dropna().copy()
+                    if len(df) > 0:
+                        all_dfs[batch[0]] = df
+            else:
+                data = yf.download(batch, start=start_date, end=end_date,
+                                   auto_adjust=True, progress=False, threads=True)
+                if data.empty:
+                    continue
+                for ticker in batch:
+                    try:
+                        ticker_df = data.xs(ticker, level="Ticker", axis=1)
+                        ticker_df = ticker_df[["Open", "High", "Low", "Close", "Volume"]].dropna().copy()
+                        if len(ticker_df) > 0:
+                            all_dfs[ticker] = ticker_df
+                    except (KeyError, TypeError):
+                        pass
+        except Exception as e:
+            log.warning(f"  Bulk download batch {batch_idx + 1} error: {e}")
+
+    log.info(f"  Bulk download complete: {len(all_dfs)}/{len(tickers)} tickers cached")
+    return all_dfs
+
+
+# ── Core worker (top-level function for pickling) ───────────────────────────
+
+def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
+                        market_cap=None, df=None):
+    """
+    Process a single ticker and extract all needed data.
+    Returns 6-tuple: (ticker, snapshot_dict, inflection_list,
+                       strategy_rows, bh_row, trade_rows)
+    or on error: (ticker, None, error_msg, None, None, None).
+    All data is plain dicts/lists -- no pandas objects -- safe for cross-process return.
+    market_cap: pre-fetched market cap (avoids redundant yfinance call).
+    df: pre-fetched OHLCV DataFrame (avoids redundant yf.download call).
+    """
+    try:
+        # Use /tmp for any chart output (GitHub Actions runner)
+        output_dir = "/tmp/signal_reports"
+        os.makedirs(output_dir, exist_ok=True)
+
+        result = process_ticker(
+            ticker=ticker,
+            initial_cash=100_000,
+            start_date=start_date,
+            end_date=end_date,
+            output_dir=output_dir,
+            verbose=False,
+            generate_charts=False,
+            df=df,
+        )
+        if result is None:
+            return (ticker, None, "Insufficient data", None, None, None)
+
+        signal = _map_signal(result.get("signal", ""))
+        best = result.get("best", {})
+        snap = result.get("indicator_snapshot", {})
+        dur = result.get("signal_duration", {})
+        last_date = result.get("last_date")
+        row_date = last_date.strftime("%Y-%m-%d") if last_date else end_date
+
+        # ── Snapshot (enhanced with full indicators) ─────────────────────
+        snapshot = {
+            "date": row_date,
+            "ticker": ticker,
+            "signal": signal,
+            "close_price": result.get("close"),
+            "best_strategy": best.get("label"),
+            "score": best.get("score", best.get("composite_score")),
+            "cagr": best.get("cagr"),
+            "sharpe": best.get("sharpe"),
+            "sortino": best.get("sortino"),
+            "max_dd": best.get("max_dd"),
+            "win_rate": best.get("win_rate"),
+            "current_signal_days": dur.get("current_signal_days"),
+            "current_signal_type": dur.get("current_signal_type"),
+            "avg_hold_days": dur.get("avg_hold_days"),
+            "avg_out_days": dur.get("avg_out_days"),
+            "min_hold_days": dur.get("min_hold_days"),
+            "max_hold_days": dur.get("max_hold_days"),
+            "rsi": snap.get("rsi"),
+            "adx": snap.get("adx"),
+            "pdi": snap.get("pdi"),
+            "mdi": snap.get("mdi"),
+            "macd": snap.get("macd"),
+            "macd_signal": snap.get("macd_signal"),
+            "macd_direction": snap.get("macd_direction"),
+            "ema20": snap.get("ema20"),
+            "ema50": snap.get("ema50"),
+            "ema200": snap.get("ema200"),
+            "ema_state": snap.get("ema_state"),
+            "obv_above_ema": snap.get("obv_above_ema"),
+            "roc21": snap.get("roc21"),
+            "williams_r": snap.get("williams_r"),
+            "stochrsi_k": snap.get("stochrsi_k"),
+            "stochrsi_d": snap.get("stochrsi_d"),
+        }
+
+        # Use pre-fetched market cap (from Phase 1)
+        snapshot["market_cap"] = market_cap
+
+        # ── All 12 strategy results (plain dicts) ───────────────────────
+        strategy_rows = []
+        for rank_idx, r in enumerate(result.get("results", [])):
+            pf = r.get("profit_factor")
+            if isinstance(pf, float) and (pf != pf or pf == float('inf')):
+                pf = None  # NaN or inf -> None
+            strategy_rows.append({
+                "strategy_label": r["label"],
+                "strategy_rank": rank_idx + 1,
+                "score": r.get("score"),
+                "cagr": r.get("cagr"),
+                "sharpe": r.get("sharpe"),
+                "sortino": r.get("sortino"),
+                "calmar": r.get("calmar"),
+                "max_dd": r.get("max_dd"),
+                "win_rate": r.get("win_rate"),
+                "n_trades": r.get("n_trades"),
+                "total_ret": r.get("total_ret"),
+                "profit_factor": pf,
+                "expectancy": r.get("expectancy"),
+                "avg_win": r.get("avg_win"),
+                "avg_loss": r.get("avg_loss"),
+                "final_equity": r.get("final_equity"),
+            })
+
+        # ── Buy & Hold benchmark ────────────────────────────────────────
+        bh = result.get("bh", {})
+        bh_row = {
+            "cagr": bh.get("cagr"),
+            "sharpe": bh.get("sharpe"),
+            "sortino": bh.get("sortino"),
+            "calmar": bh.get("calmar"),
+            "max_dd": bh.get("max_dd"),
+            "n_trades": bh.get("n_trades", 1),
+            "total_ret": bh.get("total_ret"),
+            "final_equity": bh.get("final_equity"),
+        } if bh else None
+
+        # ── Trade log for best strategy only ────────────────────────────
+        trade_rows = []
+        trade_df = best.get("trades")
+        if trade_df is not None and len(trade_df):
+            for _, t in trade_df.iterrows():
+                td = t["date"]
+                pnl_val = t.get("pnl")
+                if pnl_val is not None and isinstance(pnl_val, float) and pnl_val != pnl_val:
+                    pnl_val = None
+                trade_rows.append({
+                    "trade_date": td.strftime("%Y-%m-%d") if hasattr(td, "strftime") else str(td),
+                    "action": t["action"],
+                    "price": float(t["price"]) if t["price"] is not None else None,
+                    "shares": int(t["shares"]) if t["shares"] is not None else None,
+                    "pnl": float(pnl_val) if pnl_val is not None else None,
+                })
+
+        # ── Detect inflections ──────────────────────────────────────────
+        signal_series = compute_signal_series(result, lookback_days=lookback)
+        transitions = detect_transitions(signal_series)
+        inflection_list = []
+        for trans_date, from_sig, to_sig in transitions:
+            inflection_list.append({
+                "date": trans_date.strftime("%Y-%m-%d") if hasattr(trans_date, "strftime") else str(trans_date),
+                "ticker": ticker,
+                "from_signal": from_sig,
+                "to_signal": to_sig,
+                "close_price": result.get("close"),
+                "best_strategy": best.get("label"),
+                "score": best.get("score", best.get("composite_score")),
+                "rsi": snap.get("rsi"),
+                "adx": snap.get("adx"),
+                "macd": snap.get("macd"),
+            })
+
+        return (ticker, snapshot, inflection_list, strategy_rows, bh_row, trade_rows)
+    except Exception as e:
+        return (ticker, None, str(e)[:200], None, None, None)
+
+
+# ── DB insert helper (batches results from workers into Turso) ───────────
+
+def _insert_ticker_results(client, snapshot, inflection_list, strategy_rows,
+                           bh_row, trade_rows):
+    """Insert all results for one ticker into Turso via the shared client."""
+    insert_snapshot(client, snapshot)
+
+    if strategy_rows:
+        insert_strategy_results(client, snapshot["date"], snapshot["ticker"],
+                                strategy_rows, bh_row)
+
+    if trade_rows:
+        insert_trade_log(client, snapshot["date"], snapshot["ticker"],
+                         snapshot.get("best_strategy", ""), trade_rows)
+
+    for infl in inflection_list:
+        insert_inflection(client, infl)
+
+
+# ── Main collection logic ────────────────────────────────────────────────
+
+def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
+                   workers=5, logger=None, force=False):
+    """
+    Collect daily signal data for one market.
+    Returns (processed_count, failed_count, inflection_count).
+    """
+    log = logger or logging.getLogger("collect")
+    client = get_client()
+    now_iso = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    # Record collection run
+    run_id = insert_collection_run(client, market, n_stocks)
+    client.close()
+
+    t0 = time.time()
+
+    # Phase 1: Get market caps (from Turso cache or yfinance via universe_builder)
+    cached_mcaps, cache_age_h = load_cached_market_caps(market, max_age_days=7)
+
+    if cached_mcaps and len(cached_mcaps) >= n_stocks:
+        log.info(f"[{market}] Using cached market caps ({len(cached_mcaps)} tickers, "
+                 f"{cache_age_h:.1f}h old)")
+        write_progress(market, {
+            "market": market, "status": "preparing",
+            "phase": "Loading cached market caps...",
+            "total": n_stocks, "processed": 0,
+            "failed": 0, "inflections": 0,
+            "current_ticker": "", "current_index": 0,
+            "elapsed": time.time() - t0,
+        })
+        sorted_tickers = sorted(cached_mcaps.items(), key=lambda x: x[1], reverse=True)
+        tickers = [t[0] for t in sorted_tickers[:n_stocks]]
+        mcap_dict = cached_mcaps
+    else:
+        reason = "stale/missing cache" if not cached_mcaps else f"only {len(cached_mcaps)} cached"
+        log.info(f"[{market}] Fetching top {n_stocks} stocks by market cap ({reason})...")
+        write_progress(market, {
+            "market": market, "status": "preparing",
+            "phase": "Fetching market caps via universe builder...",
+            "total": n_stocks, "processed": 0,
+            "failed": 0, "inflections": 0,
+            "current_ticker": "", "current_index": 0,
+            "elapsed": time.time() - t0,
+        })
+
+        # Use universe_builder which handles yfinance market cap fetching
+        universe = get_universe(market)
+        all_tickers = universe["tickers"][:n_stocks]
+        mcap_dict = universe.get("market_caps", {})
+
+        # If universe_builder returned market caps, cache them in Turso
+        if mcap_dict:
+            save_market_caps(mcap_dict, market)
+            log.info(f"[{market}] Market caps cached ({len(mcap_dict)} tickers)")
+
+        tickers = all_tickers
+
+    log.info(f"[{market}] Got {len(tickers)} tickers ({len(mcap_dict)} valid market caps).")
+
+    end_date = date.today().strftime("%Y-%m-%d")
+    start_date = (date.today() - timedelta(days=int(years * 365.25))).strftime("%Y-%m-%d")
+
+    processed = 0
+    failed = 0
+    inflection_count = 0
+    failed_list = []  # (ticker, error_msg) for retry
+
+    run_date = date.today().strftime("%Y-%m-%d")
+
+    # ── Incremental: skip tickers already collected today (unless --force) ──
+    skipped_count = 0
+    if not force:
+        already_done = get_collected_tickers(run_date, market)
+        if already_done:
+            skipped_tickers = [t for t in tickers if t in already_done]
+            tickers = [t for t in tickers if t not in already_done]
+            skipped_count = len(skipped_tickers)
+            if skipped_count:
+                log.info(f"[{market}] Skipping {skipped_count} already-collected tickers "
+                         f"(use --force to re-collect)")
+
+    original_total = len(tickers) + skipped_count
+
+    if not tickers:
+        log.info(f"[{market}] All {skipped_count} tickers already collected today. Nothing to do.")
+        elapsed = time.time() - t0
+        client = get_client()
+        update_collection_run(client, run_id, skipped_count, 0, 0, elapsed,
+                              status="completed (all skipped)")
+        client.close()
+        write_progress(market, {
+            "market": market, "status": "completed",
+            "total": original_total, "processed": skipped_count,
+            "failed": 0, "inflections": 0,
+            "elapsed": elapsed,
+        })
+        time.sleep(1)
+        clear_progress(market)
+        return skipped_count, 0, 0
+
+    # Phase 2: Build company name cache
+    name_cache = {}
+    if market == "US":
+        name_cache = dict(US_COMPANY_NAMES)
+    elif market == "KR":
+        name_cache = dict(KR_COMPANY_NAMES)
+
+    # Phase 2.5: Bulk OHLCV download
+    log.info(f"[{market}] Bulk downloading OHLCV data for {len(tickers)} tickers...")
+    write_progress(market, {
+        "market": market, "status": "preparing",
+        "phase": f"Downloading price data ({len(tickers)} tickers)...",
+        "total": original_total, "processed": 0,
+        "failed": 0, "inflections": 0,
+        "current_ticker": "", "current_index": 0,
+        "elapsed": time.time() - t0,
+    })
+    ohlcv_cache = _bulk_download_ohlcv(tickers, start_date, end_date, logger=log)
+    log.info(f"[{market}] OHLCV cache: {len(ohlcv_cache)}/{len(tickers)} tickers ready")
+
+    # Phase 3: Process tickers in parallel
+    # Workers return result dicts; main process inserts into Turso.
+    log.info(f"[{market}] Starting parallel processing (workers={workers})...")
+    write_progress(market, {
+        "market": market, "status": "running",
+        "phase": "Starting workers...",
+        "total": original_total, "processed": skipped_count,
+        "failed": 0, "inflections": 0,
+        "current_ticker": "", "current_index": 0,
+        "elapsed": time.time() - t0,
+    })
+
+    # Open a Turso client for main-process DB writes
+    client = get_client()
+
+    futures = {}
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        for ticker in tickers:
+            future = executor.submit(
+                _process_one_ticker, ticker, start_date, end_date, cash, lookback,
+                market_cap=mcap_dict.get(ticker),
+                df=ohlcv_cache.get(ticker),
+            )
+            futures[future] = ticker
+
+        for i, future in enumerate(as_completed(futures)):
+            ticker = futures[future]
+            try:
+                result_tuple = future.result()
+
+                # Error case: (ticker, None, error_msg, ...)
+                if result_tuple[1] is None:
+                    error_msg = result_tuple[2] if len(result_tuple) > 2 else "Unknown"
+                    failed += 1
+                    failed_list.append((ticker, error_msg))
+                    insert_failed_ticker(client, run_date, market, ticker, error_msg)
+                    log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} SKIPPED ({error_msg})")
+                    # Update progress every 5 tickers to avoid excessive Turso writes
+                    if (i + 1) % 5 == 0 or i == len(tickers) - 1:
+                        write_progress(market, {
+                            "market": market, "status": "running",
+                            "total": original_total,
+                            "processed": processed + skipped_count,
+                            "failed": failed, "inflections": inflection_count,
+                            "current_ticker": ticker, "current_index": i + 1,
+                            "elapsed": time.time() - t0,
+                        })
+                    continue
+
+                # Success: unpack results
+                _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
+
+                company_name = name_cache.get(ticker)
+                snapshot["market"] = market
+                snapshot["company_name"] = company_name
+                snapshot["collected_at"] = now_iso
+
+                for infl in inflection_list:
+                    infl["market"] = market
+                    infl["company_name"] = company_name
+                    infl["collected_at"] = now_iso
+
+                # Insert into Turso
+                _insert_ticker_results(client, snapshot, inflection_list,
+                                       strategy_rows, bh_row, trade_rows)
+
+                inflection_count += len(inflection_list)
+                processed += 1
+                signal = snapshot["signal"]
+                flips = len(inflection_list)
+                log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} done -- {signal}"
+                         + (f" ({flips} flips)" if flips else ""))
+
+                # Update progress every 5 tickers
+                if (i + 1) % 5 == 0 or i == len(tickers) - 1:
+                    write_progress(market, {
+                        "market": market, "status": "running",
+                        "total": original_total,
+                        "processed": processed + skipped_count,
+                        "failed": failed, "inflections": inflection_count,
+                        "current_ticker": ticker, "current_index": i + 1,
+                        "elapsed": time.time() - t0,
+                    })
+
+            except Exception as e:
+                failed += 1
+                failed_list.append((ticker, str(e)[:200]))
+                insert_failed_ticker(client, run_date, market, ticker, str(e)[:200])
+                log.error(f"[{market}] [{i+1}/{len(tickers)}] {ticker} ERROR: {e}")
+
+    client.close()
+
+    # Phase 4: Retry failed tickers once (no bulk df -- re-download fresh)
+    if failed_list:
+        log.info(f"[{market}] Retrying {len(failed_list)} failed tickers...")
+        write_progress(market, {
+            "market": market, "status": "retrying",
+            "total": original_total, "processed": processed + skipped_count,
+            "failed": failed, "inflections": inflection_count,
+            "elapsed": time.time() - t0,
+        })
+        client = get_client()
+        recovered = 0
+        for ticker, _ in failed_list:
+            try:
+                result_tuple = _process_one_ticker(
+                    ticker, start_date, end_date, cash, lookback,
+                    market_cap=mcap_dict.get(ticker))
+                if result_tuple[1] is not None:
+                    _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
+                    company_name = name_cache.get(ticker)
+                    snapshot["market"] = market
+                    snapshot["company_name"] = company_name
+                    snapshot["collected_at"] = now_iso
+                    for infl in inflection_list:
+                        infl["market"] = market
+                        infl["company_name"] = company_name
+                        infl["collected_at"] = now_iso
+                    _insert_ticker_results(client, snapshot, inflection_list,
+                                           strategy_rows, bh_row, trade_rows)
+                    update_failed_ticker_retry(client, run_date, market, ticker, True)
+                    inflection_count += len(inflection_list)
+                    recovered += 1
+                    processed += 1
+                    failed -= 1
+                    log.info(f"[{market}] Retry OK: {ticker}")
+                else:
+                    update_failed_ticker_retry(client, run_date, market, ticker, False)
+                    log.info(f"[{market}] Retry FAIL: {ticker}")
+            except Exception as e:
+                update_failed_ticker_retry(client, run_date, market, ticker, False)
+                log.info(f"[{market}] Retry FAIL: {ticker} ({e})")
+        client.close()
+        log.info(f"[{market}] Retry results: {recovered} recovered, "
+                 f"{len(failed_list) - recovered} still failed")
+
+    # Phase 5: Cleanup stale tickers from previous runs with different top-N
+    client = get_client()
+    try:
+        rs = client.execute(
+            "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [market])
+        trading_date = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
+        if trading_date:
+            stale = cleanup_stale_snapshots(client, trading_date, market, set(tickers))
+            if stale > 0:
+                log.info(f"[{market}] Cleaned {stale} stale tickers from previous runs")
+    finally:
+        client.close()
+
+    # Update collection run record
+    elapsed = time.time() - t0
+    client = get_client()
+    update_collection_run(client, run_id, processed, failed, inflection_count, elapsed)
+    client.close()
+
+    # Write completed progress, then clear
+    write_progress(market, {
+        "market": market, "status": "completed",
+        "total": original_total, "processed": processed + skipped_count,
+        "failed": failed, "inflections": inflection_count,
+        "elapsed": elapsed,
+    })
+    time.sleep(1)
+    clear_progress(market)
+
+    if skipped_count:
+        log.info(f"[{market}] Complete: {processed} processed, {skipped_count} skipped, "
+                 f"{failed} failed, {inflection_count} inflections, {elapsed:.1f}s")
+    else:
+        log.info(f"[{market}] Complete: {processed} processed, {failed} failed, "
+                 f"{inflection_count} inflections, {elapsed:.1f}s")
+
+    return processed + skipped_count, failed, inflection_count
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Daily Signal Collection (Turso / GitHub Actions)")
+    parser.add_argument("--market", type=str, required=True,
+                        choices=["US", "KR", "us", "kr"],
+                        help="Market to collect (required)")
+    parser.add_argument("--n", type=int, default=None,
+                        help="Number of tickers (default: 250 for US, 150 for KR)")
+    parser.add_argument("--years", type=float, default=3,
+                        help="Backtest years (default: 3)")
+    parser.add_argument("--lookback", type=int, default=10,
+                        help="Lookback days for inflections (default: 10)")
+    parser.add_argument("--workers", type=int, default=_DEFAULT_WORKERS,
+                        help=f"Parallel workers (default: {_DEFAULT_WORKERS})")
+    parser.add_argument("--force", action="store_true",
+                        help="Force re-collection (ignore incremental cache)")
+    args = parser.parse_args()
+
+    logger = setup_logging()
+    market = args.market.upper()
+
+    # Default ticker counts per market
+    if args.n is None:
+        n_stocks = 250 if market == "US" else 150
+    else:
+        n_stocks = args.n
+
+    # Validate env vars
+    if not os.environ.get("TURSO_DATABASE_URL"):
+        logger.error("TURSO_DATABASE_URL not set. Exiting.")
+        sys.exit(1)
+    if not os.environ.get("TURSO_AUTH_TOKEN"):
+        logger.error("TURSO_AUTH_TOKEN not set. Exiting.")
+        sys.exit(1)
+
+    # Initialize DB schema
+    init_db()
+
+    # Clean stale locks before attempting acquisition
+    cleaned = cleanup_stale_locks(max_age_hours=2)
+    if cleaned:
+        logger.info(f"Cleaned stale locks: {cleaned}")
+
+    # Acquire lock
+    if not acquire_collection_lock(market, locked_by="github-actions", ttl_minutes=120):
+        logger.error(f"[{market}] Collection already in progress. Exiting.")
+        sys.exit(1)
+
+    try:
+        logger.info(f"=== Signal Collection Started ({market}, n={n_stocks}) ===")
+
+        p, f, i = collect_market(
+            market, n_stocks, args.years, args.lookback,
+            workers=args.workers, logger=logger, force=args.force,
+        )
+
+        # Auto-purge old records
+        deleted = purge_old_records(days=180)
+        if deleted > 0:
+            logger.info(f"Purged {deleted} records older than 6 months")
+
+        logger.info(f"=== Collection Complete: {p} processed, "
+                     f"{f} failed, {i} inflections ===")
+
+        # Exit with error code if too many failures
+        if f > p * 0.5 and p > 0:
+            logger.warning(f"High failure rate: {f}/{p+f}. Exiting with code 1.")
+            sys.exit(1)
+
+    finally:
+        release_collection_lock(market)
+        clear_progress(market)
+
+
+if __name__ == "__main__":
+    main()

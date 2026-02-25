@@ -1,0 +1,32 @@
+name: Purge Old Records
+
+on:
+  schedule:
+    # Weekly on Sunday midnight UTC
+    - cron: '0 0 * * 0'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Delete records older than N days'
+        type: number
+        default: 180
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install libsql_client
+
+      - name: Purge old records
+        run: python scripts/purge_old.py --days ${{ inputs.days || 180 }}
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}

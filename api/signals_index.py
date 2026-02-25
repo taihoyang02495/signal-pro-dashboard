@@ -1,0 +1,1133 @@
+"""
+signals_index.py — GET / (also GET /signals)
+Serves the Signals DB page HTML.
+"""
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from flask import Flask
+
+app = Flask(__name__)
+
+PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Signal Pro — Signals DB</title>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #0d1117; color: #e0e0e0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+        }
+        .toolbar {
+            background: #161b22; border-bottom: 1px solid #2a3a5e;
+            padding: 12px 24px; display: flex; align-items: center;
+            justify-content: space-between; position: sticky; top: 0; z-index: 100;
+        }
+        .toolbar h1 { font-size: 18px; color: #58a6ff; font-weight: 700; letter-spacing: 1px; }
+        .toolbar-right { display: flex; align-items: center; gap: 12px; }
+        .btn {
+            background: #238636; color: #fff; border: none; padding: 8px 16px;
+            border-radius: 6px; font-size: 13px; font-weight: 600;
+            cursor: pointer; transition: background 0.2s;
+        }
+        .btn:hover { background: #2ea043; }
+        .btn:disabled { background: #21262d; color: #666; cursor: not-allowed; }
+        .btn-outline {
+            background: transparent; border: 1px solid #2a3a5e; color: #aaa;
+            padding: 8px 16px; border-radius: 6px; font-size: 13px;
+            font-weight: 600; cursor: pointer; text-decoration: none;
+        }
+        .btn-outline:hover { border-color: #58a6ff; color: #58a6ff; }
+        .btn-sm { padding: 4px 10px; font-size: 11px; }
+        .btn-active { background: #58a6ff; color: #fff; border-color: #58a6ff; }
+
+        /* Filter bar */
+        .filter-bar {
+            background: #161b22; border-bottom: 1px solid #2a3a5e;
+            padding: 10px 24px; display: flex; align-items: center; gap: 16px;
+            flex-wrap: wrap;
+        }
+        .filter-bar label { color: #aaa; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+        .filter-bar input, .filter-bar select {
+            background: #0d1117; border: 1px solid #2a3a5e; color: #e0e0e0;
+            padding: 4px 8px; border-radius: 4px; font-size: 12px;
+        }
+        .filter-bar .flip-toggle {
+            color: #e0e0e0; font-size: 12px; cursor: pointer;
+            display: flex; align-items: center; gap: 6px;
+            background: #1a2332; padding: 4px 10px; border-radius: 4px;
+            border: 1px solid #2a3a5e;
+        }
+        .filter-bar .flip-toggle input { width: auto; margin: 0; cursor: pointer; }
+
+        /* View tabs */
+        .view-tabs {
+            padding: 10px 24px 0; display: flex; gap: 0;
+            border-bottom: 1px solid #2a3a5e;
+        }
+        .view-tab {
+            padding: 8px 20px; cursor: pointer; color: #888;
+            font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
+            transition: all 0.2s;
+        }
+        .view-tab:hover { color: #e0e0e0; }
+        .view-tab.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+
+        /* Status bar */
+        .status-bar {
+            padding: 8px 24px; display: flex; align-items: center; gap: 16px;
+            font-size: 12px; color: #666; border-bottom: 1px solid #1a2a44;
+        }
+        .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+        .status-dot.idle { background: #666; }
+        .status-dot.running { background: #f0883e; animation: pulse 1s infinite; }
+        .status-dot.ok { background: #238636; }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+        /* Content views */
+        .view-content { padding: 16px 24px; display: none; }
+        .view-content.active { display: block; }
+
+        /* Table */
+        .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .data-table th {
+            background: #161b22; color: #8b949e; padding: 8px 10px;
+            text-align: left; border-bottom: 1px solid #2a3a5e;
+            cursor: pointer; white-space: nowrap; position: sticky; top: 0;
+        }
+        .data-table th:hover { color: #58a6ff; }
+        .data-table td { padding: 6px 10px; border-bottom: 1px solid #1a2a44; white-space: nowrap; }
+        .data-table tr:hover { background: #161b22; }
+        .signal-badge {
+            font-weight: bold; padding: 2px 8px; border-radius: 4px;
+            font-size: 11px; display: inline-block;
+        }
+        .signal-buy { color: #00e676; border: 1px solid #00e676; }
+        .signal-sell { color: #ff1744; border: 1px solid #ff1744; }
+
+        /* Timeline grid */
+        .timeline-container { overflow-x: auto; }
+        .timeline-grid { border-collapse: collapse; font-size: 11px; }
+        .timeline-grid th { background: #161b22; color: #8b949e; padding: 4px 6px; text-align: center; position: sticky; top: 0; }
+        .timeline-grid td { padding: 2px; text-align: center; }
+        .timeline-grid .ticker-cell { text-align: left; padding: 4px 8px; color: #aaa; white-space: nowrap; position: sticky; left: 0; background: #0d1117; z-index: 1; }
+        .timeline-cell {
+            width: 22px; height: 22px; border-radius: 3px; display: inline-block;
+            margin: 1px;
+        }
+        .cell-buy { background: #00e676; }
+        .cell-sell { background: #ff1744; }
+        .cell-empty { background: #21262d; }
+        .cell-flip { box-shadow: 0 0 0 2px #f0883e; }
+
+        /* Detail view */
+        .detail-search { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+        .detail-search input {
+            background: #0d1117; border: 1px solid #2a3a5e; color: #e0e0e0;
+            padding: 8px 14px; border-radius: 6px; font-size: 14px; width: 260px;
+        }
+        .detail-header {
+            background: #161b22; border: 1px solid #2a3a5e; border-radius: 8px;
+            padding: 16px 20px; margin-bottom: 16px; display: flex; gap: 24px;
+            align-items: center; flex-wrap: wrap;
+        }
+        .detail-header .ticker-name { font-size: 22px; font-weight: 700; color: #58a6ff; }
+        .detail-header .company { color: #888; font-size: 13px; }
+        .detail-stat { text-align: center; }
+        .detail-stat .val { font-size: 18px; font-weight: 700; }
+        .detail-stat .lbl { font-size: 11px; color: #888; }
+        #detail-chart { width: 100%; height: 400px; margin-bottom: 16px; }
+        .detail-section-title { font-size: 14px; font-weight: 600; color: #8b949e; margin: 16px 0 8px; }
+
+        /* Empty state */
+        .empty-msg { text-align: center; padding: 80px 24px; color: #666; }
+        .empty-msg h3 { color: #888; margin-bottom: 8px; }
+
+        /* Autocomplete */
+        .autocomplete-list {
+            position: absolute; background: #161b22; border: 1px solid #2a3a5e;
+            border-radius: 6px; max-height: 200px; overflow-y: auto; z-index: 200;
+            display: none;
+        }
+        .autocomplete-list div {
+            padding: 6px 12px; cursor: pointer; font-size: 13px;
+        }
+        .autocomplete-list div:hover { background: #21262d; }
+
+        /* Row count */
+        .row-count { color: #666; font-size: 12px; margin-bottom: 8px; }
+
+        /* Progress bars */
+        .market-progress { margin-bottom: 8px; }
+        .market-progress:last-child { margin-bottom: 0; }
+        .market-progress-label {
+            display: flex; justify-content: space-between; align-items: center;
+            font-size: 12px; color: #8b949e; margin-bottom: 4px;
+        }
+        .market-progress-bar-bg {
+            background: #21262d; border-radius: 6px; height: 20px; overflow: hidden;
+        }
+        .market-progress-bar {
+            height: 100%; background: linear-gradient(90deg, #238636, #58a6ff);
+            border-radius: 6px; transition: width 0.5s ease;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 10px; font-weight: 600; color: #fff; min-width: 0;
+        }
+        .market-progress-bar.indeterminate {
+            width: 30% !important;
+            animation: indeterminate 1.5s ease-in-out infinite;
+        }
+        @keyframes indeterminate {
+            0% { margin-left: 0; }
+            50% { margin-left: 70%; }
+            100% { margin-left: 0; }
+        }
+        .market-progress-eta { font-size: 11px; color: #666; margin-top: 2px; }
+
+        /* Health Dashboard Panel */
+        .health-panel { background: #161b22; border-bottom: 1px solid #2a3a5e; padding: 8px 24px; }
+        .health-panel-header {
+            display: flex; justify-content: space-between; align-items: center;
+            cursor: pointer; user-select: none;
+        }
+        .health-panel-header h3 {
+            font-size: 13px; color: #8b949e; font-weight: 600;
+            display: flex; align-items: center; gap: 8px; margin: 0;
+        }
+        .health-toggle { color: #666; font-size: 12px; transition: transform 0.2s; }
+        .health-grid {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 10px; margin-top: 10px;
+        }
+        .health-card {
+            background: #0d1117; border: 1px solid #1a2a44; border-radius: 8px; padding: 10px;
+        }
+        .health-card .hc-title {
+            font-size: 10px; color: #666; text-transform: uppercase;
+            letter-spacing: 0.5px; margin-bottom: 4px;
+        }
+        .health-card .hc-value { font-size: 18px; font-weight: 700; }
+        .health-card .hc-detail { font-size: 11px; color: #666; margin-top: 3px; }
+        .health-ok { color: #238636; }
+        .health-warn { color: #f0883e; }
+        .health-err { color: #ff1744; }
+        .cov-bar-bg { background: #21262d; border-radius: 4px; height: 5px; overflow: hidden; margin-top: 4px; }
+        .cov-bar { height: 100%; border-radius: 4px; transition: width 0.5s; }
+        .cov-bar.high { background: #238636; }
+        .cov-bar.med { background: #f0883e; }
+        .cov-bar.low { background: #ff1744; }
+    </style>
+<style>
+    .nav-bar {
+        background: #0d1117; border-bottom: 1px solid #2a3a5e;
+        padding: 0 24px; display: flex; gap: 0;
+    }
+    .nav-link {
+        padding: 10px 20px; color: #8b949e; text-decoration: none;
+        font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
+        transition: all 0.2s;
+    }
+    .nav-link:hover { color: #e0e0e0; }
+    .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+</style>
+</head>
+<body>
+<div class="nav-bar"><a href="/" class="nav-link active">Signals DB</a><a href="/dashboard" class="nav-link">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/ticker" class="nav-link">Single Ticker</a></div>
+
+<div class="toolbar">
+    <h1>SIGNALS DB</h1>
+    <div class="toolbar-right">
+        <span style="color:#666;font-size:12px;">Collection runs automatically</span>
+        <button class="btn btn-outline" id="collect-btn" onclick="alert('Collection runs automatically via GitHub Actions. Trigger it from the Actions tab.')" style="cursor:help;">Collection: Auto</button>
+    </div>
+</div>
+
+<div class="status-bar" id="status-bar">
+    <span class="status-dot idle" id="status-dot"></span>
+    <span id="status-text">Loading...</span>
+</div>
+
+<div id="collect-progress" style="display:none;">
+    <div style="padding:12px 24px; background:#161b22; border-bottom:1px solid #2a3a5e;">
+        <div id="progress-markets"></div>
+    </div>
+</div>
+
+<!-- Health Dashboard Panel -->
+<div class="health-panel" id="health-panel">
+    <div class="health-panel-header" onclick="toggleHealth()">
+        <h3>
+            <span class="status-dot idle" id="health-dot"></span>
+            System Health
+            <span id="health-summary" style="color:#666; font-weight:400;"></span>
+        </h3>
+        <span class="health-toggle" id="health-toggle">&#9660;</span>
+    </div>
+    <div class="health-grid" id="health-grid" style="display:none;">
+        <div class="health-card">
+            <div class="hc-title">Data Coverage (30d)</div>
+            <div class="hc-value" id="hc-cov">--</div>
+            <div id="hc-cov-bars"></div>
+        </div>
+        <div class="health-card">
+            <div class="hc-title">Data Gaps (30d)</div>
+            <div class="hc-value" id="hc-gaps">--</div>
+            <div class="hc-detail" id="hc-gaps-d"></div>
+        </div>
+        <div class="health-card">
+            <div class="hc-title">Failed Tickers (Today)</div>
+            <div class="hc-value" id="hc-fail">--</div>
+            <div class="hc-detail" id="hc-fail-d"></div>
+        </div>
+        <div class="health-card">
+            <div class="hc-title">Lock Status</div>
+            <div class="hc-value" id="hc-lock">--</div>
+            <div class="hc-detail" id="hc-lock-d"></div>
+        </div>
+        <div class="health-card">
+            <div class="hc-title">Last Audit</div>
+            <div class="hc-value" id="hc-audit">--</div>
+            <div class="hc-detail" id="hc-audit-d"></div>
+        </div>
+        <div class="health-card">
+            <div class="hc-title">Collection Health (7d)</div>
+            <div class="hc-value" id="hc-runs">--</div>
+            <div class="hc-detail" id="hc-runs-d"></div>
+        </div>
+    </div>
+</div>
+
+<div class="filter-bar">
+    <label>Market
+        <select id="f-market" onchange="onMarketChange()">
+            <option value="ALL">All</option>
+            <option value="US">US</option>
+            <option value="KR">KR</option>
+        </select>
+    </label>
+    <label>Date
+        <select id="f-date" onchange="onDateChange()"></select>
+    </label>
+    <label>or enter date:
+        <input type="date" id="f-date-manual" onchange="onManualDate()">
+    </label>
+    <label>Signal
+        <select id="f-signal" onchange="refreshData()">
+            <option value="">All</option>
+            <option value="BUY">BUY</option>
+            <option value="SELL">SELL</option>
+        </select>
+    </label>
+    <label class="flip-toggle">
+        <input type="checkbox" id="f-flips" checked onchange="refreshData()">
+        Flips only
+    </label>
+</div>
+
+<div class="view-tabs">
+    <div class="view-tab active" data-view="table" onclick="switchView('table')">Table</div>
+    <div class="view-tab" data-view="timeline" onclick="switchView('timeline')">Timeline</div>
+    <div class="view-tab" data-view="detail" onclick="switchView('detail')">Detail</div>
+</div>
+
+<!-- TABLE VIEW -->
+<div class="view-content active" id="view-table">
+    <div class="row-count" id="table-count"></div>
+    <div style="overflow-x:auto;">
+        <table class="data-table" id="main-table">
+            <thead id="table-head"></thead>
+            <tbody id="table-body"></tbody>
+        </table>
+    </div>
+</div>
+
+<!-- TIMELINE VIEW -->
+<div class="view-content" id="view-timeline">
+    <div class="row-count" id="timeline-count"></div>
+    <div class="timeline-container" id="timeline-container"></div>
+</div>
+
+<!-- DETAIL VIEW -->
+<div class="view-content" id="view-detail">
+    <div class="detail-search">
+        <div style="position:relative;">
+            <input type="text" id="detail-ticker" placeholder="Search ticker (e.g. AAPL, 005930.KS)"
+                   oninput="onTickerInput(this.value)" onkeydown="if(event.key==='Enter')loadDetail()">
+            <div class="autocomplete-list" id="autocomplete"></div>
+        </div>
+        <button class="btn" onclick="loadDetail()">Load</button>
+    </div>
+    <div id="detail-content">
+        <div class="empty-msg"><h3>Enter a ticker to view its signal history</h3></div>
+    </div>
+</div>
+
+<script>
+// ── State ──
+let allData = [];
+let sortCol = 'score';
+let sortAsc = false;
+let companyNames = {};
+let knownTickers = [];
+let collectPoll = null;
+let collectStartedAt = 0;
+let healthExpanded = false;
+let availableDates = [];
+let flipsMode = true;
+
+// ── Init ──
+(async function init() {
+    // Load company names
+    try {
+        const res = await fetch('/api/signals/company-names');
+        companyNames = await res.json();
+    } catch(e) {}
+
+    await loadAvailableDates();
+    await refreshSummary();
+    await refreshData();
+    refreshHealth();
+    setInterval(refreshHealth, 60000);
+})();
+
+function fmt(d) {
+    return d.toISOString().split('T')[0];
+}
+
+function fmtPrice(v, market) {
+    if (v === null || v === undefined) return '\u2014';
+    if (market === 'KR') return '\u20A9' + Math.round(v).toLocaleString();
+    return '$' + Number(v).toFixed(2);
+}
+
+function fmtNum(v, dec) {
+    if (v === null || v === undefined) return '\u2014';
+    return Number(v).toFixed(dec === undefined ? 1 : dec);
+}
+
+function fmtMcap(v, market) {
+    if (v === null || v === undefined) return '\u2014';
+    var cur = (market === 'KR') ? '\u20a9' : '$';
+    if (Math.abs(v) >= 1e12) return cur + (v / 1e12).toFixed(1) + 'T';
+    if (Math.abs(v) >= 1e9)  return cur + (v / 1e9).toFixed(1) + 'B';
+    if (Math.abs(v) >= 1e6)  return cur + (v / 1e6).toFixed(1) + 'M';
+    return cur + Math.round(v).toLocaleString();
+}
+
+function dayName(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
+}
+
+// ── Date dropdown ──
+async function loadAvailableDates() {
+    const market = document.getElementById('f-market').value;
+    try {
+        const res = await fetch('/api/signals/available-dates?market=' + market);
+        availableDates = await res.json();
+    } catch(e) { availableDates = []; }
+
+    const sel = document.getElementById('f-date');
+    sel.innerHTML = availableDates.map((d, i) => {
+        const label = d + ' (' + dayName(d) + ')';
+        return '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + label + '</option>';
+    }).join('');
+
+    if (availableDates.length === 0) {
+        sel.innerHTML = '<option value="">No data available</option>';
+    }
+}
+
+function onMarketChange() {
+    loadAvailableDates().then(() => refreshData());
+}
+
+function onDateChange() {
+    document.getElementById('f-date-manual').value = '';
+    refreshData();
+}
+
+function onManualDate() {
+    const manualVal = document.getElementById('f-date-manual').value;
+    if (!manualVal) return;
+    const sel = document.getElementById('f-date');
+    // Check if date exists in dropdown
+    let found = false;
+    for (let i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === manualVal) {
+            sel.selectedIndex = i;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        // Add as temporary option and select it
+        const opt = document.createElement('option');
+        opt.value = manualVal;
+        opt.textContent = manualVal + ' (' + dayName(manualVal) + ') *';
+        sel.insertBefore(opt, sel.firstChild);
+        sel.selectedIndex = 0;
+    }
+    refreshData();
+}
+
+function getSelectedDate() {
+    return document.getElementById('f-date').value || '';
+}
+
+// ── Data fetch ──
+let fullData = [];  // unfiltered data from API
+
+async function refreshData() {
+    const market = document.getElementById('f-market').value;
+    const refDate = getSelectedDate();
+    const signal = document.getElementById('f-signal').value;
+    flipsMode = document.getElementById('f-flips').checked;
+
+    if (!refDate) { fullData = []; allData = []; renderTable(); renderTimeline(); return; }
+
+    // Always fetch unified endpoint: all tickers for selected date + flip info
+    try {
+        const params = new URLSearchParams({ref_date: refDate, market});
+        const res = await fetch('/api/signals/daily-with-flips?' + params);
+        fullData = await res.json();
+    } catch(e) { fullData = []; }
+
+    // Apply client-side filters
+    allData = [...fullData];
+    if (flipsMode) {
+        allData = allData.filter(r => r.flip_to != null);
+    }
+    if (signal) {
+        allData = allData.filter(r => r.signal === signal);
+    }
+
+    // Collect known tickers (from full dataset, not filtered)
+    const ts = new Set(fullData.map(r => r.ticker));
+    knownTickers = [...ts].sort();
+
+    renderTable();
+    renderTimeline();
+}
+
+// ── Summary / Status ──
+let lastSummary = null;
+
+async function refreshSummary() {
+    try {
+        const res = await fetch('/api/signals/summary');
+        const s = await res.json();
+        lastSummary = s;
+        const dot = document.getElementById('status-dot');
+        const txt = document.getElementById('status-text');
+
+        if (s.collecting) {
+            dot.className = 'status-dot running';
+            let markets = [];
+            if (s.collecting_us) markets.push('US');
+            if (s.collecting_kr) markets.push('KR');
+            txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
+            document.getElementById('collect-btn').disabled = true;
+            document.getElementById('collect-btn').textContent = 'Collecting...';
+            startProgressPolling();
+        } else {
+            dot.className = 'status-dot ok';
+            const us = s.last_collection_us;
+            const kr = s.last_collection_kr;
+            if (us || kr) {
+                let parts = [];
+                if (us) parts.push('US ' + us.run_date + ' (' + (us.tickers_processed||0) + '/' + (us.inflections_found||0) + ' flips)');
+                if (kr) parts.push('KR ' + kr.run_date + ' (' + (kr.tickers_processed||0) + '/' + (kr.inflections_found||0) + ' flips)');
+                txt.textContent = 'Last: ' + parts.join(' | ')
+                    + ' | ' + (s.ticker_counts.US || 0) + ' US, ' + (s.ticker_counts.KR || 0) + ' KR';
+            } else {
+                dot.className = 'status-dot idle';
+                txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
+            }
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+        }
+    } catch(e) {
+        document.getElementById('status-text').textContent = 'Error loading summary';
+    }
+}
+
+async function startCollect() {
+    const market = document.getElementById('collect-market').value;
+    const today = new Date().toISOString().split('T')[0];
+
+    // Check actual snapshot data in DB (not just collection run metadata)
+    if (lastSummary && lastSummary.latest_data_dates) {
+        const dates = lastSummary.latest_data_dates;
+        const counts = lastSummary.ticker_counts || {};
+        const usHasToday = dates.US === today && (counts.US || 0) > 0;
+        const krHasToday = dates.KR === today && (counts.KR || 0) > 0;
+
+        let msg = null;
+        if (market === 'ALL' && usHasToday && krHasToday) {
+            msg = 'US (' + counts.US + ' tickers) and KR (' + counts.KR + ' tickers) already collected today. Collect again?';
+        } else if (market === 'US' && usHasToday) {
+            msg = 'US already collected today (' + counts.US + ' tickers). Collect again?';
+        } else if (market === 'KR' && krHasToday) {
+            msg = 'KR already collected today (' + counts.KR + ' tickers). Collect again?';
+        } else if (market === 'ALL') {
+            let parts = [];
+            if (usHasToday) parts.push('US (' + counts.US + ' tickers)');
+            if (krHasToday) parts.push('KR (' + counts.KR + ' tickers)');
+            if (parts.length > 0) {
+                msg = parts.join(' and ') + ' already collected today. Collect all markets again?';
+            }
+        }
+        if (msg && !confirm(msg)) return;
+    }
+
+    try {
+        const res = await fetch('/api/signals/collect', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({market: market}),
+        });
+        const data = await res.json();
+        if (res.status === 409) {
+            alert(data.error || 'Collection already in progress');
+            return;
+        }
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Collecting...';
+        document.getElementById('status-dot').className = 'status-dot running';
+        document.getElementById('status-text').textContent = 'Collection started (' + (data.markets || [market]).join(' + ') + ')...';
+
+        // Show immediate progress bar(s) before first poll returns data
+        const startedMarkets = data.markets || [market];
+        showImmediateProgress(startedMarkets);
+        // Grace period: don't let early polls kill progress before subprocess starts
+        collectStartedAt = Date.now();
+        startProgressPolling();
+    } catch(e) { alert('Failed to start collection'); }
+}
+
+function showImmediateProgress(markets) {
+    const container = document.getElementById('collect-progress');
+    const marketsDiv = document.getElementById('progress-markets');
+    let html = '';
+    for (const mkt of markets) {
+        html += '<div class="market-progress">'
+            + '<div class="market-progress-label">'
+            + '<span><strong>' + mkt + '</strong> Initializing...</span>'
+            + '<span>0 / 0 tickers (0%)</span>'
+            + '</div>'
+            + '<div class="market-progress-bar-bg">'
+            + '<div class="market-progress-bar indeterminate"></div>'
+            + '</div>'
+            + '<div class="market-progress-eta">Starting collection...</div>'
+            + '</div>';
+    }
+    marketsDiv.innerHTML = html;
+    container.style.display = 'block';
+}
+
+function startProgressPolling() {
+    if (collectPoll) return;
+    pollProgress();
+    collectPoll = setInterval(pollProgress, 2000);
+}
+
+async function pollProgress() {
+    try {
+        const res = await fetch('/api/signals/progress');
+        const data = await res.json();
+        renderProgress(data);
+
+        if (!data.any_collecting) {
+            // Grace period: subprocess may not have acquired lock yet
+            const elapsed = Date.now() - collectStartedAt;
+            if (collectStartedAt > 0 && elapsed < 15000) {
+                // Still within grace period — keep polling, don't hide
+                return;
+            }
+            collectStartedAt = 0;
+            if (collectPoll) { clearInterval(collectPoll); collectPoll = null; }
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            document.getElementById('status-dot').className = 'status-dot ok';
+            setTimeout(() => {
+                document.getElementById('collect-progress').style.display = 'none';
+            }, 3000);
+            await refreshSummary();
+            await loadAvailableDates();
+            await refreshData();
+            refreshHealth();
+        }
+    } catch(e) {}
+}
+
+function renderProgress(data) {
+    const container = document.getElementById('collect-progress');
+    const marketsDiv = document.getElementById('progress-markets');
+    let html = '';
+
+    for (const mkt of ['US', 'KR']) {
+        const info = data[mkt];
+        if (!info.collecting && !info.progress) continue;
+
+        const p = info.progress || {};
+        const total = p.total || 0;
+        const done = (p.processed || 0) + (p.failed || 0);
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const ticker = p.current_ticker || '';
+        const elapsed = p.elapsed || 0;
+
+        const phase = p.phase || '';
+        let etaText = '';
+        if (done > 0 && total > done) {
+            const secsPerTicker = elapsed / done;
+            const remaining = (total - done) * secsPerTicker;
+            if (remaining < 60) etaText = Math.round(remaining) + 's remaining';
+            else etaText = Math.floor(remaining / 60) + 'm ' + Math.round(remaining % 60) + 's remaining';
+        } else if (done === 0 && info.collecting) {
+            etaText = phase || 'Starting...';
+        } else if (done >= total && total > 0) {
+            etaText = 'Completed';
+        }
+
+        let status;
+        if (p.status === 'completed') {
+            status = 'Completed';
+        } else if (p.status === 'preparing') {
+            status = phase || 'Preparing...';
+        } else if (info.collecting) {
+            status = ticker || (phase || 'Starting...');
+        } else {
+            status = 'Waiting...';
+        }
+
+        const isPreparing = p.status === 'preparing' || (done === 0 && info.collecting);
+        const barClass = 'market-progress-bar' + (isPreparing ? ' indeterminate' : '');
+        const barWidth = isPreparing ? '' : ('width:' + Math.max(pct, 1) + '%');
+        const barLabel = (!isPreparing && pct > 8) ? pct + '%' : '';
+
+        html += '<div class="market-progress">'
+            + '<div class="market-progress-label">'
+            + '<span><strong>' + mkt + '</strong> ' + status + '</span>'
+            + '<span>' + done + ' / ' + total + ' tickers (' + pct + '%)</span>'
+            + '</div>'
+            + '<div class="market-progress-bar-bg">'
+            + '<div class="' + barClass + '" style="' + barWidth + '">' + barLabel + '</div>'
+            + '</div>'
+            + '<div class="market-progress-eta">' + etaText + '</div>'
+            + '</div>';
+    }
+
+    if (html) {
+        container.style.display = 'block';
+        marketsDiv.innerHTML = html;
+    } else if (!collectPoll) {
+        // Only hide if we're not actively polling (i.e. collection truly done)
+        container.style.display = 'none';
+    }
+    // else: keep showing the immediate placeholder while waiting for subprocess to start
+}
+
+// ── View Switching ──
+function switchView(view) {
+    document.querySelectorAll('.view-tab').forEach(t => t.classList.remove('active'));
+    document.querySelector('.view-tab[data-view="'+view+'"]').classList.add('active');
+    document.querySelectorAll('.view-content').forEach(v => v.classList.remove('active'));
+    document.getElementById('view-'+view).classList.add('active');
+}
+
+// ── TABLE VIEW ──
+function renderTableHead() {
+    const thead = document.getElementById('table-head');
+    thead.innerHTML = '<tr>'
+        + '<th data-col="ticker" onclick="sortTable(\'ticker\')">Ticker</th>'
+        + '<th data-col="company_name" onclick="sortTable(\'company_name\')">Company</th>'
+        + '<th data-col="signal" onclick="sortTable(\'signal\')">Signal</th>'
+        + '<th data-col="flip_to" onclick="sortTable(\'flip_to\')">Change</th>'
+        + '<th data-col="close_price" onclick="sortTable(\'close_price\')">Price</th>'
+        + '<th data-col="market_cap" onclick="sortTable(\'market_cap\')">Mkt Cap</th>'
+        + '<th data-col="best_strategy" onclick="sortTable(\'best_strategy\')">Strategy</th>'
+        + '<th data-col="score" onclick="sortTable(\'score\')">Score</th>'
+        + '<th data-col="cagr" onclick="sortTable(\'cagr\')">CAGR%</th>'
+        + '<th data-col="sharpe" onclick="sortTable(\'sharpe\')">Sharpe</th>'
+        + '<th data-col="current_signal_days" onclick="sortTable(\'current_signal_days\')">Duration</th>'
+        + '<th data-col="rsi" onclick="sortTable(\'rsi\')">RSI</th>'
+        + '<th data-col="adx" onclick="sortTable(\'adx\')">ADX</th>'
+        + '<th data-col="ema_state" onclick="sortTable(\'ema_state\')">EMA</th>'
+        + '</tr>';
+}
+
+function renderTable() {
+    renderTableHead();
+
+    const sorted = [...allData].sort((a, b) => {
+        let va = a[sortCol], vb = b[sortCol];
+        if (va === null || va === undefined) va = sortAsc ? Infinity : -Infinity;
+        if (vb === null || vb === undefined) vb = sortAsc ? Infinity : -Infinity;
+        if (typeof va === 'string') return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+        return sortAsc ? va - vb : vb - va;
+    });
+
+    const flipCount = sorted.filter(r => r.flip_to != null).length;
+    const label = flipsMode
+        ? (sorted.length + ' signal changes (within 10 business days)')
+        : (sorted.length + ' tickers (' + flipCount + ' with recent signal changes)');
+    document.getElementById('table-count').textContent = label;
+
+    const tbody = document.getElementById('table-body');
+    tbody.innerHTML = sorted.map(r => {
+        const cn = r.company_name || companyNames[r.ticker] || '';
+        // Signal column: current signal on selected date
+        const sigCls = r.signal === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const sigCell = '<td><span class="signal-badge ' + sigCls + '">' + r.signal + '</span></td>';
+        // Change column: flip info if flipped within 10 days
+        let changeCell;
+        if (r.flip_to) {
+            const toBuy = r.flip_to === 'BUY';
+            const arrow = toBuy ? 'SELL \u2192 BUY' : 'BUY \u2192 SELL';
+            const cls = toBuy ? 'signal-buy' : 'signal-sell';
+            changeCell = '<td><span class="signal-badge ' + cls + '">' + arrow + '</span>'
+                + '<div style="font-size:10px;color:#666;">' + (r.flip_date || '') + '</div></td>';
+        } else {
+            changeCell = '<td style="color:#555;">\u2014</td>';
+        }
+        var mkt = (r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : 'US'));
+        return '<tr onclick="window.open(\'/ticker?ticker=' + encodeURIComponent(r.ticker) + '&market=' + mkt + '&source=db\', \'_blank\')" style="cursor:pointer;">'
+            + '<td><strong>' + r.ticker + '</strong></td>'
+            + '<td style="color:#888;">' + cn + '</td>'
+            + sigCell
+            + changeCell
+            + '<td>' + fmtPrice(r.close_price, r.market) + '</td>'
+            + '<td style="text-align:right;">' + fmtMcap(r.market_cap, r.market) + '</td>'
+            + '<td style="color:#888;">' + ((r.best_strategy||'').replace(/^S\d+\s*/,'')) + '</td>'
+            + '<td>' + fmtNum(r.score) + '</td>'
+            + '<td>' + fmtNum(r.cagr) + '%</td>'
+            + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
+            + '<td>' + (r.current_signal_days != null ? r.current_signal_days + 'd' : '\u2014') + '</td>'
+            + '<td>' + fmtNum(r.rsi) + '</td>'
+            + '<td>' + fmtNum(r.adx) + '</td>'
+            + '<td style="color:#888;">' + (r.ema_state||'\u2014') + '</td>'
+            + '</tr>';
+    }).join('');
+}
+
+function sortTable(col) {
+    if (sortCol === col) sortAsc = !sortAsc;
+    else { sortCol = col; sortAsc = false; }
+    renderTable();
+}
+
+// ── TIMELINE VIEW ──
+function renderTimeline() {
+    if (!allData.length) {
+        document.getElementById('timeline-container').innerHTML =
+            '<div class="empty-msg"><h3>No data for selected filters</h3></div>';
+        return;
+    }
+
+    if (!flipsMode) {
+        // Single date mode - timeline not useful
+        document.getElementById('timeline-container').innerHTML =
+            '<div class="empty-msg"><h3>Timeline shows multi-day flip data. Check "Flips only" to view.</h3></div>';
+        document.getElementById('timeline-count').textContent = '';
+        return;
+    }
+
+    // Flips mode: show flips as a date x ticker grid using flip_date
+    const flipped = allData.filter(r => r.flip_date != null);
+    if (!flipped.length) {
+        document.getElementById('timeline-container').innerHTML =
+            '<div class="empty-msg"><h3>No signal changes in the lookback window</h3></div>';
+        document.getElementById('timeline-count').textContent = '';
+        return;
+    }
+
+    const dates = [...new Set(flipped.map(r => r.flip_date))].sort();
+    const tickerScores = {};
+    flipped.forEach(r => {
+        if (!tickerScores[r.ticker] || (r.score||0) > (tickerScores[r.ticker]||0)) {
+            tickerScores[r.ticker] = r.score || 0;
+        }
+    });
+    let tickers = Object.keys(tickerScores).sort((a, b) => (tickerScores[b] || 0) - (tickerScores[a] || 0));
+    if (tickers.length > 50) tickers = tickers.slice(0, 50);
+
+    document.getElementById('timeline-count').textContent =
+        tickers.length + ' tickers with flips \u00D7 ' + dates.length + ' days';
+
+    // Build lookup: ticker+flip_date -> flip_to
+    const flipLookup = {};
+    flipped.forEach(r => { flipLookup[r.ticker+'|'+r.flip_date] = r.flip_to; });
+
+    let html = '<table class="timeline-grid"><thead><tr><th class="ticker-cell">Ticker</th>';
+    dates.forEach(d => { html += '<th>'+d.slice(5)+'</th>'; });
+    html += '</tr></thead><tbody>';
+
+    tickers.forEach(t => {
+        html += '<tr><td class="ticker-cell" onclick="showTickerDetail(\''+t+'\')" style="cursor:pointer;">'+t+'</td>';
+        dates.forEach(d => {
+            const flip = flipLookup[t+'|'+d];
+            let cls = 'cell-empty';
+            if (flip === 'BUY') cls = 'cell-buy cell-flip';
+            else if (flip === 'SELL') cls = 'cell-sell cell-flip';
+            const title = flip ? (t+' '+d+' flip to '+flip) : '';
+            html += '<td><div class="timeline-cell '+cls+'" title="'+title+'"></div></td>';
+        });
+        html += '</tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('timeline-container').innerHTML = html;
+}
+
+// ── DETAIL VIEW ──
+function onTickerInput(val) {
+    const ac = document.getElementById('autocomplete');
+    if (!val || val.length < 1) { ac.style.display = 'none'; return; }
+    const upper = val.toUpperCase();
+    const matches = knownTickers.filter(t => t.toUpperCase().startsWith(upper)).slice(0, 10);
+    if (!matches.length) { ac.style.display = 'none'; return; }
+    ac.innerHTML = matches.map(t => {
+        const cn = companyNames[t] ? ' <span style="color:#888;">'+companyNames[t]+'</span>' : '';
+        return '<div onclick="selectTicker(\''+t+'\')">'+t+cn+'</div>';
+    }).join('');
+    ac.style.display = 'block';
+}
+
+function selectTicker(t) {
+    document.getElementById('detail-ticker').value = t;
+    document.getElementById('autocomplete').style.display = 'none';
+    loadDetail();
+}
+
+function showTickerDetail(t) {
+    document.getElementById('detail-ticker').value = t;
+    switchView('detail');
+    loadDetail();
+}
+
+async function loadDetail() {
+    const ticker = document.getElementById('detail-ticker').value.trim().toUpperCase();
+    if (!ticker) return;
+    document.getElementById('autocomplete').style.display = 'none';
+
+    const container = document.getElementById('detail-content');
+    container.innerHTML = '<div class="empty-msg"><h3>Loading...</h3></div>';
+
+    try {
+        const res = await fetch('/api/signals/ticker/' + encodeURIComponent(ticker));
+        const data = await res.json();
+
+        if (!data.snapshots || !data.snapshots.length) {
+            container.innerHTML = '<div class="empty-msg"><h3>No data found for ' + ticker + '</h3><p>Make sure this ticker has been collected.</p></div>';
+            return;
+        }
+
+        const stats = data.stats || {};
+        const latest = data.snapshots[data.snapshots.length - 1];
+        const cn = stats.company_name || companyNames[ticker] || '';
+        const sigClass = stats.current_signal === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const market = stats.market || (ticker.endsWith('.KS') || ticker.endsWith('.KQ') ? 'KR' : 'US');
+
+        let html = '<div class="detail-header">'
+            + '<div><div class="ticker-name">'+ticker+'</div><div class="company">'+cn+'</div></div>'
+            + '<div><span class="signal-badge '+sigClass+'" style="font-size:16px;padding:6px 14px;">'+stats.current_signal+'</span></div>'
+            + '<div class="detail-stat"><div class="val">'+fmtPrice(latest.close_price, market)+'</div><div class="lbl">Price</div></div>'
+            + '<div class="detail-stat"><div class="val">'+(stats.current_duration != null ? stats.current_duration+'d' : '\u2014')+'</div><div class="lbl">Duration</div></div>'
+            + '<div class="detail-stat"><div class="val">'+fmtNum(stats.avg_score)+'</div><div class="lbl">Avg Score</div></div>'
+            + '<div class="detail-stat"><div class="val">'+stats.total_flips+'</div><div class="lbl">Flips</div></div>'
+            + '<div class="detail-stat"><div class="val">'+stats.buy_days+'</div><div class="lbl">BUY Days</div></div>'
+            + '<div class="detail-stat"><div class="val">'+stats.sell_days+'</div><div class="lbl">SELL Days</div></div>'
+            + '</div>';
+
+        html += '<div id="detail-chart"></div>';
+
+        // Inflection events table
+        if (data.inflections && data.inflections.length) {
+            html += '<div class="detail-section-title">Inflection Events ('+data.inflections.length+')</div>';
+            html += '<table class="data-table"><thead><tr><th>Date</th><th>From</th><th>To</th><th>Price</th><th>RSI</th><th>ADX</th><th>MACD</th></tr></thead><tbody>';
+            data.inflections.slice().reverse().forEach(e => {
+                const fromCls = e.from_signal === 'BUY' ? 'signal-buy' : 'signal-sell';
+                const toCls = e.to_signal === 'BUY' ? 'signal-buy' : 'signal-sell';
+                html += '<tr><td>'+e.date+'</td>'
+                    + '<td><span class="signal-badge '+fromCls+'">'+e.from_signal+'</span></td>'
+                    + '<td><span class="signal-badge '+toCls+'">'+e.to_signal+'</span></td>'
+                    + '<td>'+fmtPrice(e.close_price, market)+'</td>'
+                    + '<td>'+fmtNum(e.rsi)+'</td><td>'+fmtNum(e.adx)+'</td><td>'+fmtNum(e.macd,2)+'</td></tr>';
+            });
+            html += '</tbody></table>';
+        }
+
+        container.innerHTML = html;
+
+        // Render Plotly chart
+        const snaps = data.snapshots;
+        const dates = snaps.map(s => s.date);
+        const prices = snaps.map(s => s.close_price);
+
+        // Build signal regions for background shading
+        const shapes = [];
+        let regionStart = 0;
+        for (let i = 1; i <= snaps.length; i++) {
+            if (i === snaps.length || snaps[i].signal !== snaps[regionStart].signal) {
+                shapes.push({
+                    type: 'rect', xref: 'x', yref: 'paper',
+                    x0: dates[regionStart], x1: dates[i-1], y0: 0, y1: 1,
+                    fillcolor: snaps[regionStart].signal === 'BUY'
+                        ? 'rgba(0,230,118,0.07)' : 'rgba(255,23,68,0.07)',
+                    line: {width: 0}
+                });
+                regionStart = i;
+            }
+        }
+
+        // Add vertical lines at inflection points
+        if (data.inflections) {
+            data.inflections.forEach(e => {
+                shapes.push({
+                    type: 'line', xref: 'x', yref: 'paper',
+                    x0: e.date, x1: e.date, y0: 0, y1: 1,
+                    line: {color: '#f0883e', width: 1, dash: 'dot'}
+                });
+            });
+        }
+
+        Plotly.newPlot('detail-chart', [{
+            x: dates, y: prices, type: 'scatter', mode: 'lines',
+            name: 'Close', line: {color: '#58a6ff', width: 2}
+        }], {
+            paper_bgcolor: '#0d1117', plot_bgcolor: '#0d1117',
+            font: {color: '#8b949e'},
+            margin: {t: 20, r: 20, b: 40, l: 60},
+            xaxis: {gridcolor: '#1a2a44', title: ''},
+            yaxis: {gridcolor: '#1a2a44', title: market === 'KR' ? 'Price (\u20A9)' : 'Price ($)'},
+            shapes: shapes,
+            hovermode: 'x unified'
+        }, {responsive: true});
+
+    } catch(e) {
+        container.innerHTML = '<div class="empty-msg"><h3>Error loading data</h3><p>'+e.message+'</p></div>';
+    }
+}
+
+// Close autocomplete on outside click
+document.addEventListener('click', function(e) {
+    if (!e.target.closest('.detail-search')) {
+        document.getElementById('autocomplete').style.display = 'none';
+    }
+});
+
+// ── Health Dashboard ──
+function toggleHealth() {
+    healthExpanded = !healthExpanded;
+    document.getElementById('health-grid').style.display = healthExpanded ? 'grid' : 'none';
+    document.getElementById('health-toggle').innerHTML = healthExpanded ? '&#9650;' : '&#9660;';
+}
+
+async function refreshHealth() {
+    try {
+        const res = await fetch('/api/signals/health');
+        const h = await res.json();
+        renderHealth(h);
+    } catch(e) {}
+}
+
+function renderHealth(h) {
+    const dot = document.getElementById('health-dot');
+    const summary = document.getElementById('health-summary');
+
+    const usGaps = (h.data_gaps?.US || []).length;
+    const krGaps = (h.data_gaps?.KR || []).length;
+    const totalGaps = usGaps + krGaps;
+    const failedToday = (h.failed_tickers_today || []).length;
+    const anyLocked = h.lock_status?.US?.locked || h.lock_status?.KR?.locked;
+
+    if (totalGaps <= 2 && failedToday === 0 && !anyLocked) {
+        dot.className = 'status-dot ok';
+        summary.textContent = '— All systems nominal';
+    } else if (totalGaps > 10 || failedToday > 10) {
+        dot.className = 'status-dot'; dot.style.background = '#ff1744';
+        summary.textContent = '— Issues detected';
+    } else {
+        dot.className = 'status-dot running';
+        summary.textContent = '— Minor issues';
+    }
+
+    // Coverage
+    const covUS = h.coverage?.US ?? 0;
+    const covKR = h.coverage?.KR ?? 0;
+    const avgCov = Math.round((covUS + covKR) / 2);
+    const covEl = document.getElementById('hc-cov');
+    covEl.textContent = avgCov + '%';
+    covEl.className = 'hc-value ' + (avgCov >= 95 ? 'health-ok' : avgCov >= 80 ? 'health-warn' : 'health-err');
+    document.getElementById('hc-cov-bars').innerHTML = covBar('US', covUS) + covBar('KR', covKR);
+
+    // Gaps
+    const gapEl = document.getElementById('hc-gaps');
+    gapEl.textContent = totalGaps === 0 ? 'None' : totalGaps + ' gaps';
+    gapEl.className = 'hc-value ' + (totalGaps === 0 ? 'health-ok' : 'health-warn');
+    document.getElementById('hc-gaps-d').textContent = 'US: ' + usGaps + ' | KR: ' + krGaps;
+
+    // Failed
+    const failEl = document.getElementById('hc-fail');
+    failEl.textContent = failedToday;
+    failEl.className = 'hc-value ' + (failedToday === 0 ? 'health-ok' : 'health-warn');
+    const retried = (h.failed_tickers_today || []).filter(f => f.retry_count > 0).length;
+    const recovered = (h.failed_tickers_today || []).filter(f => f.retry_success).length;
+    document.getElementById('hc-fail-d').textContent = retried > 0
+        ? retried + ' retried, ' + recovered + ' recovered' : 'No failures';
+
+    // Locks
+    const lockEl = document.getElementById('hc-lock');
+    lockEl.textContent = anyLocked ? 'Active' : 'Clear';
+    lockEl.className = 'hc-value ' + (anyLocked ? 'health-warn' : 'health-ok');
+    let lockParts = [];
+    for (const m of ['US','KR']) {
+        const ls = h.lock_status?.[m];
+        if (ls?.locked) lockParts.push(m + ' (' + (ls.age_minutes||0).toFixed(0) + 'm)');
+    }
+    document.getElementById('hc-lock-d').textContent = lockParts.length ? lockParts.join(', ') : 'No active locks';
+
+    // Audit
+    const a = h.latest_audit;
+    const auditEl = document.getElementById('hc-audit');
+    if (a) {
+        auditEl.textContent = a.audit_date;
+        auditEl.className = 'hc-value';
+        document.getElementById('hc-audit-d').textContent = a.status + ' (' + a.audit_type + ')';
+    } else {
+        auditEl.textContent = 'Never';
+        auditEl.className = 'hc-value health-warn';
+        document.getElementById('hc-audit-d').textContent = '';
+    }
+
+    // Collection health
+    const ch = h.collection_health || {};
+    document.getElementById('hc-runs').textContent = (ch.last_7_days_runs || 0) + ' runs';
+    document.getElementById('hc-runs-d').textContent =
+        'Avg ' + (ch.avg_duration_secs || 0).toFixed(0) + 's | '
+        + (ch.avg_fail_rate_pct || 0).toFixed(1) + '% fail rate';
+}
+
+function covBar(label, pct) {
+    const cls = pct >= 95 ? 'high' : pct >= 80 ? 'med' : 'low';
+    return '<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">'
+        + '<span style="font-size:10px;color:#888;width:18px;">' + label + '</span>'
+        + '<div class="cov-bar-bg" style="flex:1;">'
+        + '<div class="cov-bar ' + cls + '" style="width:' + Math.max(pct, 1) + '%;"></div>'
+        + '</div>'
+        + '<span style="font-size:10px;color:#888;">' + pct.toFixed(1) + '%</span>'
+        + '</div>';
+}
+</script>
+</body>
+</html>"""
+
+
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def index(path=""):
+    return PAGE_HTML, 200, {"Content-Type": "text/html; charset=utf-8"}
