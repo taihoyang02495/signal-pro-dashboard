@@ -60,10 +60,11 @@ def inflections():
 
 
 # ── GET /api/signals/ticker?ticker=AAPL ─────────────────────────────────────
+@app.route("/api/signals/ticker/<path:tkr>")
 @app.route("/api/signals/ticker")
-def ticker():
+def ticker(tkr=None):
     try:
-        ticker = request.args.get("ticker", "").strip().upper()
+        ticker = (tkr or request.args.get("ticker", "")).strip().upper()
         if not ticker:
             return jsonify({"error": "No ticker provided"}), 400
 

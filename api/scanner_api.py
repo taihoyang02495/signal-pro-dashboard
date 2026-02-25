@@ -73,10 +73,11 @@ def reports():
 
 
 # ── GET /api/scanner/report?id=<filename> ───────────────────────────────────
+@app.route("/api/scanner/report/<report_id>")
 @app.route("/api/scanner/report")
-def report():
+def report(report_id=None):
     try:
-        filename = request.args.get("id", "").strip()
+        filename = (report_id or request.args.get("id", "")).strip()
         if not filename:
             return jsonify({"error": "No report id provided"}), 400
 

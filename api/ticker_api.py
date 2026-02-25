@@ -287,10 +287,11 @@ def batch():
 
 
 # ── GET /api/ticker/quick?ticker=AAPL ───────────────────────────────────────
+@app.route("/api/ticker/<tkr>/quick")
 @app.route("/api/ticker/quick")
-def quick():
+def quick(tkr=None):
     try:
-        ticker = request.args.get("ticker", "").strip().upper()
+        ticker = (tkr or request.args.get("ticker", "")).strip().upper()
         if not ticker:
             return jsonify({"error": "No ticker provided"}), 400
 
@@ -340,10 +341,11 @@ def quick():
 
 
 # ── GET /api/ticker/full?ticker=AAPL ────────────────────────────────────────
+@app.route("/api/ticker/<tkr>/full")
 @app.route("/api/ticker/full")
-def full():
+def full(tkr=None):
     try:
-        ticker = request.args.get("ticker", "").strip().upper()
+        ticker = (tkr or request.args.get("ticker", "")).strip().upper()
         if not ticker:
             return jsonify({"error": "No ticker provided"}), 400
 
