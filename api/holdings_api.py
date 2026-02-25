@@ -1,5 +1,5 @@
 """
-holdings_analyze.py — GET /api/holdings/analyze
+holdings_api.py — GET /api/holdings/analyze
 Analyzes a list of tickers using Turso DB data (instant) or live processing (fallback).
 Params: tickers (comma-separated), ref_date (optional), market (optional)
 """

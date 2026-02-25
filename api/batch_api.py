@@ -1,12 +1,8 @@
 """
-batch_scan_ticker.py — POST /api/batch/scan-ticker
-Processes a single ticker for the batch scanner.
-Returns signal, metrics, transitions, indicator snapshot, and chart (for inflections).
-Designed to complete within Vercel's 10-second serverless timeout.
+batch_api.py — Consolidated batch API endpoints.
+Merges: batch_scan_ticker, batch_universe
 """
-import sys
-import os
-
+import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from flask import Flask, jsonify, request
@@ -20,13 +16,14 @@ from lib.batch_signal import (
     generate_inflection_chart, fig_to_base64,
 )
 from lib.helpers import _safe
-from lib.universe_builder import US_NAMES, KR_NAMES
+from lib.universe_builder import get_universe, US_NAMES, KR_NAMES
 
 app = Flask(__name__)
 
 ALL_COMPANY_NAMES = {**US_NAMES, **KR_NAMES}
 
 
+# ── POST /api/batch/scan-ticker ─────────────────────────────────────────────
 @app.route("/api/batch/scan-ticker", methods=["POST"])
 def scan_ticker():
     data = request.get_json(force=True)
@@ -80,7 +77,7 @@ def scan_ticker():
         "ticker": result["ticker"],
         "company": ALL_COMPANY_NAMES.get(ticker, ""),
         "close": _safe(result.get("close")),
-        "signal": _map_signal(result.get("signal", "—")),
+        "signal": _map_signal(result.get("signal", "\u2014")),
         "best_strategy": result["best"]["label"],
         "cagr": _safe(result["best"]["cagr"]),
         "sharpe": _safe(result["best"]["sharpe"]),
@@ -116,3 +113,25 @@ def scan_ticker():
         resp["chart"] = chart_b64
 
     return jsonify(resp)
+
+
+# ── GET /api/batch/universe ─────────────────────────────────────────────────
+@app.route("/api/batch/universe")
+def universe():
+    n = int(request.args.get("n", 100))
+    market = request.args.get("market", "US").upper()
+
+    data = get_universe(market)
+
+    tickers = data["tickers"][:n]
+    names = {t: data["names"].get(t, "") for t in tickers}
+
+    return jsonify({
+        "tickers": tickers,
+        "names": names,
+        "market": market,
+        "total_available": data["total_available"],
+        "resolved_count": data.get("resolved_count", 0),
+        "built_at": data["built_at"],
+        "from_cache": data["from_cache"],
+    })

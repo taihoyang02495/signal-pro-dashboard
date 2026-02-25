@@ -1,7 +1,6 @@
 """
-ticker_analyze.py — POST /api/ticker/analyze
-Single ticker analysis — DB-first with live fallback.
-POST JSON: {ticker, years, market, source: "auto"|"live"|"db"}
+ticker_api.py — Consolidated ticker API endpoints.
+Merges: ticker_analyze, ticker_batch, ticker_quick, ticker_full
 """
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -9,15 +8,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from flask import Flask, jsonify, request
 from datetime import date, timedelta
 
-from lib.turso_db import query_ticker_full
+from lib.turso_db import query_ticker_history, query_ticker_full
 from lib.batch_signal import _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES
 from lib.helpers import _safe, serialize_result
 
 app = Flask(__name__)
 
 
+# ── POST /api/ticker/analyze ────────────────────────────────────────────────
 @app.route("/api/ticker/analyze", methods=["POST"])
-def handler():
+def analyze():
     try:
         data = request.get_json(force=True) if request.data else {}
         ticker = data.get("ticker", "NVDA").strip().upper()
@@ -205,5 +205,163 @@ def handler():
         }
 
         return jsonify(resp)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── POST /api/ticker/batch ──────────────────────────────────────────────────
+@app.route("/api/ticker/batch", methods=["POST"])
+def batch():
+    try:
+        data = request.get_json(force=True) if request.data else {}
+        tickers_str = data.get("tickers", "")
+        years = float(data.get("years", 3))
+        market = data.get("market", "US").upper()
+
+        tickers = [t.strip().upper() for t in tickers_str.split(",") if t.strip()]
+        if not tickers:
+            return jsonify({"error": "No tickers provided"}), 400
+
+        # Auto-append Korean suffix
+        if market == "KR":
+            tickers = [
+                t if t.endswith(".KS") or t.endswith(".KQ") else t + ".KS"
+                for t in tickers
+            ]
+
+        is_kr = market == "KR"
+        cash = 100_000_000 if is_kr else 100_000
+
+        end_date_str = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
+        start_date_str = (date.today() - timedelta(
+            days=int(years * 365.25))).strftime("%Y-%m-%d")
+
+        all_names = dict(KR_COMPANY_NAMES)
+        all_names.update(US_COMPANY_NAMES)
+
+        from lib.signal_pro import process_ticker
+
+        results = []
+        for ticker in tickers:
+            try:
+                result = process_ticker(
+                    ticker=ticker,
+                    initial_cash=cash,
+                    start_date=start_date_str,
+                    end_date=end_date_str,
+                    output_dir="/tmp/charts",
+                    verbose=False,
+                    generate_charts=False,
+                )
+                if result is None:
+                    results.append({"ticker": ticker, "error": "Insufficient data"})
+                    continue
+
+                company_name = all_names.get(ticker, "")
+                if not company_name:
+                    ticker_base = ticker.replace(".KS", "").replace(".KQ", "")
+                    company_name = all_names.get(ticker_base, "")
+
+                results.append({
+                    "ticker": result["ticker"],
+                    "company_name": company_name,
+                    "signal": _map_signal(result["signal"]),
+                    "close": _safe(result["close"]),
+                    "last_date": result["last_date"].strftime("%Y-%m-%d"),
+                    "best": serialize_result(result["best"]),
+                    "results": [serialize_result(r) for r in result["results"]],
+                    "bh": serialize_result(result["bh"]),
+                    "indicator_snapshot": result.get("indicator_snapshot", {}),
+                    "indicators": result.get("indicators", {}),
+                    "signal_duration": {
+                        k: _safe(v) if not isinstance(v, list) else v
+                        for k, v in result.get("signal_duration", {}).items()
+                    },
+                })
+            except Exception as e:
+                results.append({"ticker": ticker, "error": str(e)})
+
+        return jsonify({"results": results})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/ticker/quick?ticker=AAPL ───────────────────────────────────────
+@app.route("/api/ticker/quick")
+def quick():
+    try:
+        ticker = request.args.get("ticker", "").strip().upper()
+        if not ticker:
+            return jsonify({"error": "No ticker provided"}), 400
+
+        all_names = dict(KR_COMPANY_NAMES)
+        all_names.update(US_COMPANY_NAMES)
+
+        history = query_ticker_history(ticker=ticker)
+        snapshots = history.get("snapshots", [])
+        inflections = history.get("inflections", [])
+
+        if not snapshots:
+            return jsonify({"found": False, "ticker": ticker})
+
+        current = snapshots[-1]
+        company_name = all_names.get(ticker, "")
+        if not company_name:
+            ticker_base = ticker.replace(".KS", "").replace(".KQ", "")
+            company_name = all_names.get(ticker_base, "")
+
+        # Build signal history for timeline (last 60 entries)
+        signal_history = []
+        for s in snapshots[-60:]:
+            signal_history.append({
+                "date": s.get("date", ""),
+                "signal": s.get("signal", ""),
+            })
+
+        return jsonify({
+            "found": True,
+            "ticker": ticker,
+            "company_name": company_name,
+            "signal": current.get("signal", ""),
+            "score": current.get("score"),
+            "cagr": current.get("cagr"),
+            "sharpe": current.get("sharpe"),
+            "sortino": current.get("sortino"),
+            "max_dd": current.get("max_dd"),
+            "win_rate": current.get("win_rate"),
+            "close": current.get("close_price"),
+            "ref_date": current.get("date", ""),
+            "best_strategy": current.get("best_strategy", ""),
+            "market": current.get("market", "KR" if ticker.endswith((".KS", ".KQ")) else "US"),
+            "history": signal_history,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/ticker/full?ticker=AAPL ────────────────────────────────────────
+@app.route("/api/ticker/full")
+def full():
+    try:
+        ticker = request.args.get("ticker", "").strip().upper()
+        if not ticker:
+            return jsonify({"error": "No ticker provided"}), 400
+
+        date_str = request.args.get("date")  # optional, defaults to latest
+
+        db_data = query_ticker_full(ticker=ticker, date_str=date_str)
+
+        if not db_data.get("snapshot"):
+            return jsonify({"found": False, "ticker": ticker}), 404
+
+        return jsonify({
+            "found": True,
+            "ticker": ticker,
+            "data_date": db_data.get("data_date"),
+            "snapshot": db_data["snapshot"],
+            "strategies": db_data["strategies"],
+            "bh": db_data["bh"],
+            "trades": db_data["trades"],
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
