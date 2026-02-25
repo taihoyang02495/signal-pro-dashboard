@@ -11,32 +11,32 @@
     { "src": "^/ticker$", "dest": "/api/ticker_index.py" },
     { "src": "^/signals$", "dest": "/api/signals_index.py" },
 
-    { "src": "^/api/signals/daily-with-flips$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/available-dates$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/strategy-ranking$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/company-names$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/inflections$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/progress$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/summary$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/health$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/daily$", "dest": "/api/signals_api.py" },
-    { "src": "^/api/signals/ticker/(.+)$", "dest": "/api/signals_api.py?ticker=$1" },
+    { "src": "^/api/signals/daily-with-flips$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/available-dates$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/strategy-ranking$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/company-names$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/inflections$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/progress$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/summary$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/health$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/daily$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/ticker/(.+)$", "dest": "/api/api.py?ticker=$1" },
 
-    { "src": "^/api/scanner/generate-report$", "dest": "/api/scanner_api.py" },
-    { "src": "^/api/scanner/report/(.+)$", "dest": "/api/scanner_api.py?id=$1" },
-    { "src": "^/api/scanner/reports$", "dest": "/api/scanner_api.py" },
+    { "src": "^/api/scanner/generate-report$", "dest": "/api/api.py" },
+    { "src": "^/api/scanner/report/(.+)$", "dest": "/api/api.py?id=$1" },
+    { "src": "^/api/scanner/reports$", "dest": "/api/api.py" },
 
-    { "src": "^/api/holdings/analyze$", "dest": "/api/holdings_api.py" },
+    { "src": "^/api/holdings/analyze$", "dest": "/api/api.py" },
 
-    { "src": "^/api/ticker/analyze$", "dest": "/api/ticker_api.py" },
-    { "src": "^/api/ticker/batch$", "dest": "/api/ticker_api.py" },
-    { "src": "^/api/ticker/(.+)/quick$", "dest": "/api/ticker_api.py?ticker=$1" },
-    { "src": "^/api/ticker/(.+)/full$", "dest": "/api/ticker_api.py?ticker=$1" },
+    { "src": "^/api/ticker/analyze$", "dest": "/api/api.py" },
+    { "src": "^/api/ticker/batch$", "dest": "/api/api.py" },
+    { "src": "^/api/ticker/(.+)/quick$", "dest": "/api/api.py?ticker=$1" },
+    { "src": "^/api/ticker/(.+)/full$", "dest": "/api/api.py?ticker=$1" },
 
-    { "src": "^/api/batch/scan-ticker$", "dest": "/api/batch_api.py" },
-    { "src": "^/api/batch/universe$", "dest": "/api/batch_api.py" },
+    { "src": "^/api/batch/scan-ticker$", "dest": "/api/api.py" },
+    { "src": "^/api/batch/universe$", "dest": "/api/api.py" },
 
-    { "src": "^/api/health$", "dest": "/api/signals_api.py" },
+    { "src": "^/api/health$", "dest": "/api/api.py" },
     { "src": "^/static/(.*)", "dest": "/static/$1" }
   ]
 }
