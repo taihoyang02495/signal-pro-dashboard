@@ -36,7 +36,7 @@
     { "src": "^/api/batch/scan-ticker$", "dest": "/api/batch_api.py" },
     { "src": "^/api/batch/universe$", "dest": "/api/batch_api.py" },
 
-    { "src": "^/api/health$", "dest": "/api/health.py" },
+    { "src": "^/api/health$", "dest": "/api/signals_api.py" },
     { "src": "^/static/(.*)", "dest": "/static/$1" }
   ]
 }

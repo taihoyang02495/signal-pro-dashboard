@@ -172,3 +172,20 @@ def strategy_ranking():
         return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/health ───────────────────────────────────────────────────────
+@app.route("/api/health")
+def health_check():
+    try:
+        from lib.turso_db import execute
+        from datetime import datetime
+        rs = execute("SELECT 1")
+        connected = bool(rs.rows and rs.rows[0][0] == 1)
+        return jsonify({
+            "status": "ok" if connected else "degraded",
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "database": "connected" if connected else "error",
+        })
+    except Exception as e:
+        return jsonify({"status": "degraded", "error": str(e)}), 500
