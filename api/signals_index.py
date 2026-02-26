@@ -88,6 +88,13 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .status-dot.ok { background: #238636; }
         @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
+        /* Freshness indicators */
+        .freshness { font-size: 12px; display: inline-flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+        .freshness-tag { padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 11px; }
+        .freshness-green { background: rgba(35,134,54,0.2); color: #3fb950; border: 1px solid #238636; }
+        .freshness-yellow { background: rgba(240,136,62,0.15); color: #f0883e; border: 1px solid #f0883e; }
+        .freshness-red { background: rgba(248,81,73,0.15); color: #f85149; border: 1px solid #f85149; }
+
         /* Content views */
         .view-content { padding: 16px 24px; display: none; }
         .view-content.active { display: block; }
@@ -241,8 +248,12 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="toolbar">
     <h1>SIGNALS DB</h1>
     <div class="toolbar-right">
-        <span style="color:#666;font-size:12px;">Collection runs automatically</span>
-        <button class="btn btn-outline" id="collect-btn" onclick="alert('Collection runs automatically via GitHub Actions. Trigger it from the Actions tab.')" style="cursor:help;">Collection: Auto</button>
+        <select id="collect-market" style="background:#21262d;color:#e0e0e0;border:1px solid #2a3a5e;padding:6px 10px;border-radius:6px;font-size:12px;">
+            <option value="ALL">All Markets</option>
+            <option value="US">US Only</option>
+            <option value="KR">KR Only</option>
+        </select>
+        <button class="btn" id="collect-btn" onclick="startCollect()">Collect Now</button>
     </div>
 </div>
 
@@ -381,15 +392,15 @@ let flipsMode = true;
 
 // ── Init ──
 (async function init() {
-    // Load company names
-    try {
-        const res = await fetch('/api/signals/company-names');
-        companyNames = await res.json();
-    } catch(e) {}
-
-    await loadAvailableDates();
-    await refreshSummary();
+    // Phase 1: parallel — these have no dependencies on each other
+    await Promise.allSettled([
+        fetch('/api/signals/company-names').then(r => r.json()).then(n => { companyNames = n; }).catch(() => {}),
+        loadAvailableDates(),
+        refreshSummary(),
+    ]);
+    // Phase 2: refreshData depends on available dates being loaded
     await refreshData();
+    // Phase 3: health is independent, fire and forget
     refreshHealth();
     setInterval(refreshHealth, 60000);
 })();
@@ -517,6 +528,24 @@ async function refreshData() {
 // ── Summary / Status ──
 let lastSummary = null;
 
+function daysBetween(dateStr1, dateStr2) {
+    const d1 = new Date(dateStr1 + 'T00:00:00');
+    const d2 = new Date(dateStr2 + 'T00:00:00');
+    return Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
+}
+
+function formatDateShort(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    return months[d.getMonth()] + ' ' + d.getDate();
+}
+
+function formatTime(isoStr) {
+    if (!isoStr) return '';
+    try { return new Date(isoStr).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); }
+    catch(e) { return ''; }
+}
+
 async function refreshSummary() {
     try {
         const res = await fetch('/api/signals/summary');
@@ -536,14 +565,30 @@ async function refreshSummary() {
             startProgressPolling();
         } else {
             dot.className = 'status-dot ok';
-            const us = s.last_collection_us;
-            const kr = s.last_collection_kr;
-            if (us || kr) {
+            const today = new Date().toISOString().split('T')[0];
+
+            if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR)) {
                 let parts = [];
-                if (us) parts.push('US ' + us.run_date + ' (' + (us.tickers_processed||0) + '/' + (us.inflections_found||0) + ' flips)');
-                if (kr) parts.push('KR ' + kr.run_date + ' (' + (kr.tickers_processed||0) + '/' + (kr.inflections_found||0) + ' flips)');
-                txt.textContent = 'Last: ' + parts.join(' | ')
-                    + ' | ' + (s.ticker_counts.US || 0) + ' US, ' + (s.ticker_counts.KR || 0) + ' KR';
+                for (const mkt of ['US', 'KR']) {
+                    const d = s.latest_data_dates[mkt];
+                    const count = (s.ticker_counts || {})[mkt] || 0;
+                    if (!d) { parts.push(mkt + ': <span class="freshness-tag freshness-red">No data</span>'); continue; }
+
+                    const age = daysBetween(d, today);
+                    let cls = 'freshness-green', label = 'Today';
+                    if (age === 1) { cls = 'freshness-yellow'; label = '1d ago'; }
+                    else if (age >= 2) { cls = 'freshness-red'; label = age + 'd ago'; }
+
+                    parts.push(mkt + ': <span class="freshness-tag ' + cls + '">'
+                        + formatDateShort(d) + ' (' + label + ')</span> ' + count + ' tickers');
+                }
+
+                let timeInfo = '';
+                const lastUs = s.last_collection_us;
+                const lastKr = s.last_collection_kr;
+                if (lastUs && lastUs.finished_at) timeInfo += ' | Last run: ' + formatTime(lastUs.finished_at);
+
+                txt.innerHTML = '<span class="freshness">' + parts.join(' | ') + timeInfo + '</span>';
             } else {
                 dot.className = 'status-dot idle';
                 txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
@@ -586,28 +631,53 @@ async function startCollect() {
     }
 
     try {
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Triggering...';
+
         const res = await fetch('/api/signals/collect', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({market: market}),
         });
         const data = await res.json();
+
         if (res.status === 409) {
             alert(data.error || 'Collection already in progress');
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
             return;
         }
-        document.getElementById('collect-btn').disabled = true;
-        document.getElementById('collect-btn').textContent = 'Collecting...';
-        document.getElementById('status-dot').className = 'status-dot running';
-        document.getElementById('status-text').textContent = 'Collection started (' + (data.markets || [market]).join(' + ') + ')...';
 
-        // Show immediate progress bar(s) before first poll returns data
+        if (data.already_collected) {
+            alert('Data is already fresh: ' + (data.message || 'No collection needed'));
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        if (data.error) {
+            alert('Error: ' + data.error);
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        // Success: collection triggered via GitHub Actions
+        document.getElementById('collect-btn').textContent = 'Triggered...';
+        document.getElementById('status-dot').className = 'status-dot running';
+        document.getElementById('status-text').textContent =
+            'Collection triggered (' + (data.markets || [market]).join(' + ') + '). '
+            + 'Progress appears once workflow starts (~30-60s)...';
+
         const startedMarkets = data.markets || [market];
         showImmediateProgress(startedMarkets);
-        // Grace period: don't let early polls kill progress before subprocess starts
         collectStartedAt = Date.now();
         startProgressPolling();
-    } catch(e) { alert('Failed to start collection'); }
+    } catch(e) {
+        alert('Failed to trigger collection: ' + (e.message || e));
+        document.getElementById('collect-btn').disabled = false;
+        document.getElementById('collect-btn').textContent = 'Collect Now';
+    }
 }
 
 function showImmediateProgress(markets) {
@@ -645,8 +715,8 @@ async function pollProgress() {
         if (!data.any_collecting) {
             // Grace period: subprocess may not have acquired lock yet
             const elapsed = Date.now() - collectStartedAt;
-            if (collectStartedAt > 0 && elapsed < 15000) {
-                // Still within grace period — keep polling, don't hide
+            if (collectStartedAt > 0 && elapsed < 120000) {
+                // 2-min grace: GitHub Actions needs ~60s to cold-start
                 return;
             }
             collectStartedAt = 0;

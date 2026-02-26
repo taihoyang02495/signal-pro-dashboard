@@ -17,6 +17,7 @@
     { "src": "^/api/signals/company-names$", "dest": "/api/api.py" },
     { "src": "^/api/signals/inflections$", "dest": "/api/api.py" },
     { "src": "^/api/signals/progress$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/collect$", "dest": "/api/api.py" },
     { "src": "^/api/signals/summary$", "dest": "/api/api.py" },
     { "src": "^/api/signals/health$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily$", "dest": "/api/api.py" },

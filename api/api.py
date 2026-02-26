@@ -173,6 +173,117 @@ def signals_progress():
         return jsonify({"error": str(e)}), 500
 
 
+# ── POST /api/signals/collect ────────────────────────────────────────────────
+@app.route("/api/signals/collect", methods=["POST"])
+def signals_collect():
+    """Trigger signal collection via GitHub Actions workflow_dispatch.
+
+    Checks data freshness first. If today's data already exists,
+    returns already_collected info. Otherwise triggers the appropriate
+    GitHub Actions workflow(s) and returns immediately.
+    """
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    try:
+        data = request.get_json(force=True) if request.data else {}
+        market = str(data.get("market", "ALL")).upper()
+        force = bool(data.get("force", False))
+
+        if market not in ("US", "KR", "ALL"):
+            return jsonify({"error": "Invalid market. Use US, KR, or ALL"}), 400
+
+        # Check if collection is already running
+        from lib.turso_db import is_market_collecting
+        if market == "ALL":
+            if is_market_collecting("US") or is_market_collecting("KR"):
+                return jsonify({"error": "Collection already in progress"}), 409
+        else:
+            if is_market_collecting(market):
+                return jsonify({"error": f"{market} collection already in progress"}), 409
+
+        # Check freshness
+        summary = query_summary()
+        today = date.today().strftime("%Y-%m-%d")
+        latest_dates = summary.get("latest_data_dates", {})
+        ticker_counts = summary.get("ticker_counts", {})
+
+        markets_to_collect = []
+        already_fresh = []
+
+        target_markets = ["US", "KR"] if market == "ALL" else [market]
+        for mkt in target_markets:
+            mkt_date = latest_dates.get(mkt)
+            mkt_count = ticker_counts.get(mkt, 0)
+            if mkt_date == today and mkt_count > 0 and not force:
+                already_fresh.append({
+                    "market": mkt, "date": mkt_date,
+                    "ticker_count": mkt_count,
+                })
+            else:
+                markets_to_collect.append(mkt)
+
+        if not markets_to_collect:
+            return jsonify({
+                "already_collected": True,
+                "fresh_markets": already_fresh,
+                "message": "Today's data already exists for all requested markets",
+            })
+
+        # Trigger GitHub Actions workflow_dispatch
+        github_token = os.environ.get("GITHUB_TOKEN", "")
+        github_repo = os.environ.get("GITHUB_REPO", "taihoyang02495/signal-pro-dashboard")
+
+        if not github_token:
+            return jsonify({"error": "GITHUB_TOKEN not configured"}), 500
+
+        triggered = []
+        errors = []
+        workflow_map = {"US": "collect-us.yml", "KR": "collect-kr.yml"}
+
+        for mkt in markets_to_collect:
+            url = (f"https://api.github.com/repos/{github_repo}"
+                   f"/actions/workflows/{workflow_map[mkt]}/dispatches")
+            payload = _json.dumps({
+                "ref": "main",
+                "inputs": {"force": str(force).lower()},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url, data=payload,
+                headers={
+                    "Accept": "application/vnd.github.v3+json",
+                    "Authorization": f"Bearer {github_token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                resp = urllib.request.urlopen(req, timeout=10)
+                if resp.status in (200, 204):
+                    triggered.append(mkt)
+                else:
+                    errors.append(f"{mkt}: HTTP {resp.status}")
+            except urllib.error.HTTPError as e:
+                errors.append(f"{mkt}: {e.code} {e.reason}")
+            except Exception as e:
+                errors.append(f"{mkt}: {str(e)}")
+
+        if not triggered and errors:
+            return jsonify({"error": "Failed to trigger collection",
+                            "details": errors}), 502
+
+        return jsonify({
+            "triggered": True,
+            "markets": triggered,
+            "already_fresh": already_fresh,
+            "errors": errors if errors else None,
+            "message": f"Collection triggered for {', '.join(triggered)} via GitHub Actions",
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # ── GET /api/signals/strategy-ranking ───────────────────────────────────────
 @app.route("/api/signals/strategy-ranking")
 def signals_strategy_ranking():
