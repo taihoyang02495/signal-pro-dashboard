@@ -260,6 +260,79 @@ PAGE_HTML = r"""<!DOCTYPE html>
             color: #8b949e; font-size: 14px; cursor: pointer; margin-bottom: 12px;
             padding: 12px 0;
         }
+
+        /* Legacy scan section */
+        .legacy-section {
+            max-width: 900px; margin: 0 auto 24px; padding: 0 24px;
+        }
+        .legacy-section summary {
+            color: #8b949e; font-size: 13px; cursor: pointer; margin-bottom: 8px;
+        }
+
+        /* Scanner progress (for legacy scan) */
+        .scanner-section { padding: 24px; display: none; }
+        .scanner-section.visible { display: block; }
+        .progress-bar-container {
+            background: #21262d; border-radius: 8px; height: 24px;
+            overflow: hidden; margin-bottom: 12px;
+        }
+        .progress-bar {
+            height: 100%; background: linear-gradient(90deg, #238636, #58a6ff);
+            border-radius: 8px; transition: width 0.5s ease;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 11px; font-weight: 600; color: #fff; min-width: 40px;
+        }
+        .progress-info {
+            display: flex; justify-content: space-between; color: #888;
+            font-size: 13px; margin-bottom: 16px;
+        }
+        .progress-log {
+            background: #0d1117; border: 1px solid #1a2a44; border-radius: 8px;
+            padding: 12px; max-height: 200px; overflow-y: auto; font-size: 12px;
+            font-family: monospace; color: #8b949e; line-height: 1.6;
+        }
+        .progress-log div { white-space: nowrap; }
+
+        /* Scan results with charts */
+        .scan-results { padding: 24px; max-width: 1400px; margin: 0 auto; }
+        .scan-results-header {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 16px;
+        }
+        .scan-results-header h3 { color: #e0e0e0; font-size: 18px; }
+        .scan-results-grid {
+            display: grid; grid-template-columns: 1fr; gap: 16px;
+        }
+        .scan-card {
+            background: #161b22; border: 1px solid #2a3a5e; border-radius: 10px;
+            overflow: hidden;
+        }
+        .scan-card-header {
+            padding: 14px 18px; display: flex; align-items: center;
+            justify-content: space-between; border-bottom: 1px solid #1a2a44;
+        }
+        .scan-card-title {
+            display: flex; align-items: center; gap: 12px;
+        }
+        .scan-card-title strong { font-size: 15px; color: #58a6ff; }
+        .scan-card-title .company { font-size: 12px; color: #8b949e; }
+        .scan-card-metrics {
+            display: flex; gap: 16px; font-size: 12px; color: #8b949e;
+        }
+        .scan-card-metrics span strong { color: #e0e0e0; }
+        .scan-card-chart {
+            padding: 0;
+        }
+        .scan-card-chart img {
+            width: 100%; display: block;
+        }
+        .scan-card-transitions {
+            padding: 10px 18px; font-size: 12px; color: #8b949e;
+            border-top: 1px solid #1a2a44;
+        }
+        .scan-card-transitions .flip-item {
+            display: inline-block; margin-right: 16px;
+        }
     </style>
 </head>
 <body>
@@ -325,6 +398,25 @@ PAGE_HTML = r"""<!DOCTYPE html>
             <p id="action-hint"></p>
         </div>
 
+        <!-- Legacy full backtest scan -->
+        <details class="legacy-section">
+            <summary>Advanced: Full Backtest Scan (client-side, uses Vercel API)</summary>
+            <div class="settings-row" style="margin-top:12px;">
+                <label>Market
+                    <label style="color:#e0e0e0;cursor:pointer;">
+                        <input type="radio" name="legacy-market" value="US" checked> US
+                    </label>
+                    <label style="color:#e0e0e0;cursor:pointer;">
+                        <input type="radio" name="legacy-market" value="KR"> KR
+                    </label>
+                </label>
+                <label>Years <input type="number" id="legacy-years" value="3" min="1" max="10" step="0.5"></label>
+                <label>N stocks <input type="number" id="legacy-n" value="250" min="5" max="500"></label>
+                <button class="btn btn-outline" id="legacy-scan-btn" onclick="startLegacyScan()">Run Full Scan</button>
+                <button class="btn btn-outline" id="legacy-stop-btn" onclick="stopLegacyScan()" style="display:none;border-color:#f85149;color:#f85149;">Stop</button>
+            </div>
+        </details>
+
         <!-- Report History -->
         <div class="report-history" id="report-history">
             <div class="rh-title">Report History <span id="rh-count"></span></div>
@@ -332,6 +424,27 @@ PAGE_HTML = r"""<!DOCTYPE html>
                 <div class="rh-empty">Loading...</div>
             </div>
         </div>
+    </div>
+
+    <!-- Scanner progress (for legacy full scan) -->
+    <div class="scanner-section" id="scanner-section">
+        <div class="progress-bar-container">
+            <div class="progress-bar" id="progress-bar" style="width:0%">0%</div>
+        </div>
+        <div class="progress-info">
+            <span id="progress-ticker">Starting...</span>
+            <span id="progress-count">0 / 0</span>
+        </div>
+        <div class="progress-log" id="progress-log"></div>
+    </div>
+
+    <!-- Scan results with charts -->
+    <div class="scan-results" id="scan-results" style="display:none;">
+        <div class="scan-results-header">
+            <h3 id="scan-results-title">Scan Results</h3>
+            <button class="btn-back" onclick="backToDashboard()">&#8592; Back to Dashboard</button>
+        </div>
+        <div class="scan-results-grid" id="scan-results-grid"></div>
     </div>
 
     <!-- Inline report view -->
@@ -366,6 +479,8 @@ let reportList = [];
 let collectPoll = null;
 let collectStartedAt = 0;
 const chartCache = {};
+let scanRunning = false;
+let scanAborted = false;
 
 // ── Init ──
 (async function init() {
@@ -985,6 +1100,8 @@ function viewSavedReport(filename) {
 
     document.getElementById('data-status').style.display = 'none';
     document.getElementById('report-inline').style.display = 'none';
+    document.getElementById('scan-results').style.display = 'none';
+    document.getElementById('scanner-section').classList.remove('visible');
     document.getElementById('saved-report-viewer').style.display = '';
 }
 
@@ -994,12 +1111,216 @@ function switchSavedReport() {
 }
 
 // ══════════════════════════════════════════════════════════════
+//  LEGACY FULL BACKTEST SCAN (client-side, with chart rendering)
+// ══════════════════════════════════════════════════════════════
+
+async function startLegacyScan() {
+    if (scanRunning) return;
+    scanRunning = true;
+    scanAborted = false;
+
+    const lookback = +document.getElementById('lookback').value;
+    const years = +document.getElementById('legacy-years').value;
+    const nStocks = +document.getElementById('legacy-n').value;
+    const market = document.querySelector('input[name="legacy-market"]:checked').value;
+    const concurrency = 3;
+
+    document.getElementById('legacy-scan-btn').disabled = true;
+    document.getElementById('legacy-stop-btn').style.display = '';
+
+    // Show progress
+    document.getElementById('data-status').style.display = 'none';
+    document.getElementById('scanner-section').classList.add('visible');
+
+    const startTime = Date.now();
+    addLog('Fetching stock universe for ' + market + '...');
+
+    // Step 1: Get ticker universe
+    let tickers;
+    try {
+        const res = await fetch('/api/batch/universe?n=' + nStocks + '&market=' + market);
+        const data = await res.json();
+        tickers = data.tickers;
+        addLog('Got ' + tickers.length + ' tickers. Starting analysis (concurrency=' + concurrency + ')...');
+    } catch (e) {
+        addLog('ERROR: Failed to fetch universe: ' + e.message);
+        finishLegacyScan();
+        return;
+    }
+
+    // Step 2: Process tickers in parallel batches
+    const allResults = [];
+    const failed = [];
+    let completed = 0;
+
+    async function processTicker(ticker) {
+        if (scanAborted) return;
+        updateLegacyProgress(completed, tickers.length, ticker);
+        const t0 = Date.now();
+        try {
+            const res = await fetch('/api/batch/scan-ticker', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticker, lookback, years, cash: market === 'KR' ? 100000000 : 100000 }),
+            });
+            const data = await res.json();
+            completed++;
+            if (data.error) {
+                failed.push({ ticker, reason: data.error });
+                addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' SKIPPED (' + data.error + ')');
+            } else {
+                allResults.push(data);
+                const dt = ((Date.now() - t0) / 1000).toFixed(1);
+                const chartIcon = data.chart ? ' \ud83d\udcca' : '';
+                addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' done (' + dt + 's) \u2014 ' + data.signal + chartIcon);
+            }
+            updateLegacyProgress(completed, tickers.length, '');
+        } catch (e) {
+            completed++;
+            failed.push({ ticker, reason: e.message });
+            addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' FAILED (' + e.message + ')');
+            updateLegacyProgress(completed, tickers.length, '');
+        }
+    }
+
+    for (let i = 0; i < tickers.length; i += concurrency) {
+        if (scanAborted) break;
+        const batch = tickers.slice(i, i + concurrency);
+        await Promise.all(batch.map(t => processTicker(t)));
+    }
+
+    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+    if (!scanAborted) {
+        addLog('Scan complete: ' + allResults.length + ' processed, ' + failed.length + ' failed, ' + elapsed + 's');
+        const withCharts = allResults.filter(r => r.chart);
+        addLog(withCharts.length + ' tickers have inflection charts.');
+    }
+
+    // Show results
+    finishLegacyScan();
+    if (allResults.length > 0) {
+        renderScanResults(allResults, market, elapsed);
+    }
+}
+
+function updateLegacyProgress(done, total, ticker) {
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    const bar = document.getElementById('progress-bar');
+    bar.style.width = pct + '%';
+    bar.textContent = pct + '%';
+    document.getElementById('progress-ticker').textContent = ticker || (done >= total ? 'Complete' : 'Processing...');
+    document.getElementById('progress-count').textContent = done + ' / ' + total;
+}
+
+function addLog(msg) {
+    const log = document.getElementById('progress-log');
+    const div = document.createElement('div');
+    div.textContent = msg;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+}
+
+function finishLegacyScan() {
+    scanRunning = false;
+    document.getElementById('scanner-section').classList.remove('visible');
+    document.getElementById('legacy-scan-btn').disabled = false;
+    document.getElementById('legacy-stop-btn').style.display = 'none';
+    // Clear progress log for next run
+    document.getElementById('progress-log').innerHTML = '';
+    document.getElementById('progress-bar').style.width = '0%';
+    document.getElementById('progress-bar').textContent = '0%';
+}
+
+function stopLegacyScan() {
+    scanAborted = true;
+    addLog('Scan stopped by user.');
+}
+
+function renderScanResults(results, market, elapsed) {
+    // Sort: inflection tickers (with charts) first, then by score
+    const sorted = [...results].sort((a, b) => {
+        if (a.chart && !b.chart) return -1;
+        if (!a.chart && b.chart) return 1;
+        return (b.score || 0) - (a.score || 0);
+    });
+
+    const withCharts = sorted.filter(r => r.chart);
+    const titleText = 'Scan Results \u2014 ' + market + ' (' + results.length + ' tickers, ' + elapsed + 's)'
+        + (withCharts.length > 0 ? ' \u2014 ' + withCharts.length + ' inflection charts' : '');
+    document.getElementById('scan-results-title').textContent = titleText;
+
+    let html = '';
+
+    for (const r of sorted) {
+        const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const isKR = market === 'KR';
+        const price = r.close != null ? (isKR ? Math.round(r.close).toLocaleString() + ' W' : '$' + (+r.close).toFixed(2)) : '';
+
+        html += '<div class="scan-card">';
+
+        // Header: ticker, company, signal, price, metrics
+        html += '<div class="scan-card-header">'
+            + '<div class="scan-card-title">'
+            + '<strong>' + (r.ticker || '') + '</strong>'
+            + '<span class="company">' + (r.company || '') + '</span>'
+            + '<span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span>'
+            + '<span style="color:#e0e0e0;font-size:13px;">' + price + '</span>'
+            + '</div>'
+            + '<div class="scan-card-metrics">'
+            + '<span>Score <strong>' + fmtNum(r.score) + '</strong></span>'
+            + '<span>CAGR <strong>' + fmtNum(r.cagr) + '%</strong></span>'
+            + '<span>Sharpe <strong>' + fmtNum(r.sharpe, 2) + '</strong></span>'
+            + '<span>MaxDD <strong>' + fmtNum(r.max_dd) + '%</strong></span>'
+            + '<span>WR <strong>' + fmtNum(r.win_rate) + '%</strong></span>'
+            + '</div>'
+            + '</div>';
+
+        // Chart (4-panel matplotlib base64 PNG)
+        if (r.chart) {
+            html += '<div class="scan-card-chart">'
+                + '<img src="data:image/png;base64,' + r.chart + '" alt="Inflection chart for ' + r.ticker + '">'
+                + '</div>';
+        }
+
+        // Transitions
+        if (r.transitions && r.transitions.length > 0) {
+            html += '<div class="scan-card-transitions">';
+            for (const t of r.transitions) {
+                const fromClass = (t.from_signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+                const toClass = (t.to_signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+                html += '<span class="flip-item">'
+                    + t.date + ': '
+                    + '<span class="signal-badge ' + fromClass + '">' + (t.from_signal || '') + '</span>'
+                    + ' &#8594; '
+                    + '<span class="signal-badge ' + toClass + '">' + (t.to_signal || '') + '</span>'
+                    + '</span>';
+            }
+            html += '</div>';
+        }
+
+        html += '</div>';
+    }
+
+    document.getElementById('scan-results-grid').innerHTML = html;
+    document.getElementById('scan-results').style.display = '';
+}
+
+// Auto-adjust N stocks for KR market
+document.querySelectorAll('input[name="legacy-market"]').forEach(r => {
+    r.addEventListener('change', () => {
+        document.getElementById('legacy-n').value = r.value === 'KR' ? 150 : 250;
+    });
+});
+
+// ══════════════════════════════════════════════════════════════
 //  NAVIGATION
 // ══════════════════════════════════════════════════════════════
 
 function backToDashboard() {
     document.getElementById('report-inline').style.display = 'none';
     document.getElementById('saved-report-viewer').style.display = 'none';
+    document.getElementById('scan-results').style.display = 'none';
+    document.getElementById('scanner-section').classList.remove('visible');
     document.getElementById('data-status').style.display = '';
     loadReportHistory();
 }
