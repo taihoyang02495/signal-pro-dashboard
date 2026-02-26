@@ -2,8 +2,8 @@ name: Collect US Signals
 
 on:
   schedule:
-    # 14:00 UTC = 22:00 HKT (after US market close 4pm ET)
-    - cron: '0 14 * * 1-5'
+    # 22:00 UTC = 06:00 HKT+1 = 17:00 ET (1 hour after US market close 4pm ET)
+    - cron: '0 22 * * 1-5'
   workflow_dispatch:
     inputs:
       force:
