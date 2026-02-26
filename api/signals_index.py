@@ -550,7 +550,14 @@ function formatDateShort(dateStr) {
 
 function formatTime(isoStr) {
     if (!isoStr) return '';
-    try { return new Date(isoStr).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); }
+    try {
+        // Treat stored timestamps as UTC (append Z if no timezone info present)
+        const ts = isoStr.includes('Z') || isoStr.includes('+') ? isoStr : isoStr.replace(' ', 'T') + 'Z';
+        return new Date(ts).toLocaleTimeString('en-HK', {
+            hour: '2-digit', minute: '2-digit',
+            timeZone: 'Asia/Hong_Kong'
+        }) + ' HKT';
+    }
     catch(e) { return ''; }
 }
 
