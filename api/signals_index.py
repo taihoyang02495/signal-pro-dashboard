@@ -590,8 +590,10 @@ function applySummary(s) {
 
             let timeInfo = '';
             const lastUs = s.last_collection_us;
-            const lastKr = s.last_collection_kr;
-            if (lastUs && lastUs.finished_at) timeInfo += ' | Last run: ' + formatTime(lastUs.finished_at);
+            if (lastUs && lastUs.run_date) {
+                const runTime = lastUs.finished_at ? ' at ' + formatTime(lastUs.finished_at) : '';
+                timeInfo += ' | Collected: ' + formatDateShort(lastUs.run_date) + runTime;
+            }
 
             txt.innerHTML = '<span class="freshness">' + parts.join(' | ') + timeInfo + '</span>';
         } else {
