@@ -1,8 +1,8 @@
 """
 dashboard_index.py — GET /dashboard
 Serves the Dashboard page HTML.
-Replaces the local Flask server-side scan with client-side parallel scanning
-via /api/batch/universe and /api/batch/scan-ticker endpoints.
+- Collect Now: triggers GitHub Actions with real-time progress
+- Generate DB Report: instant inflection report with inline Plotly charts
 """
 import sys
 import os
@@ -17,6 +17,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Signal Pro — Dashboard</title>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -35,7 +36,6 @@ PAGE_HTML = r"""<!DOCTYPE html>
     }
     .nav-link:hover { color: #e0e0e0; }
     .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
-
 
         .toolbar {
             background: #161b22; border-bottom: 1px solid #2a3a5e;
@@ -57,6 +57,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
         }
         .btn-outline:hover { border-color: #58a6ff; color: #58a6ff; }
         .btn-lg { font-size: 16px; padding: 12px 32px; }
+        .btn-blue { background: #1f6feb; }
+        .btn-blue:hover { background: #388bfd; }
 
         /* Data status */
         .data-status {
@@ -69,7 +71,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
             font-size: 14px; color: #888; margin-bottom: 32px; text-align: center;
         }
         .market-cards {
-            display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 32px;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px;
         }
         .market-card {
             background: #161b22; border: 1px solid #2a3a5e; border-radius: 12px;
@@ -82,27 +84,23 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .mc-warn { color: #f0883e; }
         .mc-running { color: #58a6ff; }
 
-        /* Action area */
-        .action-area { text-align: center; margin: 32px 0; }
-        .action-area p { color: #888; font-size: 13px; margin-top: 12px; }
-
-        /* Settings row */
-        .settings-row {
-            display: flex; gap: 20px; align-items: center; justify-content: center;
-            margin-bottom: 24px; flex-wrap: wrap;
+        /* Collect section */
+        .collect-section {
+            text-align: center; margin: 16px 0 24px;
+            display: flex; align-items: center; justify-content: center; gap: 12px;
         }
-        .settings-row label {
-            color: #aaa; font-size: 12px; display: flex; align-items: center; gap: 6px;
+        .collect-section select {
+            background: #21262d; color: #e0e0e0; border: 1px solid #2a3a5e;
+            padding: 6px 10px; border-radius: 6px; font-size: 12px;
         }
-        .settings-row input, .settings-row select {
-            background: #0d1117; border: 1px solid #2a3a5e; color: #e0e0e0;
-            padding: 4px 8px; border-radius: 4px; font-size: 13px;
-        }
-        .settings-row input[type="number"] { width: 70px; }
 
         /* Collection progress */
-        .collect-progress { margin: 16px 0; }
+        .collect-progress {
+            max-width: 900px; margin: 0 auto; padding: 12px 24px;
+            background: #161b22; border: 1px solid #2a3a5e; border-radius: 8px;
+        }
         .market-progress { margin-bottom: 8px; }
+        .market-progress:last-child { margin-bottom: 0; }
         .market-progress-label {
             display: flex; justify-content: space-between; align-items: center;
             font-size: 12px; color: #8b949e; margin-bottom: 4px;
@@ -127,57 +125,91 @@ PAGE_HTML = r"""<!DOCTYPE html>
         }
         .market-progress-eta { font-size: 11px; color: #666; margin-top: 2px; }
 
-        /* Scanner progress */
-        .scanner-section { padding: 24px; display: none; }
-        .scanner-section.visible { display: block; }
-        .progress-bar-container {
-            background: #21262d; border-radius: 8px; height: 24px;
-            overflow: hidden; margin-bottom: 12px;
-        }
-        .progress-bar {
-            height: 100%; background: linear-gradient(90deg, #238636, #58a6ff);
-            border-radius: 8px; transition: width 0.5s ease;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 11px; font-weight: 600; color: #fff; min-width: 40px;
-        }
-        .progress-info {
-            display: flex; justify-content: space-between; color: #888;
-            font-size: 13px; margin-bottom: 16px;
-        }
-        .progress-log {
-            background: #0d1117; border: 1px solid #1a2a44; border-radius: 8px;
-            padding: 12px; max-height: 200px; overflow-y: auto; font-size: 12px;
-            font-family: monospace; color: #8b949e; line-height: 1.6;
-        }
-        .progress-log div { white-space: nowrap; }
+        /* Action area */
+        .action-area { text-align: center; margin: 24px 0; }
+        .action-area p { color: #888; font-size: 13px; margin-top: 12px; }
 
-        /* Report viewer top bar */
-        .report-viewer { display: none; }
-        .report-viewer.visible { display: block; }
+        /* Settings row */
+        .settings-row {
+            display: flex; gap: 20px; align-items: center; justify-content: center;
+            margin-bottom: 24px; flex-wrap: wrap;
+        }
+        .settings-row label {
+            color: #aaa; font-size: 12px; display: flex; align-items: center; gap: 6px;
+        }
+        .settings-row input, .settings-row select {
+            background: #0d1117; border: 1px solid #2a3a5e; color: #e0e0e0;
+            padding: 4px 8px; border-radius: 4px; font-size: 13px;
+        }
+        .settings-row input[type="number"] { width: 70px; }
+
+        /* Report top bar */
         .report-topbar {
             background: #161b22; border-bottom: 1px solid #2a3a5e;
             padding: 10px 24px; display: flex; align-items: center;
             justify-content: space-between; gap: 16px;
         }
         .report-topbar-left { display: flex; align-items: center; gap: 12px; }
-        .report-topbar-right { display: flex; align-items: center; gap: 12px; }
         .btn-back {
             background: transparent; border: 1px solid #2a3a5e; color: #8b949e;
             padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600;
             cursor: pointer; transition: all 0.2s; display: flex; align-items: center; gap: 6px;
         }
         .btn-back:hover { border-color: #58a6ff; color: #58a6ff; }
-        .report-selector {
-            background: #0d1117; border: 1px solid #2a3a5e; color: #e0e0e0;
-            padding: 6px 10px; border-radius: 6px; font-size: 13px; max-width: 400px;
-        }
         .report-label {
             color: #8b949e; font-size: 13px; white-space: nowrap;
         }
 
-        /* Report frame */
-        .report-frame {
-            width: 100%; border: none; min-height: 100vh;
+        /* Report summary cards */
+        .report-summary {
+            display: flex; gap: 12px; padding: 20px 24px; justify-content: center;
+            flex-wrap: wrap;
+        }
+        .report-summary-card {
+            background: #161b22; border: 1px solid #2a3a5e; border-radius: 10px;
+            padding: 16px 28px; text-align: center; min-width: 120px;
+        }
+        .report-summary-card .val {
+            font-size: 28px; font-weight: 700; color: #e0e0e0;
+        }
+        .report-summary-card .lbl {
+            font-size: 11px; color: #8b949e; text-transform: uppercase; letter-spacing: 0.5px;
+            margin-top: 4px;
+        }
+
+        /* Report table */
+        .report-table {
+            width: 100%; border-collapse: collapse; font-size: 13px;
+        }
+        .report-table th {
+            background: #161b22; color: #8b949e; font-weight: 600;
+            padding: 10px 12px; text-align: left; border-bottom: 1px solid #2a3a5e;
+            position: sticky; top: 0;
+        }
+        .report-table td {
+            padding: 8px 12px; border-bottom: 1px solid #1a2a44;
+        }
+        .report-table tbody tr:hover {
+            background: rgba(88,166,255,0.05);
+        }
+        .report-table tbody tr.clickable { cursor: pointer; }
+
+        /* Signal badges */
+        .signal-badge {
+            display: inline-block; padding: 2px 8px; border-radius: 4px;
+            font-size: 11px; font-weight: 700; letter-spacing: 0.5px;
+        }
+        .signal-buy { background: rgba(0,230,118,0.15); color: #3fb950; }
+        .signal-sell { background: rgba(255,23,68,0.15); color: #f85149; }
+
+        /* Inflection chart container */
+        .inflection-chart-container {
+            height: 320px; background: #0d1117; border-radius: 8px;
+            margin: 8px 0;
+        }
+        .chart-loading {
+            display: flex; align-items: center; justify-content: center;
+            height: 100%; color: #8b949e; font-size: 13px;
         }
 
         /* Report history section */
@@ -218,13 +250,15 @@ PAGE_HTML = r"""<!DOCTYPE html>
         }
         .btn-view:hover { background: #30363d; border-color: #58a6ff; }
 
-        /* Legacy scan section (hidden by default) */
-        .legacy-section {
-            display: none; max-width: 900px; margin: 24px auto; padding: 0 24px;
-        }
-        .legacy-section.visible { display: block; }
-        .legacy-section summary {
-            color: #666; font-size: 12px; cursor: pointer; margin-bottom: 8px;
+        /* Report frame (for saved HTML reports) */
+        .report-frame { width: 100%; border: none; min-height: 100vh; }
+
+        /* Section toggle */
+        .section-inflections { padding: 0 24px; max-width: 1400px; margin: 0 auto; }
+        .section-all { padding: 0 24px; max-width: 1400px; margin: 0 auto 40px; }
+        .section-all summary {
+            color: #8b949e; font-size: 14px; cursor: pointer; margin-bottom: 12px;
+            padding: 12px 0;
         }
     </style>
 </head>
@@ -241,7 +275,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <!-- Data readiness panel -->
     <div class="data-status" id="data-status">
         <h2 class="status-title">Dashboard</h2>
-        <p class="status-subtitle">Check data readiness and generate signal inflection reports</p>
+        <p class="status-subtitle">Check data readiness, collect signals, and generate inflection reports</p>
 
         <div class="market-cards">
             <div class="market-card" id="us-card">
@@ -256,7 +290,22 @@ PAGE_HTML = r"""<!DOCTYPE html>
             </div>
         </div>
 
-        <!-- Collection runs automatically via GitHub Actions -->
+        <!-- Collect Now -->
+        <div class="collect-section">
+            <select id="collect-market">
+                <option value="ALL">All Markets</option>
+                <option value="US">US Only</option>
+                <option value="KR">KR Only</option>
+            </select>
+            <button class="btn btn-blue" id="collect-btn" onclick="startCollect()">Collect Now</button>
+        </div>
+        <div id="collect-progress" style="display:none;">
+            <div class="collect-progress">
+                <div id="progress-markets"></div>
+            </div>
+        </div>
+
+        <hr style="border:none;border-top:1px solid #2a3a5e;margin:24px 0;">
 
         <div class="settings-row">
             <label>Market
@@ -276,24 +325,6 @@ PAGE_HTML = r"""<!DOCTYPE html>
             <p id="action-hint"></p>
         </div>
 
-        <!-- Legacy full scan (hidden by default) -->
-        <details class="legacy-section visible">
-            <summary>Advanced: Full Backtest Scan (client-side, uses Vercel API)</summary>
-            <div class="settings-row" style="margin-top:12px;">
-                <label>Market
-                    <label style="color:#e0e0e0;cursor:pointer;">
-                        <input type="radio" name="legacy-market" value="US" checked> US
-                    </label>
-                    <label style="color:#e0e0e0;cursor:pointer;">
-                        <input type="radio" name="legacy-market" value="KR"> KR
-                    </label>
-                </label>
-                <label>Years <input type="number" id="legacy-years" value="3" min="1" max="10" step="0.5"></label>
-                <label>N stocks <input type="number" id="legacy-n" value="250" min="5" max="500"></label>
-                <button class="btn btn-outline" onclick="startLegacyScan()">Run Full Scan</button>
-            </div>
-        </details>
-
         <!-- Report History -->
         <div class="report-history" id="report-history">
             <div class="rh-title">Report History <span id="rh-count"></span></div>
@@ -303,51 +334,55 @@ PAGE_HTML = r"""<!DOCTYPE html>
         </div>
     </div>
 
-    <!-- Scanner progress (chart generation) -->
-    <div class="scanner-section" id="scanner-section">
-        <div class="progress-bar-container">
-            <div class="progress-bar" id="progress-bar" style="width:0%">0%</div>
-        </div>
-        <div class="progress-info">
-            <span id="progress-ticker">Starting...</span>
-            <span id="progress-count">0 / 0</span>
-        </div>
-        <div class="progress-log" id="progress-log"></div>
-    </div>
-
-    <!-- Report viewer (top bar + iframe) -->
-    <div class="report-viewer" id="report-viewer">
+    <!-- Inline report view -->
+    <div id="report-inline" style="display:none;">
         <div class="report-topbar">
             <div class="report-topbar-left">
                 <button class="btn-back" onclick="backToDashboard()">&#8592; Back</button>
-                <select class="report-selector" id="report-selector" onchange="switchReport()"></select>
+                <span id="report-meta" class="report-label"></span>
             </div>
-            <div class="report-topbar-right">
-                <button class="btn btn-outline" onclick="savePDF()">Save PDF</button>
+        </div>
+        <div id="report-summary" class="report-summary"></div>
+        <div id="report-inflections" class="section-inflections"></div>
+        <div id="report-all-rows" class="section-all"></div>
+    </div>
+
+    <!-- Saved report viewer (iframe for pre-rendered HTML) -->
+    <div id="saved-report-viewer" style="display:none;">
+        <div class="report-topbar">
+            <div class="report-topbar-left">
+                <button class="btn-back" onclick="backToDashboard()">&#8592; Back</button>
+                <select class="report-label" id="report-selector" onchange="switchSavedReport()" style="background:#0d1117;border:1px solid #2a3a5e;color:#e0e0e0;padding:6px 10px;border-radius:6px;font-size:13px;max-width:400px;"></select>
             </div>
         </div>
         <iframe class="report-frame" id="report-frame"></iframe>
     </div>
 
 <script>
-let polling = null;
+// ── State ──
 let dataReady = {US: false, KR: false};
+let lastSummary = null;
 let reportList = [];
-let currentReport = null;
-let scanRunning = false;
-let scanAborted = false;
+let collectPoll = null;
+let collectStartedAt = 0;
+const chartCache = {};
 
 // ── Init ──
 (async function init() {
     await checkDataStatus();
     loadReportHistory();
+    checkActiveCollection();
 })();
 
-// ── Data readiness check ──
+// ══════════════════════════════════════════════════════════════
+//  DATA STATUS
+// ══════════════════════════════════════════════════════════════
+
 async function checkDataStatus() {
     try {
         const res = await fetch('/api/signals/summary');
         const s = await res.json();
+        lastSummary = s;
         const today = new Date().toISOString().split('T')[0];
 
         // US status
@@ -396,6 +431,7 @@ async function checkDataStatus() {
 }
 
 function updateActionButton(summary) {
+    lastSummary = summary;
     const btn = document.getElementById('scanner-btn');
     const hint = document.getElementById('action-hint');
     const anyData = dataReady.US || dataReady.KR;
@@ -404,18 +440,231 @@ function updateActionButton(summary) {
         btn.disabled = false;
         btn.textContent = 'Generate DB Report';
         btn.onclick = function() { generateReport(); };
-        hint.textContent = 'Generates inflection report from DB data (~30 seconds)';
+        hint.textContent = 'Generates inflection report from DB data (instant)';
     } else {
         btn.disabled = true;
         btn.textContent = 'No DB Data Available';
-        hint.textContent = 'Data collection runs automatically via GitHub Actions';
+        hint.textContent = 'Click "Collect Now" to gather signal data first';
     }
 }
 
-// ── DB Report Generation ──
+// ══════════════════════════════════════════════════════════════
+//  COLLECT NOW (ported from signals_index.py)
+// ══════════════════════════════════════════════════════════════
+
+async function startCollect() {
+    const market = document.getElementById('collect-market').value;
+    const today = new Date().toISOString().split('T')[0];
+
+    // Check freshness
+    if (lastSummary && lastSummary.latest_data_dates) {
+        const dates = lastSummary.latest_data_dates;
+        const counts = lastSummary.ticker_counts || {};
+        const usHasToday = dates.US === today && (counts.US || 0) > 0;
+        const krHasToday = dates.KR === today && (counts.KR || 0) > 0;
+
+        let msg = null;
+        if (market === 'ALL' && usHasToday && krHasToday) {
+            msg = 'US (' + counts.US + ' tickers) and KR (' + counts.KR + ' tickers) already collected today. Collect again?';
+        } else if (market === 'US' && usHasToday) {
+            msg = 'US already collected today (' + counts.US + ' tickers). Collect again?';
+        } else if (market === 'KR' && krHasToday) {
+            msg = 'KR already collected today (' + counts.KR + ' tickers). Collect again?';
+        } else if (market === 'ALL') {
+            let parts = [];
+            if (usHasToday) parts.push('US (' + counts.US + ' tickers)');
+            if (krHasToday) parts.push('KR (' + counts.KR + ' tickers)');
+            if (parts.length > 0) {
+                msg = parts.join(' and ') + ' already collected today. Collect all markets again?';
+            }
+        }
+        if (msg && !confirm(msg)) return;
+    }
+
+    try {
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Triggering...';
+
+        const res = await fetch('/api/signals/collect', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({market: market}),
+        });
+        const data = await res.json();
+
+        if (res.status === 409) {
+            alert(data.error || 'Collection already in progress');
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        if (data.already_collected) {
+            alert('Data is already fresh: ' + (data.message || 'No collection needed'));
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        if (data.error) {
+            alert('Error: ' + data.error);
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        // Success
+        document.getElementById('collect-btn').textContent = 'Collecting...';
+        const startedMarkets = data.markets || [market];
+        showImmediateProgress(startedMarkets);
+        collectStartedAt = Date.now();
+        startProgressPolling();
+    } catch(e) {
+        alert('Failed to trigger collection: ' + (e.message || e));
+        document.getElementById('collect-btn').disabled = false;
+        document.getElementById('collect-btn').textContent = 'Collect Now';
+    }
+}
+
+function showImmediateProgress(markets) {
+    const container = document.getElementById('collect-progress');
+    const marketsDiv = document.getElementById('progress-markets');
+    let html = '';
+    for (const mkt of markets) {
+        html += '<div class="market-progress">'
+            + '<div class="market-progress-label">'
+            + '<span><strong>' + mkt + '</strong> Initializing...</span>'
+            + '<span>0 / 0 tickers (0%)</span>'
+            + '</div>'
+            + '<div class="market-progress-bar-bg">'
+            + '<div class="market-progress-bar indeterminate"></div>'
+            + '</div>'
+            + '<div class="market-progress-eta">Starting collection...</div>'
+            + '</div>';
+    }
+    marketsDiv.innerHTML = html;
+    container.style.display = '';
+}
+
+function startProgressPolling() {
+    if (collectPoll) return;
+    pollProgress();
+    collectPoll = setInterval(pollProgress, 2000);
+}
+
+async function pollProgress() {
+    try {
+        const res = await fetch('/api/signals/progress');
+        const data = await res.json();
+        renderProgress(data);
+
+        if (!data.any_collecting) {
+            // Grace period: GitHub Actions cold-start needs ~60s
+            const elapsed = Date.now() - collectStartedAt;
+            if (collectStartedAt > 0 && elapsed < 120000) return;
+
+            collectStartedAt = 0;
+            if (collectPoll) { clearInterval(collectPoll); collectPoll = null; }
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            setTimeout(() => {
+                document.getElementById('collect-progress').style.display = 'none';
+            }, 3000);
+            await checkDataStatus();
+        }
+    } catch(e) {}
+}
+
+function renderProgress(data) {
+    const container = document.getElementById('collect-progress');
+    const marketsDiv = document.getElementById('progress-markets');
+    let html = '';
+
+    for (const mkt of ['US', 'KR']) {
+        const info = data[mkt];
+        if (!info || (!info.collecting && !info.progress)) continue;
+
+        const p = info.progress || {};
+        const total = p.total || 0;
+        const done = (p.processed || 0) + (p.failed || 0);
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const ticker = p.current_ticker || '';
+        const elapsed = p.elapsed || 0;
+        const phase = p.phase || '';
+
+        let etaText = '';
+        if (done > 0 && total > done) {
+            const secsPerTicker = elapsed / done;
+            const remaining = (total - done) * secsPerTicker;
+            if (remaining < 60) etaText = Math.round(remaining) + 's remaining';
+            else etaText = Math.floor(remaining / 60) + 'm ' + Math.round(remaining % 60) + 's remaining';
+        } else if (done === 0 && info.collecting) {
+            etaText = phase || 'Starting...';
+        } else if (done >= total && total > 0) {
+            etaText = 'Completed';
+        }
+
+        let status;
+        if (p.status === 'completed') {
+            status = 'Completed';
+        } else if (p.status === 'preparing') {
+            status = phase || 'Preparing...';
+        } else if (info.collecting) {
+            status = ticker || (phase || 'Starting...');
+        } else {
+            status = 'Waiting...';
+        }
+
+        const isPreparing = p.status === 'preparing' || (done === 0 && info.collecting);
+        const barClass = 'market-progress-bar' + (isPreparing ? ' indeterminate' : '');
+        const barWidth = isPreparing ? '' : ('width:' + Math.max(pct, 1) + '%');
+        const barLabel = (!isPreparing && pct > 8) ? pct + '%' : '';
+
+        html += '<div class="market-progress">'
+            + '<div class="market-progress-label">'
+            + '<span><strong>' + mkt + '</strong> ' + status + '</span>'
+            + '<span>' + done + ' / ' + total + ' tickers (' + pct + '%)</span>'
+            + '</div>'
+            + '<div class="market-progress-bar-bg">'
+            + '<div class="' + barClass + '" style="' + barWidth + '">' + barLabel + '</div>'
+            + '</div>'
+            + '<div class="market-progress-eta">' + etaText + '</div>'
+            + '</div>';
+    }
+
+    if (html) {
+        container.style.display = '';
+        marketsDiv.innerHTML = html;
+    } else if (!collectPoll) {
+        container.style.display = 'none';
+    }
+}
+
+async function checkActiveCollection() {
+    try {
+        const res = await fetch('/api/signals/progress');
+        const data = await res.json();
+        if (data.any_collecting) {
+            document.getElementById('collect-btn').disabled = true;
+            document.getElementById('collect-btn').textContent = 'Collecting...';
+            collectStartedAt = Date.now() - 60000;
+            renderProgress(data);
+            startProgressPolling();
+        }
+    } catch(e) {}
+}
+
+// ══════════════════════════════════════════════════════════════
+//  GENERATE DB REPORT (instant, no polling)
+// ══════════════════════════════════════════════════════════════
+
 async function generateReport() {
     const market = document.getElementById('scan-market').value;
     const lookback = document.getElementById('lookback').value;
+    const btn = document.getElementById('scanner-btn');
+
+    btn.disabled = true;
+    btn.textContent = 'Generating...';
 
     try {
         const res = await fetch('/api/scanner/generate-report', {
@@ -424,168 +673,237 @@ async function generateReport() {
             body: JSON.stringify({market, lookback: +lookback}),
         });
         const data = await res.json();
-        if (data.status === 'already_running') return;
 
+        if (data.error) {
+            alert('Error: ' + data.error);
+            btn.disabled = false;
+            btn.textContent = 'Generate DB Report';
+            return;
+        }
+
+        // Switch to inline report view
         document.getElementById('data-status').style.display = 'none';
-        document.getElementById('scanner-section').classList.add('visible');
+        document.getElementById('report-inline').style.display = '';
 
-        if (polling) clearInterval(polling);
-        polling = setInterval(checkScanStatus, 2000);
-    } catch(e) { alert('Failed to start report generation'); }
+        renderReportSummary(data);
+        renderInflectionTable(data.inflections || [], data.market);
+        renderAllRows(data.rows || [], data.market);
+
+        btn.disabled = false;
+        btn.textContent = 'Generate DB Report';
+    } catch(e) {
+        alert('Failed: ' + (e.message || e));
+        btn.disabled = false;
+        btn.textContent = 'Generate DB Report';
+    }
 }
 
-async function checkScanStatus() {
-    try {
-        const res = await fetch('/api/status');
-        const data = await res.json();
+function renderReportSummary(data) {
+    const meta = document.getElementById('report-meta');
+    meta.textContent = data.market + ' | ' + data.ref_date + ' | Lookback: ' + data.lookback + ' days';
 
-        if (data.scan_time) {
-            document.getElementById('scan-time').textContent = 'Last: ' + data.scan_time;
-        }
-
-        if (data.scanning) {
-            showScanProgress(data);
-        } else if (data.has_report) {
-            showReportAfterScan();
-            if (polling) { clearInterval(polling); polling = null; }
-        }
-    } catch(e) {}
+    document.getElementById('report-summary').innerHTML =
+        '<div class="report-summary-card"><div class="val">' + (data.total_tickers || 0) + '</div><div class="lbl">Total Tickers</div></div>'
+        + '<div class="report-summary-card"><div class="val" style="color:#3fb950;">' + (data.buy_count || 0) + '</div><div class="lbl">BUY</div></div>'
+        + '<div class="report-summary-card"><div class="val" style="color:#f85149;">' + (data.sell_count || 0) + '</div><div class="lbl">SELL</div></div>'
+        + '<div class="report-summary-card"><div class="val" style="color:#f0883e;">' + (data.inflection_count || 0) + '</div><div class="lbl">Inflections</div></div>';
 }
 
-function showScanProgress(data) {
-    document.getElementById('data-status').style.display = 'none';
-    document.getElementById('scanner-section').classList.add('visible');
-    document.getElementById('report-viewer').classList.remove('visible');
+function renderInflectionTable(inflections, market) {
+    const container = document.getElementById('report-inflections');
 
-    const pct = data.total > 0 ? Math.round((data.progress / data.total) * 100) : 0;
-    const bar = document.getElementById('progress-bar');
-    bar.style.width = pct + '%';
-    bar.textContent = pct + '%';
-
-    document.getElementById('progress-ticker').textContent = data.current_ticker || 'Processing...';
-    document.getElementById('progress-count').textContent =
-        data.progress + ' / ' + data.total + ' inflection charts';
-
-    const log = document.getElementById('progress-log');
-    log.innerHTML = data.messages.map(m => '<div>' + m + '</div>').join('');
-    log.scrollTop = log.scrollHeight;
-}
-
-function showReportAfterScan() {
-    document.getElementById('scanner-section').classList.remove('visible');
-    loadReportHistory().then(() => {
-        viewReport('__latest__');
-    });
-}
-
-// ── Client-side Full Scan (replaces legacy server-side scan) ──
-async function startLegacyScan() {
-    if (scanRunning) return;
-    scanRunning = true;
-    scanAborted = false;
-
-    const lookback = +document.getElementById('lookback').value;
-    const years = +document.getElementById('legacy-years').value;
-    const nStocks = +document.getElementById('legacy-n').value;
-    const market = document.querySelector('input[name="legacy-market"]:checked').value;
-    const concurrency = 3;
-
-    // Show progress
-    document.getElementById('data-status').style.display = 'none';
-    document.getElementById('scanner-section').classList.add('visible');
-
-    const startTime = Date.now();
-    addLog('Fetching stock universe for ' + market + '...');
-
-    // Step 1: Get ticker universe
-    let tickers;
-    try {
-        const res = await fetch('/api/batch/universe?n=' + nStocks + '&market=' + market);
-        const data = await res.json();
-        tickers = data.tickers;
-        addLog('Got ' + tickers.length + ' tickers. Starting analysis (concurrency=' + concurrency + ')...');
-    } catch (e) {
-        addLog('ERROR: Failed to fetch universe: ' + e.message);
-        finishLegacyScan();
+    if (!inflections.length) {
+        container.innerHTML = '<p style="color:#666;text-align:center;padding:24px 0;">No signal inflections in this period.</p>';
         return;
     }
 
-    // Step 2: Process tickers in parallel batches
-    const allResults = [];
-    const failed = [];
-    let completed = 0;
+    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Inflections (' + inflections.length + ')</h3>'
+        + '<p style="color:#666;font-size:12px;margin-bottom:12px;">Click a row to expand its price chart</p>';
+    html += '<table class="report-table"><thead><tr>'
+        + '<th>Ticker</th><th>Company</th><th>Signal</th><th>Flip</th>'
+        + '<th>Price</th><th>RSI</th><th>ADX</th><th>MACD</th><th>Score</th>'
+        + '</tr></thead><tbody>';
 
-    async function processTicker(ticker) {
-        if (scanAborted) return;
-        updateLegacyProgress(completed, tickers.length, ticker);
-        const t0 = Date.now();
-        try {
-            const res = await fetch('/api/batch/scan-ticker', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ticker, lookback, years, cash: market === 'KR' ? 100000000 : 100000 }),
+    for (const r of inflections) {
+        const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const fromSig = r.flip_from || r.from_signal || '';
+        const toSig = r.flip_to || r.to_signal || '';
+        const fromClass = fromSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const toClass = toSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const isKR = (r.market || market || '').toUpperCase() === 'KR';
+        const price = r.close_price != null ? (isKR ? Math.round(r.close_price).toLocaleString() + ' W' : '$' + (+r.close_price).toFixed(2)) : '';
+        const tkr = r.ticker || '';
+
+        html += '<tr class="clickable" onclick="toggleChart(\'' + tkr.replace(/'/g, "\\'") + '\')">'
+            + '<td><strong>' + tkr + '</strong></td>'
+            + '<td>' + (r.company_name || '') + '</td>'
+            + '<td><span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span></td>'
+            + '<td><span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
+            + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span></td>'
+            + '<td>' + price + '</td>'
+            + '<td>' + fmtNum(r.rsi) + '</td>'
+            + '<td>' + fmtNum(r.adx) + '</td>'
+            + '<td>' + fmtNum(r.macd, 2) + '</td>'
+            + '<td>' + fmtNum(r.score) + '</td>'
+            + '</tr>'
+            + '<tr id="chart-row-' + tkr + '" style="display:none;">'
+            + '<td colspan="9" style="padding:4px 8px;"><div id="chart-' + tkr + '" class="inflection-chart-container"></div></td>'
+            + '</tr>';
+    }
+
+    html += '</tbody></table>';
+    container.innerHTML = html;
+}
+
+function renderAllRows(rows, market) {
+    const container = document.getElementById('report-all-rows');
+    if (!rows.length) {
+        container.innerHTML = '';
+        return;
+    }
+
+    let html = '<details><summary>All Tickers (' + rows.length + ')</summary>';
+    html += '<table class="report-table"><thead><tr>'
+        + '<th>Ticker</th><th>Company</th><th>Signal</th>'
+        + '<th>Price</th><th>RSI</th><th>ADX</th><th>MACD</th><th>Score</th>'
+        + '</tr></thead><tbody>';
+
+    for (const r of rows) {
+        const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const isKR = (r.market || market || '').toUpperCase() === 'KR';
+        const price = r.close_price != null ? (isKR ? Math.round(r.close_price).toLocaleString() + ' W' : '$' + (+r.close_price).toFixed(2)) : '';
+
+        html += '<tr>'
+            + '<td><strong>' + (r.ticker || '') + '</strong></td>'
+            + '<td>' + (r.company_name || '') + '</td>'
+            + '<td><span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span></td>'
+            + '<td>' + price + '</td>'
+            + '<td>' + fmtNum(r.rsi) + '</td>'
+            + '<td>' + fmtNum(r.adx) + '</td>'
+            + '<td>' + fmtNum(r.macd, 2) + '</td>'
+            + '<td>' + fmtNum(r.score) + '</td>'
+            + '</tr>';
+    }
+
+    html += '</tbody></table></details>';
+    container.innerHTML = html;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  PLOTLY CHARTS (lazy-loaded per inflection ticker)
+// ══════════════════════════════════════════════════════════════
+
+function toggleChart(ticker) {
+    const chartRow = document.getElementById('chart-row-' + ticker);
+    if (!chartRow) return;
+
+    if (chartRow.style.display === 'none') {
+        chartRow.style.display = '';
+        if (!chartCache[ticker]) {
+            loadTickerChart(ticker);
+        }
+    } else {
+        chartRow.style.display = 'none';
+    }
+}
+
+async function loadTickerChart(ticker) {
+    const container = document.getElementById('chart-' + ticker);
+    if (!container) return;
+    container.innerHTML = '<div class="chart-loading">Loading chart for ' + ticker + '...</div>';
+
+    try {
+        const res = await fetch('/api/signals/ticker/' + encodeURIComponent(ticker));
+        const data = await res.json();
+
+        if (!data.snapshots || !data.snapshots.length) {
+            container.innerHTML = '<div class="chart-loading">No chart data available</div>';
+            return;
+        }
+
+        chartCache[ticker] = true;
+        renderPlotlyChart(container.id, data, ticker);
+    } catch(e) {
+        container.innerHTML = '<div class="chart-loading">Error loading chart: ' + (e.message || e) + '</div>';
+    }
+}
+
+function renderPlotlyChart(containerId, data, ticker) {
+    const snaps = data.snapshots;
+    const dates = snaps.map(s => s.date);
+    const prices = snaps.map(s => s.close_price);
+    const mkt = data.market || 'US';
+
+    // Build signal region shading
+    const shapes = [];
+    let regionStart = 0;
+    for (let i = 1; i <= snaps.length; i++) {
+        if (i === snaps.length || snaps[i].signal !== snaps[regionStart].signal) {
+            shapes.push({
+                type: 'rect', xref: 'x', yref: 'paper',
+                x0: dates[regionStart], x1: dates[i - 1], y0: 0, y1: 1,
+                fillcolor: snaps[regionStart].signal === 'BUY'
+                    ? 'rgba(0,230,118,0.07)' : 'rgba(255,23,68,0.07)',
+                line: {width: 0}
             });
-            const data = await res.json();
-            completed++;
-            if (data.error) {
-                failed.push({ ticker, reason: data.error });
-                addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' SKIPPED (' + data.error + ')');
-            } else {
-                allResults.push(data);
-                const dt = ((Date.now() - t0) / 1000).toFixed(1);
-                addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' done (' + dt + 's) \u2014 ' + data.signal);
-            }
-            updateLegacyProgress(completed, tickers.length, '');
-        } catch (e) {
-            completed++;
-            failed.push({ ticker, reason: e.message });
-            addLog('[' + completed + '/' + tickers.length + '] ' + ticker + ' FAILED (' + e.message + ')');
-            updateLegacyProgress(completed, tickers.length, '');
+            regionStart = i;
         }
     }
 
-    for (let i = 0; i < tickers.length; i += concurrency) {
-        if (scanAborted) break;
-        const batch = tickers.slice(i, i + concurrency);
-        await Promise.all(batch.map(t => processTicker(t)));
+    // Inflection markers
+    if (data.inflections) {
+        data.inflections.forEach(e => {
+            shapes.push({
+                type: 'line', xref: 'x', yref: 'paper',
+                x0: e.date, x1: e.date, y0: 0, y1: 1,
+                line: {color: '#f0883e', width: 1.5, dash: 'dot'}
+            });
+        });
     }
 
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    if (!scanAborted) {
-        addLog('Scan complete: ' + allResults.length + ' processed, ' + failed.length + ' failed, ' + elapsed + 's');
+    // Price trace
+    const traces = [{
+        x: dates, y: prices, type: 'scatter', mode: 'lines',
+        name: 'Close', line: {color: '#58a6ff', width: 2}
+    }];
+
+    // EMA overlays
+    const hasEma = snaps.some(s => s.ema20 != null);
+    if (hasEma) {
+        traces.push({
+            x: dates, y: snaps.map(s => s.ema20), type: 'scatter', mode: 'lines',
+            name: 'EMA20', line: {color: '#00bcd4', width: 1, dash: 'dot'}
+        });
+        traces.push({
+            x: dates, y: snaps.map(s => s.ema50), type: 'scatter', mode: 'lines',
+            name: 'EMA50', line: {color: '#ff9800', width: 1, dash: 'dot'}
+        });
+        traces.push({
+            x: dates, y: snaps.map(s => s.ema200), type: 'scatter', mode: 'lines',
+            name: 'EMA200', line: {color: '#e91e63', width: 1, dash: 'dot'}
+        });
     }
-    finishLegacyScan();
+
+    Plotly.newPlot(containerId, traces, {
+        paper_bgcolor: '#0d1117',
+        plot_bgcolor: '#0d1117',
+        font: {color: '#8b949e', size: 11},
+        margin: {t: 30, r: 20, b: 40, l: 60},
+        height: 300,
+        title: {text: ticker, font: {size: 14, color: '#e0e0e0'}, x: 0.02},
+        xaxis: {gridcolor: '#1a2a44', type: 'category', dtick: Math.max(1, Math.floor(dates.length / 8))},
+        yaxis: {gridcolor: '#1a2a44', title: mkt === 'KR' ? 'Price (W)' : 'Price ($)'},
+        shapes: shapes,
+        hovermode: 'x unified',
+        showlegend: true,
+        legend: {orientation: 'h', y: -0.2, font: {size: 10}}
+    }, {responsive: true, displayModeBar: false});
 }
 
-function updateLegacyProgress(done, total, ticker) {
-    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    const bar = document.getElementById('progress-bar');
-    bar.style.width = pct + '%';
-    bar.textContent = pct + '%';
-    document.getElementById('progress-ticker').textContent = ticker || (done >= total ? 'Complete' : 'Processing...');
-    document.getElementById('progress-count').textContent = done + ' / ' + total;
-}
+// ══════════════════════════════════════════════════════════════
+//  REPORT HISTORY
+// ══════════════════════════════════════════════════════════════
 
-function addLog(msg) {
-    const log = document.getElementById('progress-log');
-    const div = document.createElement('div');
-    div.textContent = msg;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
-}
-
-function finishLegacyScan() {
-    scanRunning = false;
-    document.getElementById('scanner-section').classList.remove('visible');
-    document.getElementById('data-status').style.display = '';
-}
-
-function stopLegacyScan() {
-    scanAborted = true;
-    addLog('Scan stopped by user.');
-}
-
-// ── Report History ──
 async function loadReportHistory() {
     try {
         const res = await fetch('/api/scanner/reports');
@@ -628,7 +946,7 @@ function renderReportHistory() {
             + '<span class="rh-size">' + sizeText + '</span>'
             + '</div>'
             + '<div class="rh-item-actions">'
-            + '<button class="btn-view" onclick="viewReport(\'' + r.filename + '\')">View</button>'
+            + '<button class="btn-view" onclick="viewSavedReport(\'' + r.filename + '\')">View</button>'
             + '</div>'
             + '</div>';
     }
@@ -643,6 +961,7 @@ function renderReportHistory() {
 
 function populateReportSelector() {
     const sel = document.getElementById('report-selector');
+    if (!sel) return;
     sel.innerHTML = '';
     for (const r of reportList) {
         const opt = document.createElement('option');
@@ -651,55 +970,47 @@ function populateReportSelector() {
         opt.textContent = r.date + ' ' + r.time + ' \u2014 ' + r.market + ' (' + label + ')';
         sel.appendChild(opt);
     }
-    const latestOpt = document.createElement('option');
-    latestOpt.value = '__latest__';
-    latestOpt.textContent = 'Latest (in-memory)';
-    sel.insertBefore(latestOpt, sel.firstChild);
 }
 
-// ── View / Toggle ──
-function viewReport(filename) {
-    currentReport = filename;
-    const frame = document.getElementById('report-frame');
+// ══════════════════════════════════════════════════════════════
+//  SAVED REPORT VIEWER (iframe for pre-rendered HTML)
+// ══════════════════════════════════════════════════════════════
 
-    if (filename === '__latest__') {
-        frame.src = '/api/report?' + Date.now();
-    } else {
-        frame.src = '/api/scanner/report/' + encodeURIComponent(filename) + '?' + Date.now();
-    }
+function viewSavedReport(filename) {
+    const frame = document.getElementById('report-frame');
+    frame.src = '/api/scanner/report/' + encodeURIComponent(filename) + '?' + Date.now();
 
     const sel = document.getElementById('report-selector');
-    sel.value = filename;
+    if (sel) sel.value = filename;
 
     document.getElementById('data-status').style.display = 'none';
-    document.getElementById('scanner-section').classList.remove('visible');
-    document.getElementById('report-viewer').classList.add('visible');
+    document.getElementById('report-inline').style.display = 'none';
+    document.getElementById('saved-report-viewer').style.display = '';
 }
 
-function switchReport() {
+function switchSavedReport() {
     const sel = document.getElementById('report-selector');
-    viewReport(sel.value);
+    if (sel && sel.value) viewSavedReport(sel.value);
 }
+
+// ══════════════════════════════════════════════════════════════
+//  NAVIGATION
+// ══════════════════════════════════════════════════════════════
 
 function backToDashboard() {
-    document.getElementById('report-viewer').classList.remove('visible');
+    document.getElementById('report-inline').style.display = 'none';
+    document.getElementById('saved-report-viewer').style.display = 'none';
     document.getElementById('data-status').style.display = '';
     loadReportHistory();
 }
 
-// Auto-adjust defaults
-document.querySelectorAll('input[name="legacy-market"]').forEach(r => {
-    r.addEventListener('change', () => {
-        document.getElementById('legacy-n').value = r.value === 'KR' ? 150 : 250;
-    });
-});
+// ══════════════════════════════════════════════════════════════
+//  HELPERS
+// ══════════════════════════════════════════════════════════════
 
-function savePDF() {
-    const frame = document.getElementById('report-frame');
-    if (frame && frame.contentWindow) {
-        frame.contentWindow.focus();
-        frame.contentWindow.print();
-    }
+function fmtNum(v, decimals) {
+    if (v == null || isNaN(v)) return '\u2014';
+    return (+v).toFixed(decimals != null ? decimals : 1);
 }
 </script>
 </body>
