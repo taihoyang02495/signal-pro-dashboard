@@ -403,6 +403,15 @@ def init_db():
                 report_html  TEXT
             )
         """, None),
+        # ── 12. chart_cache (pre-generated chart PNGs) ──
+        ("""
+            CREATE TABLE IF NOT EXISTS chart_cache (
+                ticker      TEXT NOT NULL,
+                chart_b64   TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                UNIQUE(ticker)
+            )
+        """, None),
         # ── Indexes ──
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -953,6 +962,49 @@ def load_cached_market_caps(market, max_age_days=7):
         return None, None
 
     return mcap_dict, age_hours
+
+
+# ── Chart cache ────────────────────────────────────────────────────────────
+
+def save_chart_cache(ticker, chart_b64):
+    """Cache a generated chart PNG (base64) for a ticker. Replaces existing."""
+    execute(
+        "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
+        "VALUES (?, ?, ?)",
+        [ticker, chart_b64, _now_iso()])
+
+
+def load_chart_cache(ticker, max_age_hours=18):
+    """Load a cached chart if fresh enough.
+
+    Returns chart_b64 string or None if stale/missing.
+    Charts are regenerated after max_age_hours (default 18h) to stay
+    reasonably fresh while avoiding unnecessary yfinance calls.
+    """
+    rs = execute(
+        "SELECT chart_b64, created_at FROM chart_cache WHERE ticker = ?",
+        [ticker])
+    if not rs.rows:
+        return None
+
+    chart_b64, created_at = rs.rows[0]
+    try:
+        created = datetime.strptime(created_at[:19], "%Y-%m-%d %H:%M:%S")
+        age = datetime.now() - created
+        if age.total_seconds() > max_age_hours * 3600:
+            return None  # Stale
+    except (ValueError, TypeError):
+        return None  # Corrupt timestamp
+
+    return chart_b64
+
+
+def clear_chart_cache(ticker=None):
+    """Clear chart cache. If ticker given, clear just that one; else clear all."""
+    if ticker:
+        execute("DELETE FROM chart_cache WHERE ticker = ?", [ticker])
+    else:
+        execute("DELETE FROM chart_cache", [])
 
 
 # ── Incremental collection helper ──────────────────────────────────────────

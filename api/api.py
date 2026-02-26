@@ -17,6 +17,7 @@ from lib.turso_db import (
     execute, _rows_to_dicts,
     list_reports, get_report,
     query_ticker_full,
+    save_chart_cache, load_chart_cache,
 )
 from lib.batch_signal import (
     _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES,
@@ -524,15 +525,22 @@ def scanner_report(report_id=None):
 @app.route("/api/scanner/chart/<path:tkr>")
 @app.route("/api/scanner/chart")
 def scanner_chart(tkr=None):
-    """Lightweight 4-panel matplotlib chart from yfinance OHLCV (no backtest)."""
+    """4-panel matplotlib chart with past trading signals, DB-cached for speed."""
     try:
         ticker = (tkr or request.args.get("ticker", "")).strip().upper()
         if not ticker:
             return jsonify({"error": "No ticker provided"}), 400
 
-        lookback = int(request.args.get("lookback", 10))
+        nocache = request.args.get("nocache", "").lower() in ("1", "true")
 
-        # Get inflection events from DB for transition vertical lines
+        # ── 1. Check DB cache first (instant return if fresh) ──
+        if not nocache:
+            cached = load_chart_cache(ticker)
+            if cached:
+                return jsonify({"chart": cached, "ticker": ticker, "cached": True})
+
+        # ── 2. Get inflection events for transition yellow lines ──
+        lookback = int(request.args.get("lookback", 10))
         rs = execute(
             "SELECT date, from_signal, to_signal FROM inflection_events "
             "WHERE ticker = ? ORDER BY date DESC LIMIT ?",
@@ -544,16 +552,45 @@ def scanner_chart(tkr=None):
             for row in inflection_rows
         ]
 
-        # Build lightweight chart result (yfinance only, no backtest)
-        result = build_chart_result(ticker, transitions=transitions)
+        # ── 3. Get past trading signals (buy/sell markers) from trade_log ──
+        trade_rows = []
+        try:
+            tl_rs = execute(
+                "SELECT trade_date, action, price, shares, pnl "
+                "FROM trade_log "
+                "WHERE ticker = ? AND date = ("
+                "  SELECT MAX(date) FROM trade_log WHERE ticker = ?"
+                ") ORDER BY trade_date ASC",
+                [ticker, ticker],
+            )
+            trade_rows = [
+                {"trade_date": r[0], "action": r[1], "price": r[2],
+                 "shares": r[3], "pnl": r[4]}
+                for r in tl_rs.rows
+            ] if tl_rs.rows else []
+        except Exception:
+            pass  # trade_log may not exist yet; fall back to sparse markers
+
+        # ── 4. Build chart result (yfinance OHLCV, no backtest) ──
+        result = build_chart_result(
+            ticker,
+            transitions=transitions,
+            trade_rows=trade_rows if trade_rows else None,
+        )
         if result is None:
             return jsonify({"error": f"Insufficient data for {ticker}"}), 400
 
-        # Generate 4-panel matplotlib chart
+        # ── 5. Generate 4-panel matplotlib chart ──
         fig = generate_inflection_chart(result, transitions)
         chart_b64 = fig_to_base64(fig)
 
-        return jsonify({"chart": chart_b64, "ticker": ticker})
+        # ── 6. Save to DB cache for fast subsequent loads ──
+        try:
+            save_chart_cache(ticker, chart_b64)
+        except Exception:
+            pass  # Cache save failure is non-critical
+
+        return jsonify({"chart": chart_b64, "ticker": ticker, "cached": False})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
