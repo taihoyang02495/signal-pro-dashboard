@@ -204,8 +204,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
         /* Inflection chart container */
         .inflection-chart-container {
-            height: 320px; background: #0d1117; border-radius: 8px;
-            margin: 8px 0;
+            min-height: 320px; background: #0d1117; border-radius: 0 0 8px 8px;
         }
         .chart-loading {
             display: flex; align-items: center; justify-content: center;
@@ -832,12 +831,7 @@ function renderInflectionTable(inflections, market) {
         return;
     }
 
-    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Inflections (' + inflections.length + ')</h3>'
-        + '<p style="color:#666;font-size:12px;margin-bottom:12px;">Click a row to expand its price chart</p>';
-    html += '<table class="report-table"><thead><tr>'
-        + '<th>Ticker</th><th>Company</th><th>Signal</th><th>Flip</th>'
-        + '<th>Price</th><th>RSI</th><th>ADX</th><th>MACD</th><th>Score</th>'
-        + '</tr></thead><tbody>';
+    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Inflections (' + inflections.length + ')</h3>';
 
     for (const r of inflections) {
         const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
@@ -849,25 +843,51 @@ function renderInflectionTable(inflections, market) {
         const price = r.close_price != null ? (isKR ? Math.round(r.close_price).toLocaleString() + ' W' : '$' + (+r.close_price).toFixed(2)) : '';
         const tkr = r.ticker || '';
 
-        html += '<tr class="clickable" onclick="toggleChart(\'' + tkr.replace(/'/g, "\\'") + '\')">'
-            + '<td><strong>' + tkr + '</strong></td>'
-            + '<td>' + (r.company_name || '') + '</td>'
-            + '<td><span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span></td>'
-            + '<td><span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
-            + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span></td>'
-            + '<td>' + price + '</td>'
-            + '<td>' + fmtNum(r.rsi) + '</td>'
-            + '<td>' + fmtNum(r.adx) + '</td>'
-            + '<td>' + fmtNum(r.macd, 2) + '</td>'
-            + '<td>' + fmtNum(r.score) + '</td>'
-            + '</tr>'
-            + '<tr id="chart-row-' + tkr + '" style="display:none;">'
-            + '<td colspan="9" style="padding:4px 8px;"><div id="chart-' + tkr + '" class="inflection-chart-container"></div></td>'
-            + '</tr>';
+        html += '<div class="scan-card">'
+            + '<div class="scan-card-header">'
+            + '<div class="scan-card-title">'
+            + '<strong>' + tkr + '</strong>'
+            + '<span class="company">' + (r.company_name || '') + '</span>'
+            + '<span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span>'
+            + '<span style="color:#e0e0e0;font-size:13px;">' + price + '</span>'
+            + '</div>'
+            + '<div class="scan-card-metrics">'
+            + '<span>RSI <strong>' + fmtNum(r.rsi) + '</strong></span>'
+            + '<span>ADX <strong>' + fmtNum(r.adx) + '</strong></span>'
+            + '<span>MACD <strong>' + fmtNum(r.macd, 2) + '</strong></span>'
+            + '<span>Score <strong>' + fmtNum(r.score) + '</strong></span>'
+            + '</div>'
+            + '</div>'
+            + '<div class="scan-card-transitions">'
+            + '<span class="flip-item">'
+            + '<span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
+            + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span>'
+            + '</span>'
+            + '</div>'
+            + '<div class="inflection-chart-container" id="chart-' + tkr + '" data-ticker="' + tkr + '">'
+            + '<div class="chart-loading">Loading chart...</div>'
+            + '</div>'
+            + '</div>';
     }
 
-    html += '</tbody></table>';
     container.innerHTML = html;
+
+    // Lazy-load charts as they scroll into view using IntersectionObserver
+    const chartContainers = container.querySelectorAll('.inflection-chart-container[data-ticker]');
+    const observer = new IntersectionObserver(function(entries) {
+        entries.forEach(function(entry) {
+            if (entry.isIntersecting) {
+                const ticker = entry.target.getAttribute('data-ticker');
+                if (ticker && !chartCache[ticker]) {
+                    chartCache[ticker] = true;
+                    loadTickerChart(ticker);
+                }
+                observer.unobserve(entry.target);
+            }
+        });
+    }, { rootMargin: '200px' });
+
+    chartContainers.forEach(function(el) { observer.observe(el); });
 }
 
 function renderAllRows(rows, market) {
@@ -907,20 +927,6 @@ function renderAllRows(rows, market) {
 // ══════════════════════════════════════════════════════════════
 //  PLOTLY CHARTS (lazy-loaded per inflection ticker)
 // ══════════════════════════════════════════════════════════════
-
-function toggleChart(ticker) {
-    const chartRow = document.getElementById('chart-row-' + ticker);
-    if (!chartRow) return;
-
-    if (chartRow.style.display === 'none') {
-        chartRow.style.display = '';
-        if (!chartCache[ticker]) {
-            loadTickerChart(ticker);
-        }
-    } else {
-        chartRow.style.display = 'none';
-    }
-}
 
 async function loadTickerChart(ticker) {
     const container = document.getElementById('chart-' + ticker);
