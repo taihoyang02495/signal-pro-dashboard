@@ -966,12 +966,34 @@ def load_cached_market_caps(market, max_age_days=7):
 
 # ── Chart cache ────────────────────────────────────────────────────────────
 
+def _ensure_chart_cache_table():
+    """Create chart_cache table if it doesn't exist (idempotent)."""
+    try:
+        execute(
+            "CREATE TABLE IF NOT EXISTS chart_cache ("
+            "  ticker TEXT NOT NULL, chart_b64 TEXT NOT NULL,"
+            "  created_at TEXT NOT NULL, UNIQUE(ticker))", [])
+    except Exception:
+        pass
+
+
 def save_chart_cache(ticker, chart_b64):
     """Cache a generated chart PNG (base64) for a ticker. Replaces existing."""
-    execute(
-        "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
-        "VALUES (?, ?, ?)",
-        [ticker, chart_b64, _now_iso()])
+    try:
+        execute(
+            "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
+            "VALUES (?, ?, ?)",
+            [ticker, chart_b64, _now_iso()])
+    except Exception:
+        # Table may not exist yet — create and retry once
+        try:
+            _ensure_chart_cache_table()
+            execute(
+                "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
+                "VALUES (?, ?, ?)",
+                [ticker, chart_b64, _now_iso()])
+        except Exception:
+            pass  # Non-critical; chart still returned without caching
 
 
 def load_chart_cache(ticker, max_age_hours=18):
@@ -981,9 +1003,13 @@ def load_chart_cache(ticker, max_age_hours=18):
     Charts are regenerated after max_age_hours (default 18h) to stay
     reasonably fresh while avoiding unnecessary yfinance calls.
     """
-    rs = execute(
-        "SELECT chart_b64, created_at FROM chart_cache WHERE ticker = ?",
-        [ticker])
+    try:
+        rs = execute(
+            "SELECT chart_b64, created_at FROM chart_cache WHERE ticker = ?",
+            [ticker])
+    except Exception:
+        return None  # Table doesn't exist yet — skip cache
+
     if not rs.rows:
         return None
 
@@ -1001,10 +1027,13 @@ def load_chart_cache(ticker, max_age_hours=18):
 
 def clear_chart_cache(ticker=None):
     """Clear chart cache. If ticker given, clear just that one; else clear all."""
-    if ticker:
-        execute("DELETE FROM chart_cache WHERE ticker = ?", [ticker])
-    else:
-        execute("DELETE FROM chart_cache", [])
+    try:
+        if ticker:
+            execute("DELETE FROM chart_cache WHERE ticker = ?", [ticker])
+        else:
+            execute("DELETE FROM chart_cache", [])
+    except Exception:
+        pass
 
 
 # ── Incremental collection helper ──────────────────────────────────────────
