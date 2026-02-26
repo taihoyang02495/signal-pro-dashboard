@@ -22,6 +22,7 @@ from lib.batch_signal import (
     _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES,
     compute_signal_series, detect_transitions,
     generate_inflection_chart, fig_to_base64,
+    build_chart_result,
 )
 from lib.helpers import _safe, serialize_result
 from lib.universe_builder import get_universe, US_NAMES, KR_NAMES
@@ -515,6 +516,44 @@ def scanner_report(report_id=None):
             return jsonify({"error": "Report content is empty"}), 404
 
         return html, 200, {"Content-Type": "text/html"}
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/scanner/chart/<ticker> ──────────────────────────────────────────
+@app.route("/api/scanner/chart/<path:tkr>")
+@app.route("/api/scanner/chart")
+def scanner_chart(tkr=None):
+    """Lightweight 4-panel matplotlib chart from yfinance OHLCV (no backtest)."""
+    try:
+        ticker = (tkr or request.args.get("ticker", "")).strip().upper()
+        if not ticker:
+            return jsonify({"error": "No ticker provided"}), 400
+
+        lookback = int(request.args.get("lookback", 10))
+
+        # Get inflection events from DB for transition vertical lines
+        rs = execute(
+            "SELECT date, from_signal, to_signal FROM inflection_events "
+            "WHERE ticker = ? ORDER BY date DESC LIMIT ?",
+            [ticker, lookback],
+        )
+        inflection_rows = _rows_to_dicts(rs)
+        transitions = [
+            (row["date"], row["from_signal"], row["to_signal"])
+            for row in inflection_rows
+        ]
+
+        # Build lightweight chart result (yfinance only, no backtest)
+        result = build_chart_result(ticker, transitions=transitions)
+        if result is None:
+            return jsonify({"error": f"Insufficient data for {ticker}"}), 400
+
+        # Generate 4-panel matplotlib chart
+        fig = generate_inflection_chart(result, transitions)
+        chart_b64 = fig_to_base64(fig)
+
+        return jsonify({"chart": chart_b64, "ticker": ticker})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

@@ -17,7 +17,6 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Signal Pro — Dashboard</title>
-    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -207,10 +206,27 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .signal-buy { background: rgba(0,230,118,0.15); color: #3fb950; }
         .signal-sell { background: rgba(255,23,68,0.15); color: #f85149; }
 
+        /* Signal Changes compact table */
+        .signal-changes-section { padding: 0 24px; max-width: 1400px; margin: 0 auto; overflow-x: auto; }
+        .signal-changes-table {
+            width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 24px;
+        }
+        .signal-changes-table th {
+            background: #161b22; color: #8b949e; font-weight: 600;
+            padding: 8px 10px; text-align: left; border-bottom: 1px solid #2a3a5e;
+            position: sticky; top: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+        }
+        .signal-changes-table td { padding: 6px 10px; border-bottom: 1px solid #1a2a44; }
+        .signal-changes-table tbody tr.row-buy { background: rgba(0,230,118,0.06); }
+        .signal-changes-table tbody tr.row-sell { background: rgba(255,23,68,0.06); }
+        .signal-changes-table tbody tr.row-buy:hover { background: rgba(0,230,118,0.12); }
+        .signal-changes-table tbody tr.row-sell:hover { background: rgba(255,23,68,0.12); }
+
         /* Inflection chart container */
         .inflection-chart-container {
-            min-height: 320px; background: #0d1117; border-radius: 0 0 8px 8px;
+            background: #0d1117; border-radius: 0 0 8px 8px;
         }
+        .inflection-chart-container img { width: 100%; display: block; }
         .chart-loading {
             display: flex; align-items: center; justify-content: center;
             height: 100%; color: #8b949e; font-size: 13px;
@@ -456,6 +472,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
             </div>
         </div>
         <div id="report-summary" class="report-summary"></div>
+        <div id="report-signal-changes" class="signal-changes-section"></div>
         <div id="report-inflections" class="section-inflections"></div>
         <div id="report-all-rows" class="section-all"></div>
     </div>
@@ -801,6 +818,7 @@ async function generateReport() {
         document.getElementById('report-inline').style.display = '';
 
         renderReportSummary(data);
+        renderSignalChangesTable(data.inflections || [], data.market);
         renderInflectionTable(data.inflections || [], data.market);
         renderAllRows(data.rows || [], data.market);
 
@@ -824,6 +842,51 @@ function renderReportSummary(data) {
         + '<div class="report-summary-card"><div class="val" style="color:#f0883e;">' + (data.inflection_count || 0) + '</div><div class="lbl">Inflections</div></div>';
 }
 
+function renderSignalChangesTable(inflections, market) {
+    const container = document.getElementById('report-signal-changes');
+    if (!inflections.length) {
+        container.innerHTML = '';
+        return;
+    }
+
+    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Changes (' + inflections.length + ')</h3>';
+    html += '<table class="signal-changes-table"><thead><tr>'
+        + '<th>Ticker</th><th>Close</th><th>Signal</th><th>Transition</th>'
+        + '<th>Date</th><th>Best Strategy</th><th>Score</th><th>Duration</th>'
+        + '</tr></thead><tbody>';
+
+    for (const r of inflections) {
+        const sig = (r.signal || '').toUpperCase();
+        const sigClass = sig === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const rowClass = sig === 'BUY' ? 'row-buy' : 'row-sell';
+        const isKR = (r.market || market || '').toUpperCase() === 'KR';
+        const price = r.close_price != null
+            ? (isKR ? Math.round(r.close_price).toLocaleString() + ' W' : '$' + (+r.close_price).toFixed(2))
+            : '\u2014';
+        const fromSig = r.flip_from || r.from_signal || '';
+        const toSig = r.flip_to || r.to_signal || '';
+        const fromClass = fromSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const toClass = toSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const flipDate = r.flip_date || '';
+        const duration = r.current_signal_days != null ? r.current_signal_days + 'd' : '\u2014';
+
+        html += '<tr class="' + rowClass + '">'
+            + '<td><strong>' + (r.ticker || '') + '</strong> <span style="color:#8b949e;font-size:11px;">' + (r.company_name || '') + '</span></td>'
+            + '<td>' + price + '</td>'
+            + '<td><span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span></td>'
+            + '<td><span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
+            + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span></td>'
+            + '<td>' + flipDate + '</td>'
+            + '<td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (r.best_strategy || '\u2014') + '</td>'
+            + '<td>' + fmtNum(r.score) + '</td>'
+            + '<td>' + duration + '</td>'
+            + '</tr>';
+    }
+
+    html += '</tbody></table>';
+    container.innerHTML = html;
+}
+
 function renderInflectionTable(inflections, market) {
     const container = document.getElementById('report-inflections');
 
@@ -832,7 +895,7 @@ function renderInflectionTable(inflections, market) {
         return;
     }
 
-    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Inflections (' + inflections.length + ')</h3>';
+    let html = '<h3 style="color:#f0883e;margin:20px 0 12px;font-size:16px;">Signal Inflection Charts (' + inflections.length + ')</h3>';
 
     for (const r of inflections) {
         const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
@@ -853,20 +916,26 @@ function renderInflectionTable(inflections, market) {
             + '<span style="color:#e0e0e0;font-size:13px;">' + price + '</span>'
             + '</div>'
             + '<div class="scan-card-metrics">'
-            + '<span>RSI <strong>' + fmtNum(r.rsi) + '</strong></span>'
-            + '<span>ADX <strong>' + fmtNum(r.adx) + '</strong></span>'
-            + '<span>MACD <strong>' + fmtNum(r.macd, 2) + '</strong></span>'
+            + '<span>Best: <strong>' + (r.best_strategy || '\u2014') + '</strong></span>'
+            + '<span>CAGR <strong>' + (r.cagr != null ? fmtNum(r.cagr) + '%' : '\u2014') + '</strong></span>'
+            + '<span>Sharpe <strong>' + fmtNum(r.sharpe, 2) + '</strong></span>'
             + '<span>Score <strong>' + fmtNum(r.score) + '</strong></span>'
             + '</div>'
             + '</div>'
-            + '<div class="scan-card-transitions">'
+            + '<div class="scan-card-transitions" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;">'
             + '<span class="flip-item">'
+            + (r.flip_date ? r.flip_date + ': ' : '')
             + '<span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
             + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span>'
             + '</span>'
+            + '<span style="font-size:11px;color:#8b949e;">'
+            + 'RSI ' + fmtNum(r.rsi) + ' | ADX ' + fmtNum(r.adx) + ' | MACD ' + fmtNum(r.macd, 2)
+            + ' | EMA200 ' + fmtNum(r.ema200, 2)
+            + (r.current_signal_days != null ? ' | ' + r.current_signal_days + 'd in signal' : '')
+            + '</span>'
             + '</div>'
             + '<div class="inflection-chart-container" id="chart-' + tkr + '" data-ticker="' + tkr + '">'
-            + '<div class="chart-loading">Loading chart...</div>'
+            + '<div class="chart-loading">Loading chart for ' + tkr + '...</div>'
             + '</div>'
             + '</div>';
     }
@@ -946,100 +1015,29 @@ function renderAllRows(rows, market) {
 }
 
 // ══════════════════════════════════════════════════════════════
-//  PLOTLY CHARTS (lazy-loaded per inflection ticker)
+//  4-PANEL MATPLOTLIB CHARTS (lazy-loaded per inflection ticker)
 // ══════════════════════════════════════════════════════════════
 
 async function loadTickerChart(ticker) {
     const container = document.getElementById('chart-' + ticker);
     if (!container) return;
-    container.innerHTML = '<div class="chart-loading">Loading chart for ' + ticker + '...</div>';
+    container.innerHTML = '<div class="chart-loading" style="min-height:200px;">Loading chart for ' + ticker + '...</div>';
 
     try {
-        const res = await fetch('/api/signals/ticker/' + encodeURIComponent(ticker));
+        const res = await fetch('/api/scanner/chart/' + encodeURIComponent(ticker));
         const data = await res.json();
 
-        if (!data.snapshots || !data.snapshots.length) {
-            container.innerHTML = '<div class="chart-loading">No chart data available</div>';
+        if (data.error || !data.chart) {
+            container.innerHTML = '<div class="chart-loading" style="min-height:80px;">' + (data.error || 'No chart data available') + '</div>';
             return;
         }
 
-        chartCache[ticker] = true;
-        renderPlotlyChart(container.id, data, ticker);
+        container.innerHTML = '<img src="data:image/png;base64,' + data.chart
+            + '" alt="4-panel chart for ' + ticker
+            + '" style="width:100%;display:block;">';
     } catch(e) {
-        container.innerHTML = '<div class="chart-loading">Error loading chart: ' + (e.message || e) + '</div>';
+        container.innerHTML = '<div class="chart-loading" style="min-height:80px;">Error loading chart: ' + (e.message || e) + '</div>';
     }
-}
-
-function renderPlotlyChart(containerId, data, ticker) {
-    const snaps = data.snapshots;
-    const dates = snaps.map(s => s.date);
-    const prices = snaps.map(s => s.close_price);
-    const mkt = data.market || 'US';
-
-    // Build signal region shading
-    const shapes = [];
-    let regionStart = 0;
-    for (let i = 1; i <= snaps.length; i++) {
-        if (i === snaps.length || snaps[i].signal !== snaps[regionStart].signal) {
-            shapes.push({
-                type: 'rect', xref: 'x', yref: 'paper',
-                x0: dates[regionStart], x1: dates[i - 1], y0: 0, y1: 1,
-                fillcolor: snaps[regionStart].signal === 'BUY'
-                    ? 'rgba(0,230,118,0.07)' : 'rgba(255,23,68,0.07)',
-                line: {width: 0}
-            });
-            regionStart = i;
-        }
-    }
-
-    // Inflection markers
-    if (data.inflections) {
-        data.inflections.forEach(e => {
-            shapes.push({
-                type: 'line', xref: 'x', yref: 'paper',
-                x0: e.date, x1: e.date, y0: 0, y1: 1,
-                line: {color: '#f0883e', width: 1.5, dash: 'dot'}
-            });
-        });
-    }
-
-    // Price trace
-    const traces = [{
-        x: dates, y: prices, type: 'scatter', mode: 'lines',
-        name: 'Close', line: {color: '#58a6ff', width: 2}
-    }];
-
-    // EMA overlays
-    const hasEma = snaps.some(s => s.ema20 != null);
-    if (hasEma) {
-        traces.push({
-            x: dates, y: snaps.map(s => s.ema20), type: 'scatter', mode: 'lines',
-            name: 'EMA20', line: {color: '#00bcd4', width: 1, dash: 'dot'}
-        });
-        traces.push({
-            x: dates, y: snaps.map(s => s.ema50), type: 'scatter', mode: 'lines',
-            name: 'EMA50', line: {color: '#ff9800', width: 1, dash: 'dot'}
-        });
-        traces.push({
-            x: dates, y: snaps.map(s => s.ema200), type: 'scatter', mode: 'lines',
-            name: 'EMA200', line: {color: '#e91e63', width: 1, dash: 'dot'}
-        });
-    }
-
-    Plotly.newPlot(containerId, traces, {
-        paper_bgcolor: '#0d1117',
-        plot_bgcolor: '#0d1117',
-        font: {color: '#8b949e', size: 11},
-        margin: {t: 30, r: 20, b: 40, l: 60},
-        height: 300,
-        title: {text: ticker, font: {size: 14, color: '#e0e0e0'}, x: 0.02},
-        xaxis: {gridcolor: '#1a2a44', type: 'category', dtick: Math.max(1, Math.floor(dates.length / 8))},
-        yaxis: {gridcolor: '#1a2a44', title: mkt === 'KR' ? 'Price (W)' : 'Price ($)'},
-        shapes: shapes,
-        hovermode: 'x unified',
-        showlegend: true,
-        legend: {orientation: 'h', y: -0.2, font: {size: 10}}
-    }, {responsive: true, displayModeBar: false});
 }
 
 // ══════════════════════════════════════════════════════════════

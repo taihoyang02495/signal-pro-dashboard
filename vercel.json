@@ -25,6 +25,7 @@
     { "src": "^/api/signals/ticker/(.+)$", "dest": "/api/api.py?ticker=$1" },
 
     { "src": "^/api/scanner/generate-report$", "dest": "/api/api.py" },
+    { "src": "^/api/scanner/chart/(.+)$", "dest": "/api/api.py?ticker=$1" },
     { "src": "^/api/scanner/report/(.+)$", "dest": "/api/api.py?id=$1" },
     { "src": "^/api/scanner/reports$", "dest": "/api/api.py" },
 
