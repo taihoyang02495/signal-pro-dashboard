@@ -436,8 +436,10 @@ function fmtMcap(v, market) {
 }
 
 function dayName(dateStr) {
-    const d = new Date(dateStr + 'T00:00:00');
-    return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-HK', {
+        weekday: 'short', timeZone: 'Asia/Hong_Kong'
+    });
 }
 
 // ── Date dropdown ──
