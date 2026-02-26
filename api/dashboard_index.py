@@ -193,6 +193,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
             background: rgba(88,166,255,0.05);
         }
         .report-table tbody tr.clickable { cursor: pointer; }
+        .report-table tbody tr.row-buy { background: rgba(0,230,118,0.06); }
+        .report-table tbody tr.row-sell { background: rgba(255,23,68,0.06); }
+        .report-table tbody tr.row-buy:hover { background: rgba(0,230,118,0.12); }
+        .report-table tbody tr.row-sell:hover { background: rgba(255,23,68,0.12); }
+        .report-table .col-strategy { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         /* Signal badges */
         .signal-badge {
@@ -254,11 +259,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
         /* Section toggle */
         .section-inflections { padding: 0 24px; max-width: 1400px; margin: 0 auto; }
-        .section-all { padding: 0 24px; max-width: 1400px; margin: 0 auto 40px; }
-        .section-all summary {
-            color: #8b949e; font-size: 14px; cursor: pointer; margin-bottom: 12px;
-            padding: 12px 0;
-        }
+        .section-all { padding: 0 24px; max-width: 1400px; margin: 0 auto 40px; overflow-x: auto; }
 
         /* Legacy scan section */
         .legacy-section {
@@ -897,30 +898,50 @@ function renderAllRows(rows, market) {
         return;
     }
 
-    let html = '<details><summary>All Tickers (' + rows.length + ')</summary>';
+    let html = '<h3 style="color:#8b949e;margin:20px 0 12px;font-size:16px;">All Tickers (' + rows.length + ')</h3>';
     html += '<table class="report-table"><thead><tr>'
-        + '<th>Ticker</th><th>Company</th><th>Signal</th>'
+        + '<th>Ticker</th><th>Company</th><th>Signal</th><th>Flip</th>'
         + '<th>Price</th><th>RSI</th><th>ADX</th><th>MACD</th><th>Score</th>'
+        + '<th>CAGR</th><th>Sharpe</th><th>MaxDD</th><th>WR</th><th>Strategy</th>'
         + '</tr></thead><tbody>';
 
     for (const r of rows) {
-        const sigClass = (r.signal || '').toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const sig = (r.signal || '').toUpperCase();
+        const sigClass = sig === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const rowClass = sig === 'BUY' ? 'row-buy' : 'row-sell';
         const isKR = (r.market || market || '').toUpperCase() === 'KR';
         const price = r.close_price != null ? (isKR ? Math.round(r.close_price).toLocaleString() + ' W' : '$' + (+r.close_price).toFixed(2)) : '';
 
-        html += '<tr>'
+        // Flip column
+        let flipHtml = '';
+        const fromSig = r.flip_from || '';
+        const toSig = r.flip_to || '';
+        if (fromSig && toSig) {
+            const fromClass = fromSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+            const toClass = toSig.toUpperCase() === 'BUY' ? 'signal-buy' : 'signal-sell';
+            flipHtml = '<span class="signal-badge ' + fromClass + '">' + fromSig + '</span>'
+                + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span>';
+        }
+
+        html += '<tr class="' + rowClass + '">'
             + '<td><strong>' + (r.ticker || '') + '</strong></td>'
             + '<td>' + (r.company_name || '') + '</td>'
             + '<td><span class="signal-badge ' + sigClass + '">' + (r.signal || '') + '</span></td>'
+            + '<td>' + flipHtml + '</td>'
             + '<td>' + price + '</td>'
             + '<td>' + fmtNum(r.rsi) + '</td>'
             + '<td>' + fmtNum(r.adx) + '</td>'
             + '<td>' + fmtNum(r.macd, 2) + '</td>'
             + '<td>' + fmtNum(r.score) + '</td>'
+            + '<td>' + (r.cagr != null ? fmtNum(r.cagr) + '%' : '\u2014') + '</td>'
+            + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
+            + '<td>' + (r.max_dd != null ? fmtNum(r.max_dd) + '%' : '\u2014') + '</td>'
+            + '<td>' + (r.win_rate != null ? fmtNum(r.win_rate) + '%' : '\u2014') + '</td>'
+            + '<td class="col-strategy">' + (r.best_strategy || '\u2014') + '</td>'
             + '</tr>';
     }
 
-    html += '</tbody></table></details>';
+    html += '</tbody></table>';
     container.innerHTML = html;
 }
 
