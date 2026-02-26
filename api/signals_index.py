@@ -392,13 +392,19 @@ let flipsMode = true;
 
 // ── Init ──
 (async function init() {
-    // Phase 1: parallel — these have no dependencies on each other
-    await Promise.allSettled([
-        fetch('/api/signals/company-names').then(r => r.json()).then(n => { companyNames = n; }).catch(() => {}),
-        loadAvailableDates(),
-        refreshSummary(),
-    ]);
-    // Phase 2: refreshData depends on available dates being loaded
+    // Phase 1: single call returns summary + dates + company names (1 HTTP request)
+    try {
+        const market = document.getElementById('f-market').value;
+        const res = await fetch('/api/signals/init?market=' + market);
+        const data = await res.json();
+        companyNames = data.company_names || {};
+        availableDates = data.available_dates || [];
+        populateDateDropdown();
+        if (data.summary) { applySummary(data.summary); }
+    } catch(e) {
+        document.getElementById('status-text').textContent = 'Error loading data';
+    }
+    // Phase 2: refreshData depends on dates being loaded
     await refreshData();
     // Phase 3: health is independent, fire and forget
     refreshHealth();
@@ -435,22 +441,24 @@ function dayName(dateStr) {
 }
 
 // ── Date dropdown ──
+function populateDateDropdown() {
+    const sel = document.getElementById('f-date');
+    sel.innerHTML = availableDates.map((d, i) => {
+        const label = d + ' (' + dayName(d) + ')';
+        return '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + label + '</option>';
+    }).join('');
+    if (availableDates.length === 0) {
+        sel.innerHTML = '<option value="">No data available</option>';
+    }
+}
+
 async function loadAvailableDates() {
     const market = document.getElementById('f-market').value;
     try {
         const res = await fetch('/api/signals/available-dates?market=' + market);
         availableDates = await res.json();
     } catch(e) { availableDates = []; }
-
-    const sel = document.getElementById('f-date');
-    sel.innerHTML = availableDates.map((d, i) => {
-        const label = d + ' (' + dayName(d) + ')';
-        return '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + label + '</option>';
-    }).join('');
-
-    if (availableDates.length === 0) {
-        sel.innerHTML = '<option value="">No data available</option>';
-    }
+    populateDateDropdown();
 }
 
 function onMarketChange() {
@@ -546,56 +554,60 @@ function formatTime(isoStr) {
     catch(e) { return ''; }
 }
 
+function applySummary(s) {
+    lastSummary = s;
+    const dot = document.getElementById('status-dot');
+    const txt = document.getElementById('status-text');
+
+    if (s.collecting) {
+        dot.className = 'status-dot running';
+        let markets = [];
+        if (s.collecting_us) markets.push('US');
+        if (s.collecting_kr) markets.push('KR');
+        txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Collecting...';
+        startProgressPolling();
+    } else {
+        dot.className = 'status-dot ok';
+        const today = new Date().toISOString().split('T')[0];
+
+        if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR)) {
+            let parts = [];
+            for (const mkt of ['US', 'KR']) {
+                const d = s.latest_data_dates[mkt];
+                const count = (s.ticker_counts || {})[mkt] || 0;
+                if (!d) { parts.push(mkt + ': <span class="freshness-tag freshness-red">No data</span>'); continue; }
+
+                const age = daysBetween(d, today);
+                let cls = 'freshness-green', label = 'Today';
+                if (age === 1) { cls = 'freshness-yellow'; label = '1d ago'; }
+                else if (age >= 2) { cls = 'freshness-red'; label = age + 'd ago'; }
+
+                parts.push(mkt + ': <span class="freshness-tag ' + cls + '">'
+                    + formatDateShort(d) + ' (' + label + ')</span> ' + count + ' tickers');
+            }
+
+            let timeInfo = '';
+            const lastUs = s.last_collection_us;
+            const lastKr = s.last_collection_kr;
+            if (lastUs && lastUs.finished_at) timeInfo += ' | Last run: ' + formatTime(lastUs.finished_at);
+
+            txt.innerHTML = '<span class="freshness">' + parts.join(' | ') + timeInfo + '</span>';
+        } else {
+            dot.className = 'status-dot idle';
+            txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
+        }
+        document.getElementById('collect-btn').disabled = false;
+        document.getElementById('collect-btn').textContent = 'Collect Now';
+    }
+}
+
 async function refreshSummary() {
     try {
         const res = await fetch('/api/signals/summary');
         const s = await res.json();
-        lastSummary = s;
-        const dot = document.getElementById('status-dot');
-        const txt = document.getElementById('status-text');
-
-        if (s.collecting) {
-            dot.className = 'status-dot running';
-            let markets = [];
-            if (s.collecting_us) markets.push('US');
-            if (s.collecting_kr) markets.push('KR');
-            txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
-            document.getElementById('collect-btn').disabled = true;
-            document.getElementById('collect-btn').textContent = 'Collecting...';
-            startProgressPolling();
-        } else {
-            dot.className = 'status-dot ok';
-            const today = new Date().toISOString().split('T')[0];
-
-            if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR)) {
-                let parts = [];
-                for (const mkt of ['US', 'KR']) {
-                    const d = s.latest_data_dates[mkt];
-                    const count = (s.ticker_counts || {})[mkt] || 0;
-                    if (!d) { parts.push(mkt + ': <span class="freshness-tag freshness-red">No data</span>'); continue; }
-
-                    const age = daysBetween(d, today);
-                    let cls = 'freshness-green', label = 'Today';
-                    if (age === 1) { cls = 'freshness-yellow'; label = '1d ago'; }
-                    else if (age >= 2) { cls = 'freshness-red'; label = age + 'd ago'; }
-
-                    parts.push(mkt + ': <span class="freshness-tag ' + cls + '">'
-                        + formatDateShort(d) + ' (' + label + ')</span> ' + count + ' tickers');
-                }
-
-                let timeInfo = '';
-                const lastUs = s.last_collection_us;
-                const lastKr = s.last_collection_kr;
-                if (lastUs && lastUs.finished_at) timeInfo += ' | Last run: ' + formatTime(lastUs.finished_at);
-
-                txt.innerHTML = '<span class="freshness">' + parts.join(' | ') + timeInfo + '</span>';
-            } else {
-                dot.className = 'status-dot idle';
-                txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
-            }
-            document.getElementById('collect-btn').disabled = false;
-            document.getElementById('collect-btn').textContent = 'Collect Now';
-        }
+        applySummary(s);
     } catch(e) {
         document.getElementById('status-text').textContent = 'Error loading summary';
     }

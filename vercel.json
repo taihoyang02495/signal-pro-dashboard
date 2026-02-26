@@ -11,6 +11,7 @@
     { "src": "^/ticker$", "dest": "/api/ticker_index.py" },
     { "src": "^/signals$", "dest": "/api/signals_index.py" },
 
+    { "src": "^/api/signals/init$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily-with-flips$", "dest": "/api/api.py" },
     { "src": "^/api/signals/available-dates$", "dest": "/api/api.py" },
     { "src": "^/api/signals/strategy-ranking$", "dest": "/api/api.py" },

@@ -88,6 +88,25 @@ def signals_ticker(tkr=None):
         return jsonify({"error": str(e)}), 500
 
 
+# ── GET /api/signals/init ───────────────────────────────────────────────────
+@app.route("/api/signals/init")
+def signals_init():
+    """Combined endpoint: summary + available dates + company names in one call."""
+    try:
+        market = request.args.get("market", "ALL").upper()
+        summary = query_summary()
+        dates = query_available_dates(market=market, limit=20)
+        names = dict(KR_COMPANY_NAMES)
+        names.update(US_COMPANY_NAMES)
+        return jsonify({
+            "summary": summary,
+            "available_dates": dates,
+            "company_names": names,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # ── GET /api/signals/summary ────────────────────────────────────────────────
 @app.route("/api/signals/summary")
 def signals_summary():

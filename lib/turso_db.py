@@ -661,60 +661,82 @@ def query_ticker_history(ticker=None):
 
 
 def query_summary():
-    """Get overview: per-market last collection, date range, signal distribution."""
-    # Last collection run per market
-    last_collection_us = None
-    last_collection_kr = None
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT * FROM collection_runs WHERE market = ? ORDER BY id DESC LIMIT 1",
-            [mkt])
-        rows = _rows_to_dicts(rs)
-        if rows:
-            if mkt == "US":
-                last_collection_us = rows[0]
-            else:
-                last_collection_kr = rows[0]
+    """Get overview: per-market last collection, date range, signal distribution.
+    Uses execute_batch() to send all queries in a single HTTP request.
+    """
+    now = _now_iso()
+    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
 
-    # Date range
-    rs = execute(
-        "SELECT MIN(date) as earliest, MAX(date) as latest FROM daily_snapshots")
-    dr = rs.rows[0] if rs.rows else None
+    # All queries batched into one HTTP round-trip.
+    # Subqueries eliminate dependency on intermediate results.
+    stmts = [
+        # 0: last collection run US
+        ("SELECT * FROM collection_runs WHERE market = 'US' ORDER BY id DESC LIMIT 1", None),
+        # 1: last collection run KR
+        ("SELECT * FROM collection_runs WHERE market = 'KR' ORDER BY id DESC LIMIT 1", None),
+        # 2: date range
+        ("SELECT MIN(date) as earliest, MAX(date) as latest FROM daily_snapshots", None),
+        # 3: latest date US
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'US'", None),
+        # 4: latest date KR
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR'", None),
+        # 5: ticker count US (uses subquery to avoid dependency)
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'US' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'US')", None),
+        # 6: ticker count KR
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'KR' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR')", None),
+        # 7: signal dist US
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'US' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'US') GROUP BY signal", None),
+        # 8: signal dist KR
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'KR' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR') GROUP BY signal", None),
+        # 9: recent inflections
+        ("SELECT COUNT(*) FROM inflection_events WHERE date >= ?", [week_ago]),
+        # 10: lock US
+        ("SELECT expires_at FROM collection_locks WHERE market = 'US' AND expires_at > ?", [now]),
+        # 11: lock KR
+        ("SELECT expires_at FROM collection_locks WHERE market = 'KR' AND expires_at > ?", [now]),
+    ]
+
+    results = execute_batch(stmts)
+
+    # Parse results
+    last_collection_us = None
+    rows = _rows_to_dicts(results[0])
+    if rows:
+        last_collection_us = rows[0]
+
+    last_collection_kr = None
+    rows = _rows_to_dicts(results[1])
+    if rows:
+        last_collection_kr = rows[0]
+
+    dr = results[2].rows[0] if results[2].rows else None
     date_range = {"earliest": dr[0], "latest": dr[1]} if dr else {}
 
-    # Ticker counts per market (using each market's own latest date)
+    latest_data_dates = {
+        "US": results[3].rows[0][0] if results[3].rows and results[3].rows[0][0] else None,
+        "KR": results[4].rows[0][0] if results[4].rows and results[4].rows[0][0] else None,
+    }
+
     ticker_counts = {}
+    if latest_data_dates["US"]:
+        ticker_counts["US"] = results[5].rows[0][0] if results[5].rows else 0
+    if latest_data_dates["KR"]:
+        ticker_counts["KR"] = results[6].rows[0][0] if results[6].rows else 0
+
     signal_dist = {}
-    latest_data_dates = {}
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [mkt])
-        mkt_latest = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
-        latest_data_dates[mkt] = mkt_latest
-        if mkt_latest:
-            rs = execute(
-                "SELECT COUNT(*) FROM daily_snapshots WHERE market = ? AND date = ?",
-                [mkt, mkt_latest])
-            ticker_counts[mkt] = rs.rows[0][0]
-            # Signal distribution per market's latest date
-            rs = execute(
-                "SELECT signal, COUNT(*) FROM daily_snapshots "
-                "WHERE market = ? AND date = ? GROUP BY signal",
-                [mkt, mkt_latest])
-            for row in rs.rows:
-                sig, cnt = row[0], row[1]
-                signal_dist[sig] = signal_dist.get(sig, 0) + cnt
+    for rs in (results[7], results[8]):
+        for row in rs.rows:
+            sig, cnt = row[0], row[1]
+            signal_dist[sig] = signal_dist.get(sig, 0) + cnt
 
-    # Recent inflections (last 7 days)
-    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-    rs = execute(
-        "SELECT COUNT(*) FROM inflection_events WHERE date >= ?", [week_ago])
-    recent_inflections = rs.rows[0][0] if rs.rows else 0
+    recent_inflections = results[9].rows[0][0] if results[9].rows else 0
 
-    # Collection running?
-    collecting = is_collection_running()
-    collecting_us = is_market_collecting("US")
-    collecting_kr = is_market_collecting("KR")
+    collecting_us = bool(results[10].rows)
+    collecting_kr = bool(results[11].rows)
 
     return {
         "last_collection_us": last_collection_us,
@@ -724,7 +746,7 @@ def query_summary():
         "ticker_counts": ticker_counts,
         "latest_data_dates": latest_data_dates,
         "recent_inflections": recent_inflections,
-        "collecting": collecting,
+        "collecting": collecting_us or collecting_kr,
         "collecting_us": collecting_us,
         "collecting_kr": collecting_kr,
     }
@@ -1283,30 +1305,89 @@ def query_data_coverage(lookback_days=30):
 
 
 def query_health_summary():
-    """Aggregate health data for /api/signals/health endpoint."""
-    # Latest audit
-    latest_audit = query_latest_audit()
-
-    # Data coverage (30 days)
-    coverage_data = query_data_coverage(lookback_days=30)
-    data_gaps = {
-        "US": coverage_data["US"]["dates_missing"],
-        "KR": coverage_data["KR"]["dates_missing"],
-    }
-    coverage = {
-        "US": coverage_data["US"]["coverage_pct"],
-        "KR": coverage_data["KR"]["coverage_pct"],
-    }
-
-    # Failed tickers today
+    """Aggregate health data for /api/signals/health endpoint.
+    Uses execute_batch() to send all queries in a single HTTP request.
+    """
     today_str = date.today().strftime("%Y-%m-%d")
-    failed_today = query_failed_tickers(run_date=today_str)
+    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
+    thirty_days_ago = (date.today() - timedelta(days=30)).strftime("%Y-%m-%d")
 
-    # Lock status
-    lock_status = get_lock_status()
+    stmts = [
+        # 0: latest audit
+        ("SELECT * FROM audit_results ORDER BY id DESC LIMIT 1", None),
+        # 1: data coverage US
+        ("SELECT date, COUNT(*) as cnt FROM daily_snapshots "
+         "WHERE market = 'US' AND date >= ? GROUP BY date", [thirty_days_ago]),
+        # 2: data coverage KR
+        ("SELECT date, COUNT(*) as cnt FROM daily_snapshots "
+         "WHERE market = 'KR' AND date >= ? GROUP BY date", [thirty_days_ago]),
+        # 3: failed tickers today
+        ("SELECT * FROM failed_tickers WHERE run_date = ? "
+         "ORDER BY run_date DESC, market, ticker", [today_str]),
+        # 4: lock status US
+        ("SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = 'US'", None),
+        # 5: lock status KR
+        ("SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = 'KR'", None),
+        # 6: collection health (last 7 days)
+        ("SELECT COUNT(*) as runs, AVG(duration_secs) as avg_dur, "
+         "AVG(CASE WHEN tickers_target > 0 THEN tickers_failed * 100.0 / tickers_target ELSE 0 END) as avg_fail "
+         "FROM collection_runs WHERE run_date >= ? AND status = 'completed'", [week_ago]),
+    ]
 
-    # Collection health (last 7 days)
-    collection_health = _query_collection_health()
+    results = execute_batch(stmts)
+
+    # 0: latest audit
+    audit_rows = _rows_to_dicts(results[0])
+    latest_audit = audit_rows[0] if audit_rows else None
+
+    # 1-2: data coverage
+    expected_dates = []
+    for i in range(30):
+        d = date.today() - timedelta(days=i)
+        if d.weekday() < 5:
+            expected_dates.append(d.strftime("%Y-%m-%d"))
+
+    data_gaps = {}
+    coverage = {}
+    for idx, mkt in ((1, "US"), (2, "KR")):
+        rows_map = {r[0]: r[1] for r in results[idx].rows}
+        dates_present = [d for d in expected_dates if d in rows_map]
+        dates_missing = [d for d in expected_dates if d not in rows_map]
+        coverage_pct = (len(dates_present) / len(expected_dates) * 100) if expected_dates else 0
+        data_gaps[mkt] = dates_missing
+        coverage[mkt] = round(coverage_pct, 1)
+
+    # 3: failed tickers today
+    failed_today = _rows_to_dicts(results[3])
+
+    # 4-5: lock status
+    now = datetime.now()
+    lock_status = {}
+    for idx, mkt in ((4, "US"), (5, "KR")):
+        if not results[idx].rows:
+            lock_status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
+            continue
+        locked_at_str, locked_by, expires_at_str = results[idx].rows[0]
+        try:
+            locked_at = datetime.strptime(locked_at_str, "%Y-%m-%d %H:%M:%S")
+            expires_at = datetime.strptime(expires_at_str, "%Y-%m-%d %H:%M:%S")
+            age_secs = (now - locked_at).total_seconds()
+            lock_status[mkt] = {
+                "locked": expires_at > now,
+                "age_minutes": round(age_secs / 60, 1),
+                "locked_by": locked_by,
+                "expires_at": expires_at_str,
+            }
+        except ValueError:
+            lock_status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
+
+    # 6: collection health
+    row = results[6].rows[0] if results[6].rows else None
+    collection_health = {
+        "last_7_days_runs": (row[0] or 0) if row else 0,
+        "avg_duration_secs": round((row[1] or 0), 1) if row else 0,
+        "avg_fail_rate_pct": round((row[2] or 0), 1) if row else 0,
+    }
 
     return {
         "latest_audit": latest_audit,
