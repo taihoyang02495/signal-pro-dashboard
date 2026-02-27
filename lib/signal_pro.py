@@ -636,7 +636,7 @@ def _generate_charts(ticker, df, results, best, bh, initial_cash, output_dir,
 
 # ── PROCESS ONE TICKER ───────────────────────────────────────────────────────
 def process_ticker(ticker, initial_cash, start_date, end_date, output_dir,
-                   verbose=True, generate_charts=True, df=None):
+                   verbose=True, generate_charts=True, df=None, lean=False):
     """Run all 12 strategies on a single ticker. Returns result dict.
 
     Args:
@@ -1156,33 +1156,36 @@ def process_ticker(ticker, initial_cash, start_date, end_date, output_dir,
     def _safe_list(s):
         return [None if np.isnan(v) else float(v) for v in s.values]
 
-    indicators = {
-        "dates": [d.strftime("%Y-%m-%d") for d in df.index],
-        "close": [float(v) for v in Cl.values],
-        "ema20": _safe_list(e20), "ema50": _safe_list(e50),
-        "ema200": _safe_list(e200),
-        "bb_upper": _safe_list(bb_hi), "bb_mid": _safe_list(bb_mid),
-        "bb_lower": _safe_list(bb_lo),
-        "macd": _safe_list(mac), "macd_signal": _safe_list(mac_sig),
-        "macd_hist": _safe_list(mac_hist),
-        "rsi": _safe_list(r14),
-        "volume": [float(v) for v in Vo.values],
-        "volume_avg": _safe_list(va20),
-        "adx": _safe_list(adx), "pdi": _safe_list(pdi),
-        "mdi": _safe_list(mdi),
-        "obv": [float(v) for v in obv.values],
-        "obv_ema": _safe_list(obv_e20),
-        "williams_r": _safe_list(wr),
-        "stochrsi_k": _safe_list(sk), "stochrsi_d": _safe_list(sd),
-        # Strategy-specific indicators (ROC, Realized Vol, Vol EMA)
-        "roc21": _safe_list(roc21),
-        "roc63": _safe_list(roc63),
-        "roc_12_1": _safe_list(roc_12_1),
-        "rvol20": _safe_list(rvol_20),
-        "rvol60": _safe_list(rvol_60),
-        "rvol_pct": _safe_list(rvol_pct),
-        "vol_ema10": _safe_list(vol_e10),
-    }
+    if lean:
+        indicators = {}
+    else:
+        indicators = {
+            "dates": [d.strftime("%Y-%m-%d") for d in df.index],
+            "close": [float(v) for v in Cl.values],
+            "ema20": _safe_list(e20), "ema50": _safe_list(e50),
+            "ema200": _safe_list(e200),
+            "bb_upper": _safe_list(bb_hi), "bb_mid": _safe_list(bb_mid),
+            "bb_lower": _safe_list(bb_lo),
+            "macd": _safe_list(mac), "macd_signal": _safe_list(mac_sig),
+            "macd_hist": _safe_list(mac_hist),
+            "rsi": _safe_list(r14),
+            "volume": [float(v) for v in Vo.values],
+            "volume_avg": _safe_list(va20),
+            "adx": _safe_list(adx), "pdi": _safe_list(pdi),
+            "mdi": _safe_list(mdi),
+            "obv": [float(v) for v in obv.values],
+            "obv_ema": _safe_list(obv_e20),
+            "williams_r": _safe_list(wr),
+            "stochrsi_k": _safe_list(sk), "stochrsi_d": _safe_list(sd),
+            # Strategy-specific indicators (ROC, Realized Vol, Vol EMA)
+            "roc21": _safe_list(roc21),
+            "roc63": _safe_list(roc63),
+            "roc_12_1": _safe_list(roc_12_1),
+            "rvol20": _safe_list(rvol_20),
+            "rvol60": _safe_list(rvol_60),
+            "rvol_pct": _safe_list(rvol_pct),
+            "vol_ema10": _safe_list(vol_e10),
+        }
 
     return dict(
         ticker=ticker,

@@ -76,19 +76,33 @@ class TursoResult:
 
 
 def _execute_pipeline(requests_list):
-    """Execute a pipeline of requests against the Turso HTTP API."""
+    """Execute a pipeline of requests against the Turso HTTP API.
+    Retries up to 3 times on transient network errors with exponential backoff.
+    """
+    import socket
     url = _turso_url() + "/v2/pipeline"
     token = _turso_token()
 
     payload = json.dumps({"requests": requests_list}).encode()
-    req = urllib.request.Request(url, data=payload, method="POST")
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Content-Type", "application/json")
+    max_retries = 3
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = json.loads(resp.read())
+    for attempt in range(max_retries):
+        try:
+            req = urllib.request.Request(url, data=payload, method="POST")
+            req.add_header("Authorization", f"Bearer {token}")
+            req.add_header("Content-Type", "application/json")
 
-    return body
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read())
+
+            return body
+        except (urllib.error.URLError, socket.timeout, ConnectionResetError, OSError) as e:
+            if attempt == max_retries - 1:
+                raise
+            wait = 2 ** attempt  # 1s, 2s, 4s
+            time.sleep(wait)
+
+    raise RuntimeError("Unreachable: retry loop exited without return or raise")
 
 
 def _parse_execute_result(result):
@@ -160,17 +174,8 @@ def execute_batch(statements):
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-def _clean(v):
-    """Convert NaN/inf to None for storage."""
-    if v is None:
-        return None
-    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
-        return None
-    return v
-
-
-def _safe(v):
-    """Convert numpy/pandas types to Python-native types."""
+def _sanitize(v):
+    """Convert numpy/pandas types to Python-native and NaN/inf to None."""
     if v is None:
         return None
     t = type(v).__name__
@@ -185,6 +190,8 @@ def _safe(v):
         return bool(v)
     if t in ("Timestamp", "datetime64"):
         return str(v)
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
     return v
 
 
@@ -428,145 +435,12 @@ def init_db():
         ("CREATE INDEX IF NOT EXISTS idx_trade_date_ticker ON trade_log(date, ticker)", None),
         ("CREATE INDEX IF NOT EXISTS idx_trade_ticker ON trade_log(ticker)", None),
         ("CREATE INDEX IF NOT EXISTS idx_mcap_market ON market_cap_cache(market)", None),
+        # Added: optimize date-only queries, collected_at lookups, inflection counts
+        ("CREATE INDEX IF NOT EXISTS idx_snap_date ON daily_snapshots(date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_snap_collected ON daily_snapshots(market, collected_at)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_infl_date ON inflection_events(date)", None),
     ]
     execute_batch(stmts)
-
-
-# ── Inserts ─────────────────────────────────────────────────────────────────
-
-def insert_snapshot(data):
-    """INSERT OR REPLACE a daily snapshot row (enhanced with full indicators)."""
-    execute("""
-        INSERT OR REPLACE INTO daily_snapshots
-        (date, ticker, market, company_name, signal, close_price, market_cap,
-         best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate,
-         current_signal_days, current_signal_type,
-         avg_hold_days, avg_out_days, min_hold_days, max_hold_days,
-         rsi, adx, pdi, mdi, macd, macd_signal, macd_direction,
-         ema20, ema50, ema200, ema_state,
-         obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d,
-         collected_at)
-        VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)
-    """, [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["signal"]), _clean(_safe(data.get("close_price"))),
-        _clean(_safe(data.get("market_cap"))),
-        _safe(data.get("best_strategy")), _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("cagr"))), _clean(_safe(data.get("sharpe"))),
-        _clean(_safe(data.get("sortino"))), _clean(_safe(data.get("max_dd"))),
-        _clean(_safe(data.get("win_rate"))),
-        _safe(data.get("current_signal_days")), _safe(data.get("current_signal_type")),
-        _clean(_safe(data.get("avg_hold_days"))), _clean(_safe(data.get("avg_out_days"))),
-        _safe(data.get("min_hold_days")), _safe(data.get("max_hold_days")),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("pdi"))), _clean(_safe(data.get("mdi"))),
-        _clean(_safe(data.get("macd"))), _clean(_safe(data.get("macd_signal"))),
-        _safe(data.get("macd_direction")),
-        _clean(_safe(data.get("ema20"))), _clean(_safe(data.get("ema50"))),
-        _clean(_safe(data.get("ema200"))), _safe(data.get("ema_state")),
-        1 if data.get("obv_above_ema") else (0 if data.get("obv_above_ema") is not None else None),
-        _clean(_safe(data.get("roc21"))), _clean(_safe(data.get("williams_r"))),
-        _clean(_safe(data.get("stochrsi_k"))), _clean(_safe(data.get("stochrsi_d"))),
-        _safe(data.get("collected_at", _now_iso())),
-    ])
-
-
-def insert_inflection(data):
-    """INSERT OR IGNORE an inflection event."""
-    execute("""
-        INSERT OR IGNORE INTO inflection_events
-        (date, ticker, market, company_name, from_signal, to_signal,
-         close_price, best_strategy, score, rsi, adx, macd, collected_at)
-        VALUES (?,?,?,?,?,?, ?,?,?,?,?,?,?)
-    """, [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["from_signal"]), _safe(data["to_signal"]),
-        _clean(_safe(data.get("close_price"))), _safe(data.get("best_strategy")),
-        _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("macd"))),
-        _safe(data.get("collected_at", _now_iso())),
-    ])
-
-
-def insert_strategy_results(date_str, ticker, strategy_rows, bh_row):
-    """Batch-insert 12 strategy results + Buy & Hold benchmark for one ticker.
-
-    strategy_rows: list of 12 dicts with keys matching strategy_results columns
-    bh_row: dict for Buy & Hold benchmark
-    """
-    sql = """
-        INSERT OR REPLACE INTO strategy_results
-        (date, ticker, strategy_label, strategy_rank, is_benchmark,
-         score, cagr, sharpe, sortino, calmar, max_dd,
-         win_rate, n_trades, total_ret, profit_factor, expectancy,
-         avg_win, avg_loss, final_equity)
-        VALUES (?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)
-    """
-    stmts = []
-    for r in strategy_rows:
-        pf = r.get("profit_factor")
-        if isinstance(pf, float) and (math.isinf(pf) or math.isnan(pf)):
-            pf = None
-        stmts.append((sql, [
-            _safe(date_str), _safe(ticker), _safe(r["strategy_label"]),
-            _safe(r.get("strategy_rank")),
-            0,  # is_benchmark
-            _clean(_safe(r.get("score"))), _clean(_safe(r.get("cagr"))),
-            _clean(_safe(r.get("sharpe"))),
-            _clean(_safe(r.get("sortino"))), _clean(_safe(r.get("calmar"))),
-            _clean(_safe(r.get("max_dd"))),
-            _clean(_safe(r.get("win_rate"))), _safe(r.get("n_trades")),
-            _clean(_safe(r.get("total_ret"))),
-            _clean(_safe(pf)), _clean(_safe(r.get("expectancy"))),
-            _clean(_safe(r.get("avg_win"))), _clean(_safe(r.get("avg_loss"))),
-            _clean(_safe(r.get("final_equity"))),
-        ]))
-
-    # Buy & Hold row
-    if bh_row:
-        stmts.append((sql, [
-            _safe(date_str), _safe(ticker), "Buy & Hold", None,
-            1,  # is_benchmark
-            None, _clean(_safe(bh_row.get("cagr"))),
-            _clean(_safe(bh_row.get("sharpe"))),
-            _clean(_safe(bh_row.get("sortino"))), _clean(_safe(bh_row.get("calmar"))),
-            _clean(_safe(bh_row.get("max_dd"))),
-            None, _safe(bh_row.get("n_trades", 1)),
-            _clean(_safe(bh_row.get("total_ret"))),
-            None, None, None, None,
-            _clean(_safe(bh_row.get("final_equity"))),
-        ]))
-
-    if stmts:
-        execute_batch(stmts)
-
-
-def insert_trade_log(date_str, ticker, strategy_label, trades):
-    """Batch-insert trade log for best strategy.
-
-    trades: list of dicts with keys: trade_date, action, price, shares, pnl
-    """
-    if not trades:
-        return
-    sql = """
-        INSERT OR REPLACE INTO trade_log
-        (date, ticker, strategy_label, trade_date, action, price, shares, pnl)
-        VALUES (?,?,?,?,?,?,?,?)
-    """
-    stmts = [
-        (sql, [
-            _safe(date_str), _safe(ticker), _safe(strategy_label),
-            _safe(t["trade_date"]), _safe(t["action"]),
-            _clean(_safe(t.get("price"))), _safe(t.get("shares")),
-            _clean(_safe(t.get("pnl"))),
-        ])
-        for t in trades
-    ]
-    if stmts:
-        execute_batch(stmts)
 
 
 # ── Statement builders (for deferred batch execution) ────────────────────
@@ -580,33 +454,31 @@ _SNAP_COLS = ("date, ticker, market, company_name, signal, close_price, market_c
               "obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d, "
               "collected_at")
 _SNAP_ONE = "(?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)"
-_SNAP_NCOLS = 37  # number of columns
-
 
 def _snapshot_args(data):
     """Return flat list of args for one snapshot row."""
     return [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["signal"]), _clean(_safe(data.get("close_price"))),
-        _clean(_safe(data.get("market_cap"))),
-        _safe(data.get("best_strategy")), _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("cagr"))), _clean(_safe(data.get("sharpe"))),
-        _clean(_safe(data.get("sortino"))), _clean(_safe(data.get("max_dd"))),
-        _clean(_safe(data.get("win_rate"))),
-        _safe(data.get("current_signal_days")), _safe(data.get("current_signal_type")),
-        _clean(_safe(data.get("avg_hold_days"))), _clean(_safe(data.get("avg_out_days"))),
-        _safe(data.get("min_hold_days")), _safe(data.get("max_hold_days")),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("pdi"))), _clean(_safe(data.get("mdi"))),
-        _clean(_safe(data.get("macd"))), _clean(_safe(data.get("macd_signal"))),
-        _safe(data.get("macd_direction")),
-        _clean(_safe(data.get("ema20"))), _clean(_safe(data.get("ema50"))),
-        _clean(_safe(data.get("ema200"))), _safe(data.get("ema_state")),
+        _sanitize(data["date"]), _sanitize(data["ticker"]), _sanitize(data["market"]),
+        _sanitize(data.get("company_name")),
+        _sanitize(data["signal"]), _sanitize(data.get("close_price")),
+        _sanitize(data.get("market_cap")),
+        _sanitize(data.get("best_strategy")), _sanitize(data.get("score")),
+        _sanitize(data.get("cagr")), _sanitize(data.get("sharpe")),
+        _sanitize(data.get("sortino")), _sanitize(data.get("max_dd")),
+        _sanitize(data.get("win_rate")),
+        _sanitize(data.get("current_signal_days")), _sanitize(data.get("current_signal_type")),
+        _sanitize(data.get("avg_hold_days")), _sanitize(data.get("avg_out_days")),
+        _sanitize(data.get("min_hold_days")), _sanitize(data.get("max_hold_days")),
+        _sanitize(data.get("rsi")), _sanitize(data.get("adx")),
+        _sanitize(data.get("pdi")), _sanitize(data.get("mdi")),
+        _sanitize(data.get("macd")), _sanitize(data.get("macd_signal")),
+        _sanitize(data.get("macd_direction")),
+        _sanitize(data.get("ema20")), _sanitize(data.get("ema50")),
+        _sanitize(data.get("ema200")), _sanitize(data.get("ema_state")),
         1 if data.get("obv_above_ema") else (0 if data.get("obv_above_ema") is not None else None),
-        _clean(_safe(data.get("roc21"))), _clean(_safe(data.get("williams_r"))),
-        _clean(_safe(data.get("stochrsi_k"))), _clean(_safe(data.get("stochrsi_d"))),
-        _safe(data.get("collected_at", _now_iso())),
+        _sanitize(data.get("roc21")), _sanitize(data.get("williams_r")),
+        _sanitize(data.get("stochrsi_k")), _sanitize(data.get("stochrsi_d")),
+        _sanitize(data.get("collected_at", _now_iso())),
     ]
 
 
@@ -637,20 +509,19 @@ def build_snapshot_multi(data_list):
 _INFL_COLS = ("date, ticker, market, company_name, from_signal, to_signal, "
               "close_price, best_strategy, score, rsi, adx, macd, collected_at")
 _INFL_ONE = "(?,?,?,?,?,?, ?,?,?,?,?,?,?)"
-_INFL_NCOLS = 13
 
 
 def _inflection_args(data):
     """Return flat list of args for one inflection row."""
     return [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["from_signal"]), _safe(data["to_signal"]),
-        _clean(_safe(data.get("close_price"))), _safe(data.get("best_strategy")),
-        _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("macd"))),
-        _safe(data.get("collected_at", _now_iso())),
+        _sanitize(data["date"]), _sanitize(data["ticker"]), _sanitize(data["market"]),
+        _sanitize(data.get("company_name")),
+        _sanitize(data["from_signal"]), _sanitize(data["to_signal"]),
+        _sanitize(data.get("close_price")), _sanitize(data.get("best_strategy")),
+        _sanitize(data.get("score")),
+        _sanitize(data.get("rsi")), _sanitize(data.get("adx")),
+        _sanitize(data.get("macd")),
+        _sanitize(data.get("collected_at", _now_iso())),
     ]
 
 
@@ -699,30 +570,30 @@ def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
         if isinstance(pf, float) and (math.isinf(pf) or math.isnan(pf)):
             pf = None
         all_args.extend([
-            _safe(date_str), _safe(ticker), _safe(r["strategy_label"]),
-            _safe(r.get("strategy_rank")), 0,
-            _clean(_safe(r.get("score"))), _clean(_safe(r.get("cagr"))),
-            _clean(_safe(r.get("sharpe"))),
-            _clean(_safe(r.get("sortino"))), _clean(_safe(r.get("calmar"))),
-            _clean(_safe(r.get("max_dd"))),
-            _clean(_safe(r.get("win_rate"))), _safe(r.get("n_trades")),
-            _clean(_safe(r.get("total_ret"))),
-            _clean(_safe(pf)), _clean(_safe(r.get("expectancy"))),
-            _clean(_safe(r.get("avg_win"))), _clean(_safe(r.get("avg_loss"))),
-            _clean(_safe(r.get("final_equity"))),
+            _sanitize(date_str), _sanitize(ticker), _sanitize(r["strategy_label"]),
+            _sanitize(r.get("strategy_rank")), 0,
+            _sanitize(r.get("score")), _sanitize(r.get("cagr")),
+            _sanitize(r.get("sharpe")),
+            _sanitize(r.get("sortino")), _sanitize(r.get("calmar")),
+            _sanitize(r.get("max_dd")),
+            _sanitize(r.get("win_rate")), _sanitize(r.get("n_trades")),
+            _sanitize(r.get("total_ret")),
+            _sanitize(pf), _sanitize(r.get("expectancy")),
+            _sanitize(r.get("avg_win")), _sanitize(r.get("avg_loss")),
+            _sanitize(r.get("final_equity")),
         ])
         row_count += 1
     if bh_row:
         all_args.extend([
-            _safe(date_str), _safe(ticker), "Buy & Hold", None, 1,
-            None, _clean(_safe(bh_row.get("cagr"))),
-            _clean(_safe(bh_row.get("sharpe"))),
-            _clean(_safe(bh_row.get("sortino"))), _clean(_safe(bh_row.get("calmar"))),
-            _clean(_safe(bh_row.get("max_dd"))),
-            None, _safe(bh_row.get("n_trades", 1)),
-            _clean(_safe(bh_row.get("total_ret"))),
+            _sanitize(date_str), _sanitize(ticker), "Buy & Hold", None, 1,
+            None, _sanitize(bh_row.get("cagr")),
+            _sanitize(bh_row.get("sharpe")),
+            _sanitize(bh_row.get("sortino")), _sanitize(bh_row.get("calmar")),
+            _sanitize(bh_row.get("max_dd")),
+            None, _sanitize(bh_row.get("n_trades", 1)),
+            _sanitize(bh_row.get("total_ret")),
             None, None, None, None,
-            _clean(_safe(bh_row.get("final_equity"))),
+            _sanitize(bh_row.get("final_equity")),
         ])
         row_count += 1
     if row_count == 0:
@@ -743,10 +614,10 @@ def build_trade_stmts(date_str, ticker, strategy_label, trades):
     """
     return [
         (sql, [
-            _safe(date_str), _safe(ticker), _safe(strategy_label),
-            _safe(t["trade_date"]), _safe(t["action"]),
-            _clean(_safe(t.get("price"))), _safe(t.get("shares")),
-            _clean(_safe(t.get("pnl"))),
+            _sanitize(date_str), _sanitize(ticker), _sanitize(strategy_label),
+            _sanitize(t["trade_date"]), _sanitize(t["action"]),
+            _sanitize(t.get("price")), _sanitize(t.get("shares")),
+            _sanitize(t.get("pnl")),
         ])
         for t in trades
     ]
@@ -823,16 +694,15 @@ def query_inflections(market="ALL", start_date=None, end_date=None, direction=No
 
 
 def query_ticker_history(ticker=None):
-    """Get full history for a single ticker: snapshots + inflections + stats."""
-    rs = execute(
-        "SELECT * FROM daily_snapshots WHERE ticker = ? ORDER BY date ASC",
-        [ticker])
-    snapshots = _rows_to_dicts(rs)
-
-    rs = execute(
-        "SELECT * FROM inflection_events WHERE ticker = ? ORDER BY date ASC",
-        [ticker])
-    inflections = _rows_to_dicts(rs)
+    """Get full history for a single ticker: snapshots + inflections + stats.
+    Uses execute_batch() to fetch both tables in a single HTTP round-trip.
+    """
+    results = execute_batch([
+        ("SELECT * FROM daily_snapshots WHERE ticker = ? ORDER BY date ASC", [ticker]),
+        ("SELECT * FROM inflection_events WHERE ticker = ? ORDER BY date ASC", [ticker]),
+    ])
+    snapshots = _rows_to_dicts(results[0])
+    inflections = _rows_to_dicts(results[1])
 
     stats = {}
     if snapshots:
@@ -1029,7 +899,9 @@ def query_all_flips_batch(tickers, start_date, end_date, market=None):
 
 def query_ticker_full(ticker=None, date_str=None):
     """Get complete data for one ticker: snapshot + all strategies + trades + B&H.
-    If date_str is None, uses the most recent date available."""
+    If date_str is None, uses the most recent date available.
+    Uses execute_batch() to fetch all data in a single HTTP round-trip.
+    """
     if not date_str:
         rs = execute(
             "SELECT MAX(date) FROM daily_snapshots WHERE ticker = ?", [ticker])
@@ -1037,36 +909,32 @@ def query_ticker_full(ticker=None, date_str=None):
         if not date_str:
             return {"snapshot": None, "strategies": [], "trades": [], "bh": None}
 
-    # Snapshot
-    rs = execute(
-        "SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
-        [ticker, date_str])
-    snaps = _rows_to_dicts(rs)
+    # Batch all 3 queries into a single HTTP round-trip
+    results = execute_batch([
+        # 0: Snapshot
+        ("SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
+         [ticker, date_str]),
+        # 1: All strategy results (12 strategies + B&H), split in Python
+        ("SELECT * FROM strategy_results "
+         "WHERE ticker = ? AND date = ? "
+         "ORDER BY is_benchmark ASC, strategy_rank ASC",
+         [ticker, date_str]),
+        # 2: Trade log
+        ("SELECT * FROM trade_log WHERE ticker = ? AND date = ? "
+         "ORDER BY trade_date ASC",
+         [ticker, date_str]),
+    ])
+
+    snaps = _rows_to_dicts(results[0])
     snapshot = snaps[0] if snaps else None
 
-    # Strategy results (12 strategies, excluding B&H)
-    rs = execute("""
-        SELECT * FROM strategy_results
-        WHERE ticker = ? AND date = ? AND is_benchmark = 0
-        ORDER BY strategy_rank ASC
-    """, [ticker, date_str])
-    strategies = _rows_to_dicts(rs)
-
-    # Buy & Hold
-    rs = execute("""
-        SELECT * FROM strategy_results
-        WHERE ticker = ? AND date = ? AND is_benchmark = 1
-    """, [ticker, date_str])
-    bh_rows = _rows_to_dicts(rs)
+    # Split strategies vs B&H from the combined result
+    all_strats = _rows_to_dicts(results[1])
+    strategies = [s for s in all_strats if not s.get("is_benchmark")]
+    bh_rows = [s for s in all_strats if s.get("is_benchmark")]
     bh = bh_rows[0] if bh_rows else None
 
-    # Trade log
-    rs = execute("""
-        SELECT * FROM trade_log
-        WHERE ticker = ? AND date = ?
-        ORDER BY trade_date ASC
-    """, [ticker, date_str])
-    trades = _rows_to_dicts(rs)
+    trades = _rows_to_dicts(results[2])
 
     return {
         "snapshot": snapshot,
@@ -1152,34 +1020,12 @@ def load_cached_market_caps(market, max_age_days=7):
 
 # ── Chart cache ────────────────────────────────────────────────────────────
 
-def _ensure_chart_cache_table():
-    """Create chart_cache table if it doesn't exist (idempotent)."""
-    try:
-        execute(
-            "CREATE TABLE IF NOT EXISTS chart_cache ("
-            "  ticker TEXT NOT NULL, chart_b64 TEXT NOT NULL,"
-            "  created_at TEXT NOT NULL, UNIQUE(ticker))", [])
-    except Exception:
-        pass
-
-
 def save_chart_cache(ticker, chart_b64):
     """Cache a generated chart PNG (base64) for a ticker. Replaces existing."""
-    try:
-        execute(
-            "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
-            "VALUES (?, ?, ?)",
-            [ticker, chart_b64, _now_iso()])
-    except Exception:
-        # Table may not exist yet — create and retry once
-        try:
-            _ensure_chart_cache_table()
-            execute(
-                "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
-                "VALUES (?, ?, ?)",
-                [ticker, chart_b64, _now_iso()])
-        except Exception:
-            pass  # Non-critical; chart still returned without caching
+    execute(
+        "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
+        "VALUES (?, ?, ?)",
+        [ticker, chart_b64, _now_iso()])
 
 
 def load_chart_cache(ticker, max_age_hours=18):
@@ -1354,11 +1200,6 @@ def is_market_collecting(market):
     return bool(rs.rows)
 
 
-def is_collection_running():
-    """Check if any collection is currently in progress."""
-    return is_market_collecting("US") or is_market_collecting("KR")
-
-
 def cleanup_stale_locks(max_age_hours=2):
     """Remove expired locks. Returns list of descriptions of cleaned locks."""
     cleaned = []
@@ -1372,35 +1213,6 @@ def cleanup_stale_locks(max_age_hours=2):
     if cleaned:
         execute("DELETE FROM collection_locks WHERE expires_at <= ?", [now])
     return cleaned
-
-
-def get_lock_status():
-    """Get lock status for all markets. Returns dict for health dashboard."""
-    status = {}
-    now = datetime.now()
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = ?",
-            [mkt])
-        if not rs.rows:
-            status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
-            continue
-
-        locked_at_str, locked_by, expires_at_str = rs.rows[0]
-        try:
-            locked_at = datetime.strptime(locked_at_str, "%Y-%m-%d %H:%M:%S")
-            expires_at = datetime.strptime(expires_at_str, "%Y-%m-%d %H:%M:%S")
-            age_secs = (now - locked_at).total_seconds()
-            is_active = expires_at > now
-            status[mkt] = {
-                "locked": is_active,
-                "age_minutes": round(age_secs / 60, 1),
-                "locked_by": locked_by,
-                "expires_at": expires_at_str,
-            }
-        except ValueError:
-            status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
-    return status
 
 
 # ── DB-based progress mechanism (replaces JSON progress files) ─────────────
@@ -1529,48 +1341,6 @@ def query_latest_audit():
 
 # ── Data coverage & health ─────────────────────────────────────────────────
 
-def query_data_coverage(lookback_days=30):
-    """Compute data coverage over last N days. Returns per-market stats."""
-    today = date.today()
-
-    # Generate expected weekday dates
-    expected_dates = []
-    for i in range(lookback_days):
-        d = today - timedelta(days=i)
-        if d.weekday() < 5:  # Mon-Fri
-            expected_dates.append(d.strftime("%Y-%m-%d"))
-
-    result = {}
-    for mkt in ("US", "KR"):
-        rs = execute("""
-            SELECT date, COUNT(*) as cnt FROM daily_snapshots
-            WHERE market = ? AND date >= ?
-            GROUP BY date
-        """, [mkt, expected_dates[-1] if expected_dates else today.strftime("%Y-%m-%d")])
-        rows_map = {r[0]: r[1] for r in rs.rows}
-
-        dates_present = [d for d in expected_dates if d in rows_map]
-        dates_missing = [d for d in expected_dates if d not in rows_map]
-        incomplete = [{"date": d, "count": rows_map[d]}
-                      for d in dates_present if rows_map[d] < 80]
-
-        coverage_pct = (
-            (len(dates_present) / len(expected_dates) * 100)
-            if expected_dates else 0
-        )
-
-        result[mkt] = {
-            "expected_days": len(expected_dates),
-            "dates_present": dates_present,
-            "dates_missing": dates_missing,
-            "incomplete_dates": incomplete,
-            "ticker_counts_by_date": {d: rows_map.get(d, 0) for d in dates_present},
-            "coverage_pct": round(coverage_pct, 1),
-        }
-
-    return result
-
-
 def query_health_summary():
     """Aggregate health data for /api/signals/health endpoint.
     Uses execute_batch() to send all queries in a single HTTP request.
@@ -1666,26 +1436,6 @@ def query_health_summary():
     }
 
 
-def _query_collection_health():
-    """Get collection stats for the last 7 days."""
-    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-    rs = execute("""
-        SELECT COUNT(*) as runs,
-               AVG(duration_secs) as avg_dur,
-               AVG(CASE WHEN tickers_target > 0
-                   THEN tickers_failed * 100.0 / tickers_target ELSE 0 END) as avg_fail
-        FROM collection_runs
-        WHERE run_date >= ? AND status = 'completed'
-    """, [week_ago])
-    row = rs.rows[0] if rs.rows else None
-
-    return {
-        "last_7_days_runs": (row[0] or 0) if row else 0,
-        "avg_duration_secs": round((row[1] or 0), 1) if row else 0,
-        "avg_fail_rate_pct": round((row[2] or 0), 1) if row else 0,
-    }
-
-
 # ── Date & flip queries ────────────────────────────────────────────────────
 
 def query_available_dates(market="ALL", limit=20):
@@ -1761,7 +1511,7 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
             biz_days += 1
     start_date = d.strftime("%Y-%m-%d")
 
-    # 1. Get all snapshots for ref_date
+    # 1. Build both queries
     snap_sql = "SELECT * FROM daily_snapshots WHERE date = ?"
     snap_params = [ref_date]
     if market and market.upper() != "ALL":
@@ -1769,10 +1519,6 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
         snap_params.append(market.upper())
     snap_sql += " ORDER BY score DESC"
 
-    rs = execute(snap_sql, snap_params)
-    snapshots = _rows_to_dicts(rs)
-
-    # 2. Get all flips within lookback window
     flip_sql = ("SELECT ticker, date, from_signal, to_signal "
                  "FROM inflection_events WHERE date BETWEEN ? AND ?")
     flip_params = [start_date, ref_date]
@@ -1781,7 +1527,13 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
         flip_params.append(market.upper())
     flip_sql += " ORDER BY date DESC"
 
-    rs = execute(flip_sql, flip_params)
+    # 2. Execute both in a single HTTP round-trip
+    batch_results = execute_batch([
+        (snap_sql, snap_params),
+        (flip_sql, flip_params),
+    ])
+    snapshots = _rows_to_dicts(batch_results[0])
+    rs = batch_results[1]
 
     # 3. Build lookup: most recent flip per ticker
     flip_lookup = {}

@@ -41,8 +41,6 @@ import yfinance as yf
 
 from lib.turso_db import (
     init_db, execute, execute_batch,
-    insert_snapshot, insert_inflection,
-    insert_strategy_results, insert_trade_log,
     build_snapshot_stmt, build_inflection_stmt,
     build_strategy_stmts, build_trade_stmts,
     build_snapshot_multi, build_inflection_multi,
@@ -159,6 +157,7 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
             verbose=False,
             generate_charts=False,
             df=df,
+            lean=True,
         )
         if result is None:
             return (ticker, None, "Insufficient data", None, None, None)
@@ -289,27 +288,6 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
 
 
 # ── DB insert helper (batches results from workers into Turso) ───────────
-
-def _build_ticker_stmts(snapshot, inflection_list, strategy_rows,
-                        bh_row, trade_rows, skip_trades=False):
-    """Build SQL statements for one ticker (no HTTP calls).
-
-    Strategy results already use multi-row INSERT (13 rows → 1 statement).
-    """
-    stmts = [build_snapshot_stmt(snapshot)]
-
-    if strategy_rows:
-        stmts.extend(build_strategy_stmts(snapshot["date"], snapshot["ticker"],
-                                          strategy_rows, bh_row))
-
-    if trade_rows and not skip_trades:
-        stmts.extend(build_trade_stmts(snapshot["date"], snapshot["ticker"],
-                                       snapshot.get("best_strategy", ""), trade_rows))
-
-    for infl in inflection_list:
-        stmts.append(build_inflection_stmt(infl))
-
-    return stmts
 
 
 def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):

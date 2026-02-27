@@ -2,7 +2,6 @@ name: Collect US Signals
 
 on:
   schedule:
-    # 22:00 UTC = 06:00 HKT+1 = 17:00 ET (1 hour after US market close 4pm ET)
     - cron: '0 22 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -19,24 +18,32 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+
+      - uses: actions/cache@v4
+        id: venv-cache
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt') }}
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
 
       - name: Collect US signals
         run: |
-          python scripts/collect_signals.py \
+          .venv/bin/python scripts/collect_signals.py \
             --market US \
-            --n 250 \
+            --n ${{ inputs.n_tickers || 250 }} \
             --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}

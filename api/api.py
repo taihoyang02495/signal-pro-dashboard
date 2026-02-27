@@ -365,22 +365,34 @@ def holdings_analyze():
         results = []
         failed = []
 
+        # ── Bulk fetch: 2 HTTP requests instead of 2N ──────────────
+        placeholders = ",".join("?" for _ in tickers)
+
+        # 1. All snapshots for all tickers in one query
+        rs_snap = execute(
+            f"SELECT * FROM daily_snapshots WHERE ticker IN ({placeholders}) AND date = ?",
+            list(tickers) + [ref_date])
+        snap_lookup = {}
+        for row in _rows_to_dicts(rs_snap):
+            snap_lookup[row["ticker"]] = row
+
+        # 2. All recent flips for all tickers in one query
+        rs_flip = execute(
+            f"SELECT ticker, date, from_signal, to_signal FROM inflection_events "
+            f"WHERE ticker IN ({placeholders}) AND date BETWEEN date(?, '-14 days') AND ? "
+            f"ORDER BY ticker, date DESC",
+            list(tickers) + [ref_date, ref_date])
+        flip_lookup = {}
+        for row in _rows_to_dicts(rs_flip):
+            if row["ticker"] not in flip_lookup:  # first = most recent
+                flip_lookup[row["ticker"]] = row
+
+        # ── Build results from lookup dicts ─────────────────────────
         for ticker in tickers:
-            rs = execute(
-                "SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
-                [ticker, ref_date])
-            snaps = _rows_to_dicts(rs)
-            row_dict = snaps[0] if snaps else None
+            row_dict = snap_lookup.get(ticker)
 
             if row_dict:
-                rs2 = execute("""
-                    SELECT date, from_signal, to_signal FROM inflection_events
-                    WHERE ticker = ? AND date BETWEEN date(?, '-14 days') AND ?
-                    ORDER BY date DESC LIMIT 1
-                """, [ticker, ref_date, ref_date])
-                flip_rows = _rows_to_dicts(rs2)
-                flip = flip_rows[0] if flip_rows else None
-
+                flip = flip_lookup.get(ticker)
                 entry = {
                     "ticker": ticker,
                     "company_name": row_dict.get("company_name") or all_names.get(ticker, ""),
