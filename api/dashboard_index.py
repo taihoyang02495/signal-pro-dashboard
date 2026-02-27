@@ -18,23 +18,31 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Signal Pro — Dashboard</title>
     <style>
+        :root {
+            --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
+            --fg: #e6edf3; --fg2: #8b949e;
+            --border: #30363d; --border2: #2a3a5e;
+            --accent: #58a6ff;
+            --buy: #3fb950; --sell: #f85149; --warning: #f0883e;
+            --btn-primary: #238636; --btn-primary-hover: #2ea043;
+        }
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
-            background: #0d1117; color: #e0e0e0;
+            background: var(--bg); color: var(--fg);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
         }
 
     .nav-bar {
-        background: #0d1117; border-bottom: 1px solid #2a3a5e;
+        background: var(--bg); border-bottom: 1px solid var(--border2);
         padding: 0 24px; display: flex; gap: 0;
     }
     .nav-link {
-        padding: 10px 20px; color: #8b949e; text-decoration: none;
+        padding: 10px 20px; color: var(--fg2); text-decoration: none;
         font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
         transition: all 0.2s;
     }
-    .nav-link:hover { color: #e0e0e0; }
-    .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+    .nav-link:hover { color: var(--fg); }
+    .nav-link.active { color: var(--accent); border-bottom-color: var(--accent); }
 
         .toolbar {
             background: #161b22; border-bottom: 1px solid #2a3a5e;
@@ -45,11 +53,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .toolbar-right { display: flex; align-items: center; gap: 16px; }
         .scan-time { color: #888; font-size: 12px; }
         .btn {
-            background: #238636; color: #fff; border: none; padding: 8px 20px;
+            background: var(--btn-primary); color: #fff; border: none; padding: 8px 16px;
             border-radius: 6px; font-size: 13px; font-weight: 600;
             cursor: pointer; transition: background 0.2s;
         }
-        .btn:hover { background: #2ea043; }
+        .btn:hover { background: var(--btn-primary-hover); }
         .btn:disabled { background: #21262d; color: #666; cursor: not-allowed; }
         .btn-outline {
             background: transparent; border: 1px solid #2a3a5e; color: #aaa;
@@ -192,10 +200,10 @@ PAGE_HTML = r"""<!DOCTYPE html>
             background: rgba(88,166,255,0.05);
         }
         .report-table tbody tr.clickable { cursor: pointer; }
-        .report-table tbody tr.row-buy { background: rgba(0,230,118,0.06); }
-        .report-table tbody tr.row-sell { background: rgba(255,23,68,0.06); }
-        .report-table tbody tr.row-buy:hover { background: rgba(0,230,118,0.12); }
-        .report-table tbody tr.row-sell:hover { background: rgba(255,23,68,0.12); }
+        .report-table tbody tr.row-buy { background: rgba(63,185,80,0.06); }
+        .report-table tbody tr.row-sell { background: rgba(248,81,73,0.06); }
+        .report-table tbody tr.row-buy:hover { background: rgba(63,185,80,0.12); }
+        .report-table tbody tr.row-sell:hover { background: rgba(248,81,73,0.12); }
         .report-table .col-strategy { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         /* Signal badges */
@@ -203,8 +211,10 @@ PAGE_HTML = r"""<!DOCTYPE html>
             display: inline-block; padding: 2px 8px; border-radius: 4px;
             font-size: 11px; font-weight: 700; letter-spacing: 0.5px;
         }
-        .signal-buy { background: rgba(0,230,118,0.15); color: #3fb950; }
-        .signal-sell { background: rgba(255,23,68,0.15); color: #f85149; }
+        .signal-buy { background: rgba(63,185,80,0.15); color: var(--buy); }
+        .signal-sell { background: rgba(248,81,73,0.15); color: var(--sell); }
+        .score-cell { position: relative; min-width: 48px; }
+        .score-bar { height: 3px; border-radius: 2px; margin-top: 3px; }
 
         /* Signal Changes compact table */
         .signal-changes-section { padding: 0 24px; max-width: 1400px; margin: 0 auto; overflow-x: auto; }
@@ -217,10 +227,10 @@ PAGE_HTML = r"""<!DOCTYPE html>
             position: sticky; top: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
         }
         .signal-changes-table td { padding: 6px 10px; border-bottom: 1px solid #1a2a44; }
-        .signal-changes-table tbody tr.row-buy { background: rgba(0,230,118,0.06); }
-        .signal-changes-table tbody tr.row-sell { background: rgba(255,23,68,0.06); }
-        .signal-changes-table tbody tr.row-buy:hover { background: rgba(0,230,118,0.12); }
-        .signal-changes-table tbody tr.row-sell:hover { background: rgba(255,23,68,0.12); }
+        .signal-changes-table tbody tr.row-buy { background: rgba(63,185,80,0.06); }
+        .signal-changes-table tbody tr.row-sell { background: rgba(248,81,73,0.06); }
+        .signal-changes-table tbody tr.row-buy:hover { background: rgba(63,185,80,0.12); }
+        .signal-changes-table tbody tr.row-sell:hover { background: rgba(248,81,73,0.12); }
 
         /* Inflection chart container */
         .inflection-chart-container {
@@ -349,13 +359,34 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .scan-card-transitions .flip-item {
             display: inline-block; margin-right: 16px;
         }
+        /* Toast notifications */
+        #toast-container {
+            position: fixed; bottom: 24px; right: 24px; z-index: 9999;
+            display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+        }
+        .toast {
+            background: var(--bg2); border: 1px solid var(--border2); border-radius: 8px;
+            padding: 12px 16px; font-size: 13px; color: var(--fg);
+            min-width: 280px; max-width: 420px;
+            opacity: 0; transform: translateX(20px);
+            transition: all 0.25s ease; pointer-events: auto;
+            display: flex; align-items: flex-start; gap: 10px;
+        }
+        .toast.show { opacity: 1; transform: translateX(0); }
+        .toast.toast-error { border-color: var(--sell); }
+        .toast.toast-warn { border-color: var(--warning); }
+        .toast.toast-ok { border-color: var(--buy); }
+        .toast-icon { font-size: 15px; flex-shrink: 0; }
+        .toast-body { flex: 1; line-height: 1.4; }
+        .toast-close { cursor: pointer; color: var(--fg2); opacity: 0.6; margin-left: 8px; }
+        .toast-close:hover { opacity: 1; }
     </style>
 </head>
 <body>
 <div class="nav-bar"><a href="/" class="nav-link">Signals DB</a><a href="/dashboard" class="nav-link active">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/ticker" class="nav-link">Single Ticker</a></div>
 
     <div class="toolbar">
-        <h1>SIGNAL PRO BATCH</h1>
+        <h1>DASHBOARD</h1>
         <div class="toolbar-right">
             <span class="scan-time" id="scan-time"></span>
         </div>
@@ -489,6 +520,34 @@ PAGE_HTML = r"""<!DOCTYPE html>
     </div>
 
 <script>
+// ── Toast notification system ──
+(function() {
+    var c = document.createElement('div');
+    c.id = 'toast-container';
+    document.body.appendChild(c);
+})();
+function showToast(msg, type, duration) {
+    type = type || 'info'; duration = duration !== undefined ? duration : 4000;
+    var icons = { error: '\u2717', warn: '\u26A0', ok: '\u2713', info: '\u2139' };
+    var t = document.createElement('div');
+    t.className = 'toast toast-' + type;
+    t.innerHTML = '<span class="toast-icon">' + (icons[type]||'\u2139') + '</span>'
+        + '<span class="toast-body">' + msg + '</span>'
+        + '<span class="toast-close" onclick="this.parentElement.remove()">\u2715</span>';
+    document.getElementById('toast-container').appendChild(t);
+    requestAnimationFrame(function() { t.classList.add('show'); });
+    if (duration > 0) setTimeout(function() { t.classList.remove('show'); setTimeout(function(){t.remove();}, 300); }, duration);
+    return t;
+}
+function confirmToast(msg) {
+    return new Promise(function(resolve) {
+        var t = showToast(msg + '<br><div style="margin-top:10px;display:flex;gap:8px;">'
+            + '<button onclick="this.closest(\'.toast\')._resolve(true)" style="background:var(--btn-primary);color:#fff;border:none;padding:4px 12px;border-radius:4px;cursor:pointer;">Yes</button>'
+            + '<button onclick="this.closest(\'.toast\')._resolve(false)" style="background:var(--bg3);border:1px solid var(--border2);color:var(--fg2);padding:4px 12px;border-radius:4px;cursor:pointer;">No</button>'
+            + '</div>', 'warn', 0);
+        t._resolve = function(v) { t.remove(); resolve(v); };
+    });
+}
 // ── State ──
 let dataReady = {US: false, KR: false};
 let lastSummary = null;
@@ -610,7 +669,7 @@ async function startCollect() {
                 msg = parts.join(' and ') + ' already collected today. Collect all markets again?';
             }
         }
-        if (msg && !confirm(msg)) return;
+        if (msg && !(await confirmToast(msg))) return;
     }
 
     try {
@@ -625,21 +684,21 @@ async function startCollect() {
         const data = await res.json();
 
         if (res.status === 409) {
-            alert(data.error || 'Collection already in progress');
+            showToast(data.error || 'Collection already in progress', 'error');
             document.getElementById('collect-btn').disabled = false;
             document.getElementById('collect-btn').textContent = 'Collect Now';
             return;
         }
 
         if (data.already_collected) {
-            alert('Data is already fresh: ' + (data.message || 'No collection needed'));
+            showToast('Data is already fresh: ' + (data.message || 'No collection needed'), 'ok');
             document.getElementById('collect-btn').disabled = false;
             document.getElementById('collect-btn').textContent = 'Collect Now';
             return;
         }
 
         if (data.error) {
-            alert('Error: ' + data.error);
+            showToast('Error: ' + data.error, 'error');
             document.getElementById('collect-btn').disabled = false;
             document.getElementById('collect-btn').textContent = 'Collect Now';
             return;
@@ -652,7 +711,7 @@ async function startCollect() {
         collectStartedAt = Date.now();
         startProgressPolling();
     } catch(e) {
-        alert('Failed to trigger collection: ' + (e.message || e));
+        showToast('Failed to trigger collection: ' + (e.message || e), 'error');
         document.getElementById('collect-btn').disabled = false;
         document.getElementById('collect-btn').textContent = 'Collect Now';
     }
@@ -807,7 +866,7 @@ async function generateReport() {
         const data = await res.json();
 
         if (data.error) {
-            alert('Error: ' + data.error);
+            showToast('Error: ' + data.error, 'error');
             btn.disabled = false;
             btn.textContent = 'Generate DB Report';
             return;
@@ -825,7 +884,7 @@ async function generateReport() {
         btn.disabled = false;
         btn.textContent = 'Generate DB Report';
     } catch(e) {
-        alert('Failed: ' + (e.message || e));
+        showToast('Failed: ' + (e.message || e), 'error');
         btn.disabled = false;
         btn.textContent = 'Generate DB Report';
     }
@@ -878,7 +937,7 @@ function renderSignalChangesTable(inflections, market) {
             + ' &#8594; <span class="signal-badge ' + toClass + '">' + toSig + '</span></td>'
             + '<td>' + flipDate + '</td>'
             + '<td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (r.best_strategy || '\u2014') + '</td>'
-            + '<td>' + fmtNum(r.score) + '</td>'
+            + scoreBar(r.score)
             + '<td>' + duration + '</td>'
             + '</tr>';
     }
@@ -1001,7 +1060,7 @@ function renderAllRows(rows, market) {
             + '<td>' + fmtNum(r.rsi) + '</td>'
             + '<td>' + fmtNum(r.adx) + '</td>'
             + '<td>' + fmtNum(r.macd, 2) + '</td>'
-            + '<td>' + fmtNum(r.score) + '</td>'
+            + scoreBar(r.score)
             + '<td>' + (r.cagr != null ? fmtNum(r.cagr) + '%' : '\u2014') + '</td>'
             + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
             + '<td>' + (r.max_dd != null ? fmtNum(r.max_dd) + '%' : '\u2014') + '</td>'
@@ -1357,6 +1416,14 @@ function backToDashboard() {
 function fmtNum(v, decimals) {
     if (v == null || isNaN(v)) return '\u2014';
     return (+v).toFixed(decimals != null ? decimals : 1);
+}
+
+function scoreBar(v) {
+    if (v == null || isNaN(v)) return '<td class="score-cell">\u2014</td>';
+    var n = +v, pct = Math.min(n / 10 * 100, 100);
+    var color = n >= 5 ? 'var(--buy)' : n >= 2 ? 'var(--warning)' : 'var(--sell)';
+    return '<td class="score-cell">' + n.toFixed(1)
+        + '<div class="score-bar" style="width:' + pct + '%;background:' + color + ';"></div></td>';
 }
 </script>
 </body>
