@@ -16,7 +16,7 @@ from datetime import date, timedelta, datetime
 
 # ── Connection / HTTP helpers ──────────────────────────────────────────────
 
-_PIPELINE_CHUNK_SIZE = 800  # Turso HTTP API supports up to 1000; 800 is safe
+_PIPELINE_CHUNK_SIZE = 400  # Keep safe chunk size; concurrency handles throughput
 
 
 def _turso_url():
@@ -85,7 +85,7 @@ def _execute_pipeline(requests_list):
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
 
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=30) as resp:
         body = json.loads(resp.read())
 
     return body
