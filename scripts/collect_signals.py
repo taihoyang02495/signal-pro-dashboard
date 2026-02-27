@@ -40,9 +40,11 @@ import pandas as pd
 import yfinance as yf
 
 from lib.turso_db import (
-    init_db, execute,
+    init_db, execute, execute_batch,
     insert_snapshot, insert_inflection,
     insert_strategy_results, insert_trade_log,
+    build_snapshot_stmt, build_inflection_stmt,
+    build_strategy_stmts, build_trade_stmts,
     insert_collection_run, update_collection_run,
     purge_old_records,
     acquire_collection_lock, release_collection_lock,
@@ -63,7 +65,7 @@ from lib.universe_builder import get_universe
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-_DEFAULT_WORKERS = 5  # Conservative for GitHub Actions runner (2 vCPU)
+_DEFAULT_WORKERS = 8  # GitHub Actions ubuntu-latest has 4 vCPUs
 
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -287,27 +289,29 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
 
 # ── DB insert helper (batches results from workers into Turso) ───────────
 
-def _insert_ticker_results(snapshot, inflection_list, strategy_rows,
-                           bh_row, trade_rows):
-    """Insert all results for one ticker into Turso."""
-    insert_snapshot(snapshot)
+def _build_ticker_stmts(snapshot, inflection_list, strategy_rows,
+                        bh_row, trade_rows, skip_trades=False):
+    """Build SQL statements for one ticker (no HTTP calls)."""
+    stmts = [build_snapshot_stmt(snapshot)]
 
     if strategy_rows:
-        insert_strategy_results(snapshot["date"], snapshot["ticker"],
-                                strategy_rows, bh_row)
+        stmts.extend(build_strategy_stmts(snapshot["date"], snapshot["ticker"],
+                                          strategy_rows, bh_row))
 
-    if trade_rows:
-        insert_trade_log(snapshot["date"], snapshot["ticker"],
-                         snapshot.get("best_strategy", ""), trade_rows)
+    if trade_rows and not skip_trades:
+        stmts.extend(build_trade_stmts(snapshot["date"], snapshot["ticker"],
+                                       snapshot.get("best_strategy", ""), trade_rows))
 
     for infl in inflection_list:
-        insert_inflection(infl)
+        stmts.append(build_inflection_stmt(infl))
+
+    return stmts
 
 
 # ── Main collection logic ────────────────────────────────────────────────
 
 def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
-                   workers=5, logger=None, force=False):
+                   workers=8, logger=None, force=False, skip_trades=False):
     """
     Collect daily signal data for one market.
     Returns (processed_count, failed_count, inflection_count).
@@ -434,6 +438,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         "elapsed": time.time() - t0,
     })
 
+    all_stmts = []  # Accumulate all DB statements, flush at end
+
     futures = {}
     with ProcessPoolExecutor(max_workers=workers) as executor:
         for ticker in tickers:
@@ -456,16 +462,6 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     failed_list.append((ticker, error_msg))
                     insert_failed_ticker(run_date, market, ticker, error_msg)
                     log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} SKIPPED ({error_msg})")
-                    # Update progress every 5 tickers to avoid excessive Turso writes
-                    if (i + 1) % 5 == 0 or i == len(tickers) - 1:
-                        write_progress(market, {
-                            "market": market, "status": "running",
-                            "total": original_total,
-                            "processed": processed + skipped_count,
-                            "failed": failed, "inflections": inflection_count,
-                            "current_ticker": ticker, "current_index": i + 1,
-                            "elapsed": time.time() - t0,
-                        })
                     continue
 
                 # Success: unpack results
@@ -481,9 +477,11 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     infl["company_name"] = company_name
                     infl["collected_at"] = now_iso
 
-                # Insert into Turso
-                _insert_ticker_results(snapshot, inflection_list,
-                                       strategy_rows, bh_row, trade_rows)
+                # Build statements (no HTTP calls yet)
+                all_stmts.extend(_build_ticker_stmts(
+                    snapshot, inflection_list,
+                    strategy_rows, bh_row, trade_rows,
+                    skip_trades=skip_trades))
 
                 inflection_count += len(inflection_list)
                 processed += 1
@@ -492,8 +490,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} done -- {signal}"
                          + (f" ({flips} flips)" if flips else ""))
 
-                # Update progress every 5 tickers
-                if (i + 1) % 5 == 0 or i == len(tickers) - 1:
+                # Update progress every 25 tickers (reduced from 5)
+                if (i + 1) % 25 == 0 or i == len(tickers) - 1:
                     write_progress(market, {
                         "market": market, "status": "running",
                         "total": original_total,
@@ -509,6 +507,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 insert_failed_ticker(run_date, market, ticker, str(e)[:200])
                 log.error(f"[{market}] [{i+1}/{len(tickers)}] {ticker} ERROR: {e}")
 
+    # Flush all accumulated DB statements in one batch
+    if all_stmts:
+        log.info(f"[{market}] Flushing {len(all_stmts)} DB statements...")
+        t_flush = time.time()
+        execute_batch(all_stmts)
+        log.info(f"[{market}] DB flush complete in {time.time()-t_flush:.1f}s")
+
     # Phase 4: Retry failed tickers once (no bulk df -- re-download fresh)
     if failed_list:
         log.info(f"[{market}] Retrying {len(failed_list)} failed tickers...")
@@ -519,6 +524,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             "elapsed": time.time() - t0,
         })
         recovered = 0
+        retry_stmts = []
         for ticker, _ in failed_list:
             try:
                 result_tuple = _process_one_ticker(
@@ -534,8 +540,10 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                         infl["market"] = market
                         infl["company_name"] = company_name
                         infl["collected_at"] = now_iso
-                    _insert_ticker_results(snapshot, inflection_list,
-                                           strategy_rows, bh_row, trade_rows)
+                    retry_stmts.extend(_build_ticker_stmts(
+                        snapshot, inflection_list,
+                        strategy_rows, bh_row, trade_rows,
+                        skip_trades=skip_trades))
                     update_failed_ticker_retry(run_date, market, ticker, True)
                     inflection_count += len(inflection_list)
                     recovered += 1
@@ -548,6 +556,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             except Exception as e:
                 update_failed_ticker_retry(run_date, market, ticker, False)
                 log.info(f"[{market}] Retry FAIL: {ticker} ({e})")
+        if retry_stmts:
+            execute_batch(retry_stmts)
         log.info(f"[{market}] Retry results: {recovered} recovered, "
                  f"{len(failed_list) - recovered} still failed")
 
@@ -602,6 +612,8 @@ def main():
                         help=f"Parallel workers (default: {_DEFAULT_WORKERS})")
     parser.add_argument("--force", action="store_true",
                         help="Force re-collection (ignore incremental cache)")
+    parser.add_argument("--skip-trades", action="store_true",
+                        help="Skip trade_log inserts to reduce DB writes")
     args = parser.parse_args()
 
     logger = setup_logging()
@@ -640,6 +652,7 @@ def main():
         p, f, i = collect_market(
             market, n_stocks, args.years, args.lookback,
             workers=args.workers, logger=logger, force=args.force,
+            skip_trades=args.skip_trades,
         )
 
         # Auto-purge old records

@@ -566,6 +566,132 @@ def insert_trade_log(date_str, ticker, strategy_label, trades):
         execute_batch(stmts)
 
 
+# ── Statement builders (for deferred batch execution) ────────────────────
+
+def build_snapshot_stmt(data):
+    """Return (sql, args) tuple for a snapshot INSERT OR REPLACE."""
+    sql = """
+        INSERT OR REPLACE INTO daily_snapshots
+        (date, ticker, market, company_name, signal, close_price, market_cap,
+         best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate,
+         current_signal_days, current_signal_type,
+         avg_hold_days, avg_out_days, min_hold_days, max_hold_days,
+         rsi, adx, pdi, mdi, macd, macd_signal, macd_direction,
+         ema20, ema50, ema200, ema_state,
+         obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d,
+         collected_at)
+        VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)
+    """
+    args = [
+        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
+        _safe(data.get("company_name")),
+        _safe(data["signal"]), _clean(_safe(data.get("close_price"))),
+        _clean(_safe(data.get("market_cap"))),
+        _safe(data.get("best_strategy")), _clean(_safe(data.get("score"))),
+        _clean(_safe(data.get("cagr"))), _clean(_safe(data.get("sharpe"))),
+        _clean(_safe(data.get("sortino"))), _clean(_safe(data.get("max_dd"))),
+        _clean(_safe(data.get("win_rate"))),
+        _safe(data.get("current_signal_days")), _safe(data.get("current_signal_type")),
+        _clean(_safe(data.get("avg_hold_days"))), _clean(_safe(data.get("avg_out_days"))),
+        _safe(data.get("min_hold_days")), _safe(data.get("max_hold_days")),
+        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
+        _clean(_safe(data.get("pdi"))), _clean(_safe(data.get("mdi"))),
+        _clean(_safe(data.get("macd"))), _clean(_safe(data.get("macd_signal"))),
+        _safe(data.get("macd_direction")),
+        _clean(_safe(data.get("ema20"))), _clean(_safe(data.get("ema50"))),
+        _clean(_safe(data.get("ema200"))), _safe(data.get("ema_state")),
+        1 if data.get("obv_above_ema") else (0 if data.get("obv_above_ema") is not None else None),
+        _clean(_safe(data.get("roc21"))), _clean(_safe(data.get("williams_r"))),
+        _clean(_safe(data.get("stochrsi_k"))), _clean(_safe(data.get("stochrsi_d"))),
+        _safe(data.get("collected_at", _now_iso())),
+    ]
+    return (sql, args)
+
+
+def build_inflection_stmt(data):
+    """Return (sql, args) tuple for an inflection INSERT OR IGNORE."""
+    sql = """
+        INSERT OR IGNORE INTO inflection_events
+        (date, ticker, market, company_name, from_signal, to_signal,
+         close_price, best_strategy, score, rsi, adx, macd, collected_at)
+        VALUES (?,?,?,?,?,?, ?,?,?,?,?,?,?)
+    """
+    args = [
+        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
+        _safe(data.get("company_name")),
+        _safe(data["from_signal"]), _safe(data["to_signal"]),
+        _clean(_safe(data.get("close_price"))), _safe(data.get("best_strategy")),
+        _clean(_safe(data.get("score"))),
+        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
+        _clean(_safe(data.get("macd"))),
+        _safe(data.get("collected_at", _now_iso())),
+    ]
+    return (sql, args)
+
+
+def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
+    """Return list of (sql, args) tuples for strategy results."""
+    sql = """
+        INSERT OR REPLACE INTO strategy_results
+        (date, ticker, strategy_label, strategy_rank, is_benchmark,
+         score, cagr, sharpe, sortino, calmar, max_dd,
+         win_rate, n_trades, total_ret, profit_factor, expectancy,
+         avg_win, avg_loss, final_equity)
+        VALUES (?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)
+    """
+    stmts = []
+    for r in strategy_rows:
+        pf = r.get("profit_factor")
+        if isinstance(pf, float) and (math.isinf(pf) or math.isnan(pf)):
+            pf = None
+        stmts.append((sql, [
+            _safe(date_str), _safe(ticker), _safe(r["strategy_label"]),
+            _safe(r.get("strategy_rank")), 0,
+            _clean(_safe(r.get("score"))), _clean(_safe(r.get("cagr"))),
+            _clean(_safe(r.get("sharpe"))),
+            _clean(_safe(r.get("sortino"))), _clean(_safe(r.get("calmar"))),
+            _clean(_safe(r.get("max_dd"))),
+            _clean(_safe(r.get("win_rate"))), _safe(r.get("n_trades")),
+            _clean(_safe(r.get("total_ret"))),
+            _clean(_safe(pf)), _clean(_safe(r.get("expectancy"))),
+            _clean(_safe(r.get("avg_win"))), _clean(_safe(r.get("avg_loss"))),
+            _clean(_safe(r.get("final_equity"))),
+        ]))
+    if bh_row:
+        stmts.append((sql, [
+            _safe(date_str), _safe(ticker), "Buy & Hold", None, 1,
+            None, _clean(_safe(bh_row.get("cagr"))),
+            _clean(_safe(bh_row.get("sharpe"))),
+            _clean(_safe(bh_row.get("sortino"))), _clean(_safe(bh_row.get("calmar"))),
+            _clean(_safe(bh_row.get("max_dd"))),
+            None, _safe(bh_row.get("n_trades", 1)),
+            _clean(_safe(bh_row.get("total_ret"))),
+            None, None, None, None,
+            _clean(_safe(bh_row.get("final_equity"))),
+        ]))
+    return stmts
+
+
+def build_trade_stmts(date_str, ticker, strategy_label, trades):
+    """Return list of (sql, args) tuples for trade log."""
+    if not trades:
+        return []
+    sql = """
+        INSERT OR REPLACE INTO trade_log
+        (date, ticker, strategy_label, trade_date, action, price, shares, pnl)
+        VALUES (?,?,?,?,?,?,?,?)
+    """
+    return [
+        (sql, [
+            _safe(date_str), _safe(ticker), _safe(strategy_label),
+            _safe(t["trade_date"]), _safe(t["action"]),
+            _clean(_safe(t.get("price"))), _safe(t.get("shares")),
+            _clean(_safe(t.get("pnl"))),
+        ])
+        for t in trades
+    ]
+
+
 def insert_collection_run(market, tickers_target):
     """Record the start of a collection run. Returns the row id."""
     rs = execute("""

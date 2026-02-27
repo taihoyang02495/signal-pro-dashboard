@@ -35,6 +35,7 @@ jobs:
           python scripts/collect_signals.py \
             --market US \
             --n 250 \
+            --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
