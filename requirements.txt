@@ -1,7 +1,8 @@
 flask>=3.0,<4.0
 yfinance>=0.2.36
 pandas>=2.0,<3.0
-numpy>=1.26,<2.0
+numpy>=1.26
 matplotlib>=3.7,<4.0
 seaborn>=0.12,<1.0
 ta>=0.10,<1.0
+numba>=0.60

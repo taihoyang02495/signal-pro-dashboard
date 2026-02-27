@@ -51,6 +51,12 @@ import seaborn as sns
 from datetime import date, timedelta
 import ta
 
+try:
+    import numba
+    HAS_NUMBA = True
+except ImportError:
+    HAS_NUMBA = False
+
 # ── MODULE-LEVEL CONSTANTS ───────────────────────────────────────────────────
 COMMISSION = 0.001             # 0.10% per side
 
@@ -80,69 +86,170 @@ def realized_vol(s, n=20):
     """Annualized realized volatility over n trading days."""
     return s.pct_change().rolling(n).std() * np.sqrt(252)
 
+def _rolling_percentile_rank_py(vol_arr, n_long):
+    """Pure-Python fallback for rolling percentile rank."""
+    n = len(vol_arr)
+    out = np.empty(n, dtype=np.float64)
+    out[:] = np.nan
+    for i in range(n_long - 1, n):
+        window = vol_arr[i - n_long + 1 : i + 1]
+        current = window[-1]
+        if np.isnan(current):
+            continue
+        valid = 0
+        le = 0
+        for j in range(n_long):
+            v = window[j]
+            if not np.isnan(v):
+                valid += 1
+                if v <= current:
+                    le += 1
+        if valid > 0:
+            out[i] = le / valid
+    return out
+
+
+if HAS_NUMBA:
+    _rolling_percentile_rank_jit = numba.njit(cache=True)(_rolling_percentile_rank_py)
+else:
+    _rolling_percentile_rank_jit = _rolling_percentile_rank_py
+
+
 def realized_vol_percentile(s, n_short=20, n_long=252):
     """Rolling percentile rank of short-term vol within long-term window."""
     vol = realized_vol(s, n_short)
-    return vol.rolling(n_long).apply(
-        lambda x: pd.Series(x).rank(pct=True).iloc[-1], raw=False)
+    result = _rolling_percentile_rank_jit(vol.values.astype(np.float64), n_long)
+    return pd.Series(result, index=vol.index)
 
 
 # ── BACKTEST ENGINE ──────────────────────────────────────────────────────────
+def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
+    """Core backtest loop operating on numpy arrays only.
+
+    Returns:
+        equity: float64 array of portfolio value per bar
+        trade_idx: int64 array of bar indices where trades occurred
+        trade_action: int8 array (0=BUY, 1=SELL, 2=SELL_FINAL)
+        trade_price: float64 array of trade prices
+        trade_shares: int64 array of share counts
+        trade_pnl: float64 array of P&L (NaN for BUY)
+        n_trades: int — number of trades actually recorded
+    """
+    n = len(prices)
+    # Pre-allocate trade arrays (max possible trades = n)
+    max_trades = n
+    trade_idx = np.empty(max_trades, dtype=np.int64)
+    trade_action = np.empty(max_trades, dtype=np.int8)
+    trade_price = np.empty(max_trades, dtype=np.float64)
+    trade_shares = np.empty(max_trades, dtype=np.int64)
+    trade_pnl = np.empty(max_trades, dtype=np.float64)
+
+    equity = np.empty(n, dtype=np.float64)
+
+    cash = initial_cash
+    shares = np.int64(0)
+    in_pos = False
+    entry_p = 0.0
+    n_trades = 0
+    prev_p = 0.0
+
+    for i in range(n):
+        p = prices[i]
+        if np.isnan(p):
+            equity[i] = cash + shares * prev_p
+            continue
+        prev_p = p
+
+        if not in_pos and buy_arr[i] and cash > 0.0:
+            cost = p * (1.0 + commission)
+            s = np.int64(cash / cost)  # floor division
+            if s > 0:
+                cash -= s * cost
+                shares = s
+                in_pos = True
+                entry_p = p
+                trade_idx[n_trades] = i
+                trade_action[n_trades] = 0  # BUY
+                trade_price[n_trades] = p
+                trade_shares[n_trades] = s
+                trade_pnl[n_trades] = np.nan
+                n_trades += 1
+
+        elif in_pos and sell_arr[i] and shares > 0:
+            proceeds = p * shares * (1.0 - commission)
+            pnl = proceeds - entry_p * shares * (1.0 + commission)
+            cash += proceeds
+            trade_idx[n_trades] = i
+            trade_action[n_trades] = 1  # SELL
+            trade_price[n_trades] = p
+            trade_shares[n_trades] = shares
+            trade_pnl[n_trades] = pnl
+            n_trades += 1
+            shares = np.int64(0)
+            in_pos = False
+
+        equity[i] = cash + shares * p
+
+    # Close open position at end
+    if in_pos and shares > 0:
+        p = prices[n - 1]
+        if not np.isnan(p):
+            proceeds = p * shares * (1.0 - commission)
+            pnl = proceeds - entry_p * shares * (1.0 + commission)
+            cash += proceeds
+            trade_idx[n_trades] = n - 1
+            trade_action[n_trades] = 2  # SELL_FINAL
+            trade_price[n_trades] = p
+            trade_shares[n_trades] = shares
+            trade_pnl[n_trades] = pnl
+            n_trades += 1
+            equity[n - 1] = cash
+
+    return equity, trade_idx, trade_action, trade_price, trade_shares, trade_pnl, n_trades
+
+
+if HAS_NUMBA:
+    _backtest_core_jit = numba.njit(cache=True)(_backtest_core_py)
+else:
+    _backtest_core_jit = _backtest_core_py
+
+
+_ACTION_MAP = {0: "BUY", 1: "SELL", 2: "SELL(final)"}
+
+
 def backtest(df, signals, label, initial_cash):
-    prices = df["Close"].squeeze().values
+    prices = df["Close"].squeeze().values.astype(np.float64)
     dates  = df.index
     n      = len(prices)
-
-    cash   = initial_cash
-    shares = 0
-    equity = []
-    trades = []
-    in_pos = False
-    entry_p, entry_d = 0.0, None
 
     buy_arr  = signals["buy"].reindex(dates, fill_value=False).astype(bool).values
     sell_arr = signals["sell"].reindex(dates, fill_value=False).astype(bool).values
 
-    for i in range(n):
-        p = float(prices[i])
-        if np.isnan(p):
-            equity.append(cash + shares * (float(prices[i-1]) if i > 0 else 0))
-            continue
+    # Run core loop (JIT-compiled when numba available)
+    (equity_arr, t_idx, t_action, t_price, t_shares, t_pnl,
+     n_trades_raw) = _backtest_core_jit(prices, buy_arr, sell_arr,
+                                         float(initial_cash), COMMISSION)
 
-        if not in_pos and buy_arr[i] and cash > 0:
-            cost   = p * (1 + COMMISSION)
-            shares = int(cash // cost)
-            if shares > 0:
-                cash   -= shares * cost
-                in_pos  = True
-                entry_p = p
-                entry_d = dates[i]
-                trades.append(dict(date=dates[i], action="BUY",
-                                   price=p, shares=shares, pnl=None))
+    # Reconstruct pandas objects from numpy arrays
+    eq = pd.Series(equity_arr, index=dates)
 
-        elif in_pos and sell_arr[i] and shares > 0:
-            proceeds = p * shares * (1 - COMMISSION)
-            pnl      = proceeds - entry_p * shares * (1 + COMMISSION)
-            cash    += proceeds
-            trades.append(dict(date=dates[i], action="SELL",
-                               price=p, shares=shares, pnl=pnl))
-            shares  = 0
-            in_pos  = False
+    # Build trade DataFrame
+    if n_trades_raw > 0:
+        trade_list = []
+        for j in range(n_trades_raw):
+            pnl_val = None if np.isnan(t_pnl[j]) else float(t_pnl[j])
+            trade_list.append(dict(
+                date=dates[int(t_idx[j])],
+                action=_ACTION_MAP[int(t_action[j])],
+                price=float(t_price[j]),
+                shares=int(t_shares[j]),
+                pnl=pnl_val,
+            ))
+        trade_df = pd.DataFrame(trade_list)
+    else:
+        trade_df = pd.DataFrame(columns=["date", "action", "price", "shares", "pnl"])
 
-        equity.append(cash + shares * p)
-
-    if in_pos and shares > 0:
-        p        = float(prices[-1])
-        proceeds = p * shares * (1 - COMMISSION)
-        pnl      = proceeds - entry_p * shares * (1 + COMMISSION)
-        cash    += proceeds
-        trades.append(dict(date=dates[-1], action="SELL(final)",
-                           price=p, shares=shares, pnl=pnl))
-        equity[-1] = cash
-
-    eq       = pd.Series(equity, index=dates)
-    trade_df = pd.DataFrame(trades)
-    years    = (dates[-1] - dates[0]).days / 365.25
+    years = (dates[-1] - dates[0]).days / 365.25
 
     total_ret = (eq.iloc[-1] / initial_cash - 1) * 100
     cagr      = ((eq.iloc[-1] / initial_cash) ** (1 / years) - 1) * 100
