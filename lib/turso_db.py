@@ -85,7 +85,7 @@ def _execute_pipeline(requests_list):
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:
         body = json.loads(resp.read())
 
     return body
@@ -166,7 +166,7 @@ def execute_batch(statements):
         return _execute_pipeline(_build_pipeline_reqs(chunk))
 
     all_results = []
-    with ThreadPoolExecutor(max_workers=min(len(chunks), 4)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(chunks), 2)) as pool:
         futures = {pool.submit(_send_chunk, c): idx for idx, c in enumerate(chunks)}
         ordered = [None] * len(chunks)
         for fut in as_completed(futures):
