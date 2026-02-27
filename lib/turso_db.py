@@ -16,7 +16,7 @@ from datetime import date, timedelta, datetime
 
 # ── Connection / HTTP helpers ──────────────────────────────────────────────
 
-_PIPELINE_CHUNK_SIZE = 400  # Keep safe chunk size; concurrency handles throughput
+_PIPELINE_CHUNK_SIZE = 400  # Turso HTTP API has per-pipeline limits; stay safe
 
 
 def _turso_url():
@@ -137,42 +137,17 @@ def execute_batch(statements):
     Returns list of TursoResult.
 
     If there are more than _PIPELINE_CHUNK_SIZE statements, splits into multiple
-    pipeline calls. Chunks are sent concurrently to reduce total latency.
+    pipeline calls to stay within Turso HTTP API limits.
     """
     if not statements:
         return []
 
-    # Build chunks
-    chunks = []
-    for i in range(0, len(statements), _PIPELINE_CHUNK_SIZE):
-        chunks.append(statements[i : i + _PIPELINE_CHUNK_SIZE])
-
-    # Single chunk: no threading overhead
-    if len(chunks) == 1:
-        body = _execute_pipeline(_build_pipeline_reqs(chunks[0]))
-        results = []
-        for r in body["results"]:
-            if r.get("type") == "ok" and r.get("response", {}).get("type") == "execute":
-                results.append(_parse_execute_result(r))
-            elif r.get("type") == "error":
-                err = r.get("error", {})
-                raise RuntimeError(f"Turso batch error: {err.get('message', 'unknown')}")
-        return results
-
-    # Multiple chunks: send concurrently (I/O-bound HTTP calls)
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    def _send_chunk(chunk):
-        return _execute_pipeline(_build_pipeline_reqs(chunk))
-
     all_results = []
-    with ThreadPoolExecutor(max_workers=min(len(chunks), 2)) as pool:
-        futures = {pool.submit(_send_chunk, c): idx for idx, c in enumerate(chunks)}
-        ordered = [None] * len(chunks)
-        for fut in as_completed(futures):
-            ordered[futures[fut]] = fut.result()
 
-    for body in ordered:
+    for i in range(0, len(statements), _PIPELINE_CHUNK_SIZE):
+        chunk = statements[i : i + _PIPELINE_CHUNK_SIZE]
+        body = _execute_pipeline(_build_pipeline_reqs(chunk))
+
         for r in body["results"]:
             if r.get("type") == "ok" and r.get("response", {}).get("type") == "execute":
                 all_results.append(_parse_execute_result(r))
