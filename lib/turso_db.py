@@ -16,7 +16,7 @@ from datetime import date, timedelta, datetime
 
 # ── Connection / HTTP helpers ──────────────────────────────────────────────
 
-_PIPELINE_CHUNK_SIZE = 400  # Turso HTTP API has per-pipeline limits; stay safe
+_PIPELINE_CHUNK_SIZE = 800  # Turso HTTP API supports up to 1000; 800 is safe
 
 
 def _turso_url():
@@ -120,31 +120,59 @@ def execute(sql, args=None):
     return _parse_execute_result(body["results"][0])
 
 
+def _build_pipeline_reqs(chunk):
+    """Build pipeline request list from a chunk of (sql, args) tuples."""
+    reqs = []
+    for sql, args in chunk:
+        stmt = {"sql": sql}
+        if args:
+            stmt["args"] = [_make_arg(a) for a in args]
+        reqs.append({"type": "execute", "stmt": stmt})
+    reqs.append({"type": "close"})
+    return reqs
+
+
 def execute_batch(statements):
     """Execute multiple SQL statements in one pipeline. Each statement is (sql, args_list).
     Returns list of TursoResult.
 
     If there are more than _PIPELINE_CHUNK_SIZE statements, splits into multiple
-    pipeline calls to stay within Turso HTTP API limits.
+    pipeline calls. Chunks are sent concurrently to reduce total latency.
     """
     if not statements:
         return []
 
-    all_results = []
-
+    # Build chunks
+    chunks = []
     for i in range(0, len(statements), _PIPELINE_CHUNK_SIZE):
-        chunk = statements[i : i + _PIPELINE_CHUNK_SIZE]
+        chunks.append(statements[i : i + _PIPELINE_CHUNK_SIZE])
 
-        reqs = []
-        for sql, args in chunk:
-            stmt = {"sql": sql}
-            if args:
-                stmt["args"] = [_make_arg(a) for a in args]
-            reqs.append({"type": "execute", "stmt": stmt})
-        reqs.append({"type": "close"})
+    # Single chunk: no threading overhead
+    if len(chunks) == 1:
+        body = _execute_pipeline(_build_pipeline_reqs(chunks[0]))
+        results = []
+        for r in body["results"]:
+            if r.get("type") == "ok" and r.get("response", {}).get("type") == "execute":
+                results.append(_parse_execute_result(r))
+            elif r.get("type") == "error":
+                err = r.get("error", {})
+                raise RuntimeError(f"Turso batch error: {err.get('message', 'unknown')}")
+        return results
 
-        body = _execute_pipeline(reqs)
+    # Multiple chunks: send concurrently (I/O-bound HTTP calls)
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
+    def _send_chunk(chunk):
+        return _execute_pipeline(_build_pipeline_reqs(chunk))
+
+    all_results = []
+    with ThreadPoolExecutor(max_workers=min(len(chunks), 4)) as pool:
+        futures = {pool.submit(_send_chunk, c): idx for idx, c in enumerate(chunks)}
+        ordered = [None] * len(chunks)
+        for fut in as_completed(futures):
+            ordered[futures[fut]] = fut.result()
+
+    for body in ordered:
         for r in body["results"]:
             if r.get("type") == "ok" and r.get("response", {}).get("type") == "execute":
                 all_results.append(_parse_execute_result(r))
