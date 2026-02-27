@@ -45,6 +45,7 @@ from lib.turso_db import (
     insert_strategy_results, insert_trade_log,
     build_snapshot_stmt, build_inflection_stmt,
     build_strategy_stmts, build_trade_stmts,
+    build_snapshot_multi, build_inflection_multi,
     insert_collection_run, update_collection_run,
     purge_old_records,
     acquire_collection_lock, release_collection_lock,
@@ -291,7 +292,10 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
 
 def _build_ticker_stmts(snapshot, inflection_list, strategy_rows,
                         bh_row, trade_rows, skip_trades=False):
-    """Build SQL statements for one ticker (no HTTP calls)."""
+    """Build SQL statements for one ticker (no HTTP calls).
+
+    Strategy results already use multi-row INSERT (13 rows → 1 statement).
+    """
     stmts = [build_snapshot_stmt(snapshot)]
 
     if strategy_rows:
@@ -304,6 +308,33 @@ def _build_ticker_stmts(snapshot, inflection_list, strategy_rows,
 
     for infl in inflection_list:
         stmts.append(build_inflection_stmt(infl))
+
+    return stmts
+
+
+def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):
+    """Build multi-row INSERT statements from accumulated raw data.
+
+    Args:
+        snapshot_datas: list of snapshot dicts
+        inflection_datas: list of inflection dicts
+        strategy_items: list of (date_str, ticker, strategy_rows, bh_row) tuples
+
+    Returns list of (sql, args) tuples — far fewer than per-row approach.
+    """
+    stmts = []
+
+    # Snapshots: batch 25 per statement (37 cols × 25 = 925 params < 999)
+    if snapshot_datas:
+        stmts.extend(build_snapshot_multi(snapshot_datas))
+
+    # Strategy results: already multi-row (13 rows per ticker = 1 stmt each)
+    for date_str, ticker, strategy_rows, bh_row in strategy_items:
+        stmts.extend(build_strategy_stmts(date_str, ticker, strategy_rows, bh_row))
+
+    # Inflections: batch 70 per statement (13 cols × 70 = 910 params < 999)
+    if inflection_datas:
+        stmts.extend(build_inflection_multi(inflection_datas))
 
     return stmts
 
@@ -438,7 +469,10 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         "elapsed": time.time() - t0,
     })
 
-    all_stmts = []  # Accumulate all DB statements, flush at end
+    # Accumulate raw data for multi-row INSERT at flush time
+    all_snapshots = []      # list of snapshot dicts
+    all_inflections = []    # list of inflection dicts
+    all_strategy_items = [] # list of (date_str, ticker, strategy_rows, bh_row)
 
     futures = {}
     with ProcessPoolExecutor(max_workers=workers) as executor:
@@ -477,11 +511,12 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     infl["company_name"] = company_name
                     infl["collected_at"] = now_iso
 
-                # Build statements (no HTTP calls yet)
-                all_stmts.extend(_build_ticker_stmts(
-                    snapshot, inflection_list,
-                    strategy_rows, bh_row, trade_rows,
-                    skip_trades=skip_trades))
+                # Accumulate raw data (no SQL building yet)
+                all_snapshots.append(snapshot)
+                if strategy_rows:
+                    all_strategy_items.append(
+                        (snapshot["date"], snapshot["ticker"], strategy_rows, bh_row))
+                all_inflections.extend(inflection_list)
 
                 inflection_count += len(inflection_list)
                 processed += 1
@@ -507,9 +542,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 insert_failed_ticker(run_date, market, ticker, str(e)[:200])
                 log.error(f"[{market}] [{i+1}/{len(tickers)}] {ticker} ERROR: {e}")
 
-    # Flush all accumulated DB statements in one batch
-    if all_stmts:
-        log.info(f"[{market}] Flushing {len(all_stmts)} DB statements...")
+    # Build multi-row statements and flush in one batch
+    if all_snapshots or all_strategy_items or all_inflections:
+        all_stmts = _build_multi_row_stmts(
+            all_snapshots, all_inflections, all_strategy_items)
+        log.info(f"[{market}] Flushing {len(all_stmts)} DB statements "
+                 f"({len(all_snapshots)} snaps, {len(all_strategy_items)} strats, "
+                 f"{len(all_inflections)} infls)...")
         t_flush = time.time()
         execute_batch(all_stmts)
         log.info(f"[{market}] DB flush complete in {time.time()-t_flush:.1f}s")
@@ -524,7 +563,9 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             "elapsed": time.time() - t0,
         })
         recovered = 0
-        retry_stmts = []
+        retry_snaps = []
+        retry_infls = []
+        retry_strat_items = []
         for ticker, _ in failed_list:
             try:
                 result_tuple = _process_one_ticker(
@@ -540,10 +581,11 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                         infl["market"] = market
                         infl["company_name"] = company_name
                         infl["collected_at"] = now_iso
-                    retry_stmts.extend(_build_ticker_stmts(
-                        snapshot, inflection_list,
-                        strategy_rows, bh_row, trade_rows,
-                        skip_trades=skip_trades))
+                    retry_snaps.append(snapshot)
+                    if strategy_rows:
+                        retry_strat_items.append(
+                            (snapshot["date"], snapshot["ticker"], strategy_rows, bh_row))
+                    retry_infls.extend(inflection_list)
                     update_failed_ticker_retry(run_date, market, ticker, True)
                     inflection_count += len(inflection_list)
                     recovered += 1
@@ -556,7 +598,9 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             except Exception as e:
                 update_failed_ticker_retry(run_date, market, ticker, False)
                 log.info(f"[{market}] Retry FAIL: {ticker} ({e})")
-        if retry_stmts:
+        if retry_snaps or retry_strat_items or retry_infls:
+            retry_stmts = _build_multi_row_stmts(
+                retry_snaps, retry_infls, retry_strat_items)
             execute_batch(retry_stmts)
         log.info(f"[{market}] Retry results: {recovered} recovered, "
                  f"{len(failed_list) - recovered} still failed")

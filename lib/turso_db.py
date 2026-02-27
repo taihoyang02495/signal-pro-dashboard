@@ -571,21 +571,21 @@ def insert_trade_log(date_str, ticker, strategy_label, trades):
 
 # ── Statement builders (for deferred batch execution) ────────────────────
 
-def build_snapshot_stmt(data):
-    """Return (sql, args) tuple for a snapshot INSERT OR REPLACE."""
-    sql = """
-        INSERT OR REPLACE INTO daily_snapshots
-        (date, ticker, market, company_name, signal, close_price, market_cap,
-         best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate,
-         current_signal_days, current_signal_type,
-         avg_hold_days, avg_out_days, min_hold_days, max_hold_days,
-         rsi, adx, pdi, mdi, macd, macd_signal, macd_direction,
-         ema20, ema50, ema200, ema_state,
-         obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d,
-         collected_at)
-        VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)
-    """
-    args = [
+_SNAP_COLS = ("date, ticker, market, company_name, signal, close_price, market_cap, "
+              "best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate, "
+              "current_signal_days, current_signal_type, "
+              "avg_hold_days, avg_out_days, min_hold_days, max_hold_days, "
+              "rsi, adx, pdi, mdi, macd, macd_signal, macd_direction, "
+              "ema20, ema50, ema200, ema_state, "
+              "obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d, "
+              "collected_at")
+_SNAP_ONE = "(?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)"
+_SNAP_NCOLS = 37  # number of columns
+
+
+def _snapshot_args(data):
+    """Return flat list of args for one snapshot row."""
+    return [
         _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
         _safe(data.get("company_name")),
         _safe(data["signal"]), _clean(_safe(data.get("close_price"))),
@@ -608,18 +608,41 @@ def build_snapshot_stmt(data):
         _clean(_safe(data.get("stochrsi_k"))), _clean(_safe(data.get("stochrsi_d"))),
         _safe(data.get("collected_at", _now_iso())),
     ]
-    return (sql, args)
 
 
-def build_inflection_stmt(data):
-    """Return (sql, args) tuple for an inflection INSERT OR IGNORE."""
-    sql = """
-        INSERT OR IGNORE INTO inflection_events
-        (date, ticker, market, company_name, from_signal, to_signal,
-         close_price, best_strategy, score, rsi, adx, macd, collected_at)
-        VALUES (?,?,?,?,?,?, ?,?,?,?,?,?,?)
+def build_snapshot_stmt(data):
+    """Return (sql, args) tuple for a single snapshot INSERT OR REPLACE."""
+    sql = f"INSERT OR REPLACE INTO daily_snapshots ({_SNAP_COLS}) VALUES {_SNAP_ONE}"
+    return (sql, _snapshot_args(data))
+
+
+def build_snapshot_multi(data_list):
+    """Return list of (sql, args) multi-row snapshot INSERTs.
+
+    Batches up to 25 snapshots per statement (37 cols × 25 = 925 params < 999).
     """
-    args = [
+    _BATCH = 25
+    stmts = []
+    for i in range(0, len(data_list), _BATCH):
+        chunk = data_list[i : i + _BATCH]
+        all_args = []
+        for d in chunk:
+            all_args.extend(_snapshot_args(d))
+        values = ",".join([_SNAP_ONE] * len(chunk))
+        sql = f"INSERT OR REPLACE INTO daily_snapshots ({_SNAP_COLS}) VALUES {values}"
+        stmts.append((sql, all_args))
+    return stmts
+
+
+_INFL_COLS = ("date, ticker, market, company_name, from_signal, to_signal, "
+              "close_price, best_strategy, score, rsi, adx, macd, collected_at")
+_INFL_ONE = "(?,?,?,?,?,?, ?,?,?,?,?,?,?)"
+_INFL_NCOLS = 13
+
+
+def _inflection_args(data):
+    """Return flat list of args for one inflection row."""
+    return [
         _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
         _safe(data.get("company_name")),
         _safe(data["from_signal"]), _safe(data["to_signal"]),
@@ -629,25 +652,53 @@ def build_inflection_stmt(data):
         _clean(_safe(data.get("macd"))),
         _safe(data.get("collected_at", _now_iso())),
     ]
-    return (sql, args)
+
+
+def build_inflection_stmt(data):
+    """Return (sql, args) tuple for a single inflection INSERT OR IGNORE."""
+    sql = f"INSERT OR IGNORE INTO inflection_events ({_INFL_COLS}) VALUES {_INFL_ONE}"
+    return (sql, _inflection_args(data))
+
+
+def build_inflection_multi(data_list):
+    """Return list of (sql, args) multi-row inflection INSERTs.
+
+    Batches up to 70 inflections per statement (13 cols × 70 = 910 params < 999).
+    """
+    if not data_list:
+        return []
+    _BATCH = 70
+    stmts = []
+    for i in range(0, len(data_list), _BATCH):
+        chunk = data_list[i : i + _BATCH]
+        all_args = []
+        for d in chunk:
+            all_args.extend(_inflection_args(d))
+        values = ",".join([_INFL_ONE] * len(chunk))
+        sql = f"INSERT OR IGNORE INTO inflection_events ({_INFL_COLS}) VALUES {values}"
+        stmts.append((sql, all_args))
+    return stmts
 
 
 def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
-    """Return list of (sql, args) tuples for strategy results."""
-    sql = """
-        INSERT OR REPLACE INTO strategy_results
-        (date, ticker, strategy_label, strategy_rank, is_benchmark,
-         score, cagr, sharpe, sortino, calmar, max_dd,
-         win_rate, n_trades, total_ret, profit_factor, expectancy,
-         avg_win, avg_loss, final_equity)
-        VALUES (?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)
+    """Return a single (sql, args) multi-row INSERT for all strategies of one ticker.
+
+    Packs 12 strategies + 1 Buy&Hold benchmark into one statement (13 value-tuples,
+    19 columns × 13 = 247 bind params, well under SQLite's 999 limit).
     """
-    stmts = []
+    _COLS = ("date, ticker, strategy_label, strategy_rank, is_benchmark, "
+             "score, cagr, sharpe, sortino, calmar, max_dd, "
+             "win_rate, n_trades, total_ret, profit_factor, expectancy, "
+             "avg_win, avg_loss, final_equity")
+    _ONE = "(?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)"
+
+    all_args = []
+    row_count = 0
     for r in strategy_rows:
         pf = r.get("profit_factor")
         if isinstance(pf, float) and (math.isinf(pf) or math.isnan(pf)):
             pf = None
-        stmts.append((sql, [
+        all_args.extend([
             _safe(date_str), _safe(ticker), _safe(r["strategy_label"]),
             _safe(r.get("strategy_rank")), 0,
             _clean(_safe(r.get("score"))), _clean(_safe(r.get("cagr"))),
@@ -659,9 +710,10 @@ def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
             _clean(_safe(pf)), _clean(_safe(r.get("expectancy"))),
             _clean(_safe(r.get("avg_win"))), _clean(_safe(r.get("avg_loss"))),
             _clean(_safe(r.get("final_equity"))),
-        ]))
+        ])
+        row_count += 1
     if bh_row:
-        stmts.append((sql, [
+        all_args.extend([
             _safe(date_str), _safe(ticker), "Buy & Hold", None, 1,
             None, _clean(_safe(bh_row.get("cagr"))),
             _clean(_safe(bh_row.get("sharpe"))),
@@ -671,8 +723,13 @@ def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
             _clean(_safe(bh_row.get("total_ret"))),
             None, None, None, None,
             _clean(_safe(bh_row.get("final_equity"))),
-        ]))
-    return stmts
+        ])
+        row_count += 1
+    if row_count == 0:
+        return []
+    values_clause = ",".join([_ONE] * row_count)
+    sql = f"INSERT OR REPLACE INTO strategy_results ({_COLS}) VALUES {values_clause}"
+    return [(sql, all_args)]
 
 
 def build_trade_stmts(date_str, ticker, strategy_label, trades):
