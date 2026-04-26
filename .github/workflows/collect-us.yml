@@ -1,8 +1,12 @@
 name: Collect US Signals
 
+# Schedule: 21:00 UTC Sun-Fri = 05:00 HKT Mon-Sat. Picks up the prior US
+# market close (16:00 EDT = 20:00 UTC, ~1h before fire) and gives Cowork's
+# 06:00 HKT digest fetch a 60-min buffer for the enrichment step to finish.
+# screening_v3 / Path G — see SPEC_screening_v3_path_g.md.
 on:
   schedule:
-    - cron: '0 22 * * 1-5'
+    - cron: '0 21 * * 0-5'
   workflow_dispatch:
     inputs:
       force:
@@ -13,6 +17,10 @@ on:
         description: 'Number of top stocks to collect'
         type: number
         default: 250
+      skip_enrichment:
+        description: 'Skip the daily research enrichment step (collect only)'
+        type: boolean
+        default: false
 
 jobs:
   collect:
@@ -47,3 +55,21 @@ jobs:
             --n ${{ inputs.n_tickers || 250 }} \
             --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
+
+      # screening_v3 / Path G — enrich today's flipped tickers with
+      # preliminary research (moat / growth / valuation / catalysts).
+      # ANTHROPIC_API_KEY is intentionally allowed to be empty per spec;
+      # the underlying preliminary_research.py degrades gracefully — moats
+      # for current-portfolio tickers come from a hardcoded fallback dict,
+      # new-name moats stay None. This step never fails the workflow:
+      # `continue-on-error` ensures a flaky yfinance call can't red-flag
+      # the collect run, which is the more critical of the two.
+      - name: Enrich today's flipped tickers
+        if: ${{ inputs.skip_enrichment != true }}
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          .venv/bin/python scripts/preliminary_research_enrichment.py \
+            --market US \
+            --ensure-schema

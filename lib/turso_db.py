@@ -422,6 +422,32 @@ def init_db():
                 UNIQUE(ticker)
             )
         """, None),
+        # ── 13. enriched_snapshots (screening_v3 / Path G) ──
+        # Per-ticker preliminary research enrichment populated by
+        # scripts/preliminary_research_enrichment.py during the daily
+        # GitHub Actions collect step. Joined with daily_snapshots by
+        # /api/signals/daily-digest to produce the morning digest.
+        # PRIMARY KEY (ticker, ref_date) makes INSERT OR REPLACE idempotent.
+        # `fwd_pe_5y_median` retained per spec but currently mirrors
+        # `trailing_pe` (yfinance proxy — see preliminary_research.py header).
+        ("""
+            CREATE TABLE IF NOT EXISTS enriched_snapshots (
+                ticker            TEXT NOT NULL,
+                ref_date          TEXT NOT NULL,
+                moat              TEXT,
+                growth_driver     TEXT,
+                fwd_pe            REAL,
+                peer_pe_median    REAL,
+                fwd_pe_5y_median  REAL,
+                pb                REAL,
+                fcf_yield         REAL,
+                peg               REAL,
+                catalysts_json    TEXT,
+                confidence_flag   TEXT,
+                created_at        TEXT NOT NULL,
+                PRIMARY KEY (ticker, ref_date)
+            )
+        """, None),
         # ── Indexes ──
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -439,6 +465,8 @@ def init_db():
         ("CREATE INDEX IF NOT EXISTS idx_snap_date ON daily_snapshots(date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_collected ON daily_snapshots(market, collected_at)", None),
         ("CREATE INDEX IF NOT EXISTS idx_infl_date ON inflection_events(date)", None),
+        # screening_v3: index for the daily-digest endpoint join (ref_date filter)
+        ("CREATE INDEX IF NOT EXISTS idx_enriched_ref_date ON enriched_snapshots(ref_date)", None),
     ]
     execute_batch(stmts)
 
@@ -1557,6 +1585,147 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
             row["flip_from"] = None
             row["flip_to"] = None
             row["flip_date"] = None
+
+    return snapshots
+
+
+# ── screening_v3 / Path G: enriched_snapshots helpers ──────────────────
+
+def upsert_enriched_snapshot(data):
+    """INSERT OR REPLACE one row into enriched_snapshots.
+
+    Required keys in data dict: ticker, ref_date.
+    Optional: moat, growth_driver, fwd_pe, peer_pe_median, fwd_pe_5y_median,
+    pb, fcf_yield, peg, catalysts_json (str), confidence_flag.
+    Sets created_at automatically. Idempotent (PRIMARY KEY ticker+ref_date).
+    """
+    cols = (
+        "ticker, ref_date, moat, growth_driver, fwd_pe, peer_pe_median, "
+        "fwd_pe_5y_median, pb, fcf_yield, peg, catalysts_json, "
+        "confidence_flag, created_at"
+    )
+    placeholders = ", ".join(["?"] * 13)
+    sql = f"INSERT OR REPLACE INTO enriched_snapshots ({cols}) VALUES ({placeholders})"
+    args = [
+        _sanitize(data["ticker"]),
+        _sanitize(data["ref_date"]),
+        _sanitize(data.get("moat")),
+        _sanitize(data.get("growth_driver")),
+        _sanitize(data.get("fwd_pe")),
+        _sanitize(data.get("peer_pe_median")),
+        _sanitize(data.get("fwd_pe_5y_median")),
+        _sanitize(data.get("pb")),
+        _sanitize(data.get("fcf_yield")),
+        _sanitize(data.get("peg")),
+        _sanitize(data.get("catalysts_json")),
+        _sanitize(data.get("confidence_flag")),
+        _now_iso(),
+    ]
+    return execute(sql, args)
+
+
+def query_snapshots_with_research(ref_date=None, market="ALL", lookback_biz_days=10):
+    """Like query_snapshots_with_flips, but also merges enriched_snapshots data.
+
+    Each returned row includes the snapshot fields, flip metadata, AND
+    research enrichment fields (moat, growth_driver, fwd_pe, peer_pe_median,
+    fwd_pe_5y_median, pb, fcf_yield, peg, catalysts (parsed list),
+    confidence_flag). Tickers without enrichment get None for those fields.
+    Used by /api/signals/daily-digest endpoint.
+    """
+    if not ref_date:
+        ref_date = date.today().strftime("%Y-%m-%d")
+
+    # Compute lookback_start same as query_snapshots_with_flips
+    ref = datetime.strptime(ref_date, "%Y-%m-%d").date()
+    biz_days = 0
+    d = ref
+    while biz_days < lookback_biz_days:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            biz_days += 1
+    start_date = d.strftime("%Y-%m-%d")
+
+    snap_sql = "SELECT * FROM daily_snapshots WHERE date = ?"
+    snap_params = [ref_date]
+    if market and market.upper() != "ALL":
+        snap_sql += " AND market = ?"
+        snap_params.append(market.upper())
+    snap_sql += " ORDER BY score DESC"
+
+    flip_sql = ("SELECT ticker, date, from_signal, to_signal "
+                "FROM inflection_events WHERE date BETWEEN ? AND ?")
+    flip_params = [start_date, ref_date]
+    if market and market.upper() != "ALL":
+        flip_sql += " AND market = ?"
+        flip_params.append(market.upper())
+    flip_sql += " ORDER BY date DESC"
+
+    enrich_sql = "SELECT * FROM enriched_snapshots WHERE ref_date = ?"
+    enrich_params = [ref_date]
+
+    batch_results = execute_batch([
+        (snap_sql, snap_params),
+        (flip_sql, flip_params),
+        (enrich_sql, enrich_params),
+    ])
+    snapshots = _rows_to_dicts(batch_results[0])
+    flip_rs = batch_results[1]
+    enrich_rows = _rows_to_dicts(batch_results[2])
+
+    # Build flip lookup (most recent per ticker)
+    flip_lookup = {}
+    for row in flip_rs.rows:
+        ticker, flip_date_val, from_sig, to_sig = row
+        if ticker not in flip_lookup:
+            flip_lookup[ticker] = {
+                "flip_from": from_sig,
+                "flip_to": to_sig,
+                "flip_date": flip_date_val,
+            }
+
+    # Build enrichment lookup
+    enrich_lookup = {row["ticker"]: row for row in enrich_rows}
+
+    # Merge into snapshots
+    for row in snapshots:
+        flip = flip_lookup.get(row["ticker"])
+        if flip:
+            row["flip_from"] = flip["flip_from"]
+            row["flip_to"] = flip["flip_to"]
+            row["flip_date"] = flip["flip_date"]
+        else:
+            row["flip_from"] = None
+            row["flip_to"] = None
+            row["flip_date"] = None
+
+        enrich = enrich_lookup.get(row["ticker"])
+        if enrich:
+            row["moat"] = enrich.get("moat")
+            row["growth_driver"] = enrich.get("growth_driver")
+            row["fwd_pe"] = enrich.get("fwd_pe")
+            row["peer_pe_median"] = enrich.get("peer_pe_median")
+            row["fwd_pe_5y_median"] = enrich.get("fwd_pe_5y_median")
+            row["pb"] = enrich.get("pb")
+            row["fcf_yield"] = enrich.get("fcf_yield")
+            row["peg"] = enrich.get("peg")
+            cat_json = enrich.get("catalysts_json")
+            try:
+                row["catalysts"] = json.loads(cat_json) if cat_json else []
+            except (json.JSONDecodeError, TypeError):
+                row["catalysts"] = []
+            row["confidence_flag"] = enrich.get("confidence_flag")
+        else:
+            row["moat"] = None
+            row["growth_driver"] = None
+            row["fwd_pe"] = None
+            row["peer_pe_median"] = None
+            row["fwd_pe_5y_median"] = None
+            row["pb"] = None
+            row["fcf_yield"] = None
+            row["peg"] = None
+            row["catalysts"] = []
+            row["confidence_flag"] = None
 
     return snapshots
 

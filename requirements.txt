@@ -6,3 +6,11 @@ matplotlib>=3.7,<4.0
 seaborn>=0.12,<1.0
 ta>=0.10,<1.0
 numba>=0.60
+
+# screening_v2 — preliminary research enrichment in scripts/daily_screening.py.
+# yfinance (already pinned above) is the fundamentals vendor; vendor selection
+# rationale is documented in the daily_screening.py header. anthropic SDK
+# powers the moat-read field. Both are import-time-skippable: if anthropic
+# is missing or no API key is configured, the script auto-falls-back to
+# RESEARCH_PARTIAL with a hardcoded moat blurb so the cron never breaks.
+anthropic>=0.97,<1.0

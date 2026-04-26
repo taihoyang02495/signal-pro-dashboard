@@ -10,3 +10,9 @@ node_modules/
 /tmp/
 .DS_Store
 .vercel
+
+# screening_v2 deploy: secrets dir for Cowork sandbox lives at
+# ~/Documents/INVESTMENTS/.secrets/ (outside this repo). This entry is
+# defense in depth in case INVESTMENTS ever becomes git-tracked or someone
+# accidentally creates a .secrets/ inside the repo.
+.secrets/
