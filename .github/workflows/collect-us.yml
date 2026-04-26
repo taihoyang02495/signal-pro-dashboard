@@ -82,8 +82,10 @@ jobs:
             --market US \
             --ensure-schema
 
-      # screening_v3 / Path I — render today's digest from Turso and push
-      # it to the user's Google Drive via service-account credentials.
+      # screening_v3 / Path I' — render today's digest from Turso and push
+      # it to the user's Google Drive via OAuth user-delegated credentials.
+      # (Original Path I tried service-account auth; SAs have zero quota
+      # on personal Drive, fails HTTP 403. Pivoted 2026-04-26.)
       #
       # Always uploads the digest archive (`screening_<NY_DATE>.md`) to
       # the Talks/screening folder — even on no-flip days, so the user has
@@ -104,7 +106,8 @@ jobs:
         if: ${{ inputs.skip_drive_upload != true }}
         continue-on-error: true
         env:
-          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          GDRIVE_OAUTH_CLIENT_JSON: ${{ secrets.GDRIVE_OAUTH_CLIENT_JSON }}
+          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
           GDRIVE_INVESTMENTS_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_FOLDER_ID }}
           GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
         run: |

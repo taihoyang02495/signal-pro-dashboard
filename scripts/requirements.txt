@@ -5,9 +5,22 @@
 # belongs here to keep the serverless bundle small. The Action installs both:
 #     pip install -r requirements.txt -r scripts/requirements.txt
 
-# screening_v3 / Path I — scripts/drive_uploader.py writes the daily digest
-# to the user's Google Drive via service-account auth.
-# - google-api-python-client wraps the Drive REST v3 API (files.list/create/update)
-# - google-auth handles the JWT exchange for service-account credentials
+# screening_v3 / Path I' — scripts/drive_uploader.py writes the daily digest
+# to the user's Google Drive via OAuth user-delegated credentials. (The
+# original Path I tried service-account auth; SAs have zero quota on personal
+# Drive, so the upload fails with HTTP 403 — we pivoted to user OAuth.)
+# - google-api-python-client     wraps the Drive REST v3 API
+# - google-auth                  refreshes the OAuth access token from the
+#                                long-lived refresh token at runtime
+# - google-auth-oauthlib         ONLY used by scripts/get_refresh_token.py,
+#                                the one-shot Mac helper that produces the
+#                                refresh token. CI does not need it (the
+#                                Action just exchanges the existing refresh
+#                                token via google-auth's HTTP call), but
+#                                keeping it pinned here means the user can
+#                                `pip install -r scripts/requirements.txt`
+#                                once on their Mac to run both the helper
+#                                and any local debug runs of drive_uploader.
 google-api-python-client>=2.100,<3
 google-auth>=2.20,<3
+google-auth-oauthlib>=1.0,<2

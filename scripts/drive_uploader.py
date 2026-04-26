@@ -1,29 +1,42 @@
 #!/usr/bin/env python3
 """
-drive_uploader.py — screening_v3 / Path I Drive uploader.
+drive_uploader.py — screening_v3 / Path I' Drive uploader (OAuth user delegation).
 
-Uploads a local file to Google Drive via service-account auth. Idempotent:
-if a file with the same name already exists in the target folder, this
-script updates that file's media (preserves file ID + sharing); otherwise
+Uploads a local file to Google Drive via OAuth user-delegated credentials.
+Idempotent: if a file with the same name already exists in the target folder,
+this script updates that file's media (preserves file ID + sharing); otherwise
 creates a new file.
 
 Used by .github/workflows/collect-us.yml to write today's digest into:
   - Investments Talks/screening/  (the digest archive — always)
   - INVESTMENTS/staging/          (the actionable proposal — when actionable)
 
-Auth model: a service account JSON key is supplied via the GDRIVE_SA_JSON
-env var (verbatim JSON content, not a file path — easier to wire through
-GitHub Secrets). Scope: drive.file (least privilege — SA can only access
-files it created or files explicitly shared with it; folder shares granted
-in the user-side setup count as explicit access).
+Auth model — OAuth user delegation, NOT a service account.
+  Original Path I tried service-account auth; it fails with HTTP 403
+  "Service Accounts do not have storage quota" against personal-Gmail
+  Drive folders (Google policy — SAs need Workspace shared drives or
+  domain-wide delegation, neither available on personal accounts).
+  Path I' authenticates as the user via a long-lived OAuth refresh token
+  produced once by `scripts/get_refresh_token.py`. Files created this way
+  belong to the user and consume the user's own quota.
+
+Required env vars:
+  GDRIVE_OAUTH_CLIENT_JSON      Verbatim contents of the OAuth client_secret.json
+                                downloaded from GCP Console (Credentials → Desktop).
+                                Top-level "installed" or "web" key both supported.
+  GDRIVE_OAUTH_REFRESH_TOKEN    Refresh token produced by get_refresh_token.py.
+
+Scope: drive.file (least privilege — OAuth app can only see/touch files it
+creates or files the user opens with the app via Drive Picker. Non-sensitive
+classification per Google, so the OAuth client can be published to Production
+without verification, giving long-lived refresh tokens).
 
 Subfolder resolution: the GitHub Action knows the parent folder ID
-(GDRIVE_INVESTMENTS_FOLDER_ID) but not the staging subfolder ID. Rather
-than burning a 4th GitHub Secret, we resolve the subfolder by name within
-the parent. This works because the parent share grants the SA access to
-all descendants implicitly. If the subfolder doesn't exist, we abort with
-a clear error rather than auto-creating (auto-create would mask user-side
-folder-rename mistakes).
+(GDRIVE_INVESTMENTS_FOLDER_ID) but not the staging subfolder ID. We
+resolve the subfolder by name within the parent. This works because the
+OAuth user IS the folder owner, so all descendants are visible via search.
+If the subfolder doesn't exist, we abort with a clear error rather than
+auto-creating (auto-create would mask folder-rename mistakes).
 
 CLI:
   python3 scripts/drive_uploader.py \
@@ -41,7 +54,7 @@ CLI:
 
 Exit codes:
   0  upload succeeded; file ID printed to stdout
-  2  missing required env vars or args
+  2  missing/malformed env vars or args
   3  target folder / subfolder not accessible (permission or 404)
   1  other (network, auth refresh, etc.)
 """
@@ -63,32 +76,65 @@ if not logger.handlers:
     logger.addHandler(h)
     logger.setLevel(logging.INFO)
 
-# drive.file scope: SA can only see/touch files it created or files explicitly
-# shared with it. Folder-level share = explicit access, so files we create
-# inside shared folders + files we update inside shared folders both work.
+# drive.file scope: app can only see/touch files it created or files the user
+# explicitly opened with the app via Drive Picker. Files this script creates
+# in user-owned folders are owned by the user (because the OAuth principal IS
+# the user), so they consume the user's quota — not the app's.
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+
+# Standard OAuth 2.0 token endpoint — same for all Google OAuth flows.
+TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 
 
 def _build_service():
-    """Build an authenticated Drive v3 service from GDRIVE_SA_JSON."""
-    sa_json_raw = os.environ.get("GDRIVE_SA_JSON")
-    if not sa_json_raw:
-        logger.error("GDRIVE_SA_JSON env var is empty")
+    """Build an authenticated Drive v3 service from OAuth user delegation env vars.
+
+    Reads:
+      GDRIVE_OAUTH_CLIENT_JSON    — verbatim client_secret.json contents
+      GDRIVE_OAUTH_REFRESH_TOKEN  — refresh token from get_refresh_token.py
+
+    google-auth refreshes the access token automatically on first request,
+    so we don't need to do anything special with the access token here.
+    """
+    client_json_raw = os.environ.get("GDRIVE_OAUTH_CLIENT_JSON")
+    refresh_token = os.environ.get("GDRIVE_OAUTH_REFRESH_TOKEN")
+    if not client_json_raw:
+        logger.error("GDRIVE_OAUTH_CLIENT_JSON env var is empty")
+        sys.exit(2)
+    if not refresh_token:
+        logger.error("GDRIVE_OAUTH_REFRESH_TOKEN env var is empty")
         sys.exit(2)
 
     try:
-        info = json.loads(sa_json_raw)
+        client_blob = json.loads(client_json_raw)
     except json.JSONDecodeError as e:
-        logger.error(f"GDRIVE_SA_JSON is not valid JSON: {e}")
+        logger.error(f"GDRIVE_OAUTH_CLIENT_JSON is not valid JSON: {e}")
+        sys.exit(2)
+
+    # client_secret.json shape: {"installed": {...}} for Desktop apps,
+    # {"web": {...}} for Web apps. Some helpers also produce the bare
+    # inner dict — accept any shape.
+    inner = client_blob.get("installed") or client_blob.get("web") or client_blob
+    client_id = inner.get("client_id")
+    client_secret = inner.get("client_secret")
+    if not client_id or not client_secret:
+        logger.error("GDRIVE_OAUTH_CLIENT_JSON missing client_id / client_secret")
         sys.exit(2)
 
     # Lazy imports — keep top-level cheap so --help works without deps.
-    from google.oauth2 import service_account  # noqa: WPS433
+    from google.oauth2.credentials import Credentials  # noqa: WPS433
     from googleapiclient.discovery import build  # noqa: WPS433
 
-    creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+    creds = Credentials(
+        token=None,            # google-auth will refresh on first request
+        refresh_token=refresh_token,
+        token_uri=TOKEN_URI,
+        client_id=client_id,
+        client_secret=client_secret,
+        scopes=SCOPES,
+    )
     # cache_discovery=False suppresses noisy warnings + skips disk cache
     # (irrelevant in CI).
     return build("drive", "v3", credentials=creds, cache_discovery=False)
@@ -119,7 +165,7 @@ def _resolve_subfolder(service, parent_id: str, subfolder_name: str) -> str:
     if not matches:
         logger.error(
             f"subfolder '{subfolder_name}' not found in parent {parent_id} "
-            "(check user-side share covers it; subfolders inherit parent's share)"
+            "(check the subfolder exists in the parent and hasn't been renamed)"
         )
         sys.exit(3)
     if len(matches) > 1:
@@ -173,7 +219,7 @@ def upload(
         logger.error(f"content file not found: {content_path}")
         sys.exit(2)
 
-    # Build service first so missing GDRIVE_SA_JSON returns the right exit
+    # Build service first so missing OAuth env vars return the right exit
     # code (2 = config) before we try to import the API libs (which would
     # otherwise hide the misconfig behind ModuleNotFoundError on dev boxes
     # without google-api-python-client installed).
@@ -221,8 +267,9 @@ def upload(
             )
             return file["id"]
     except HttpError as e:
-        # Most common: 403 (folder not shared with SA) or 404 (folder ID wrong).
-        # Surface the Drive API's own error body so user can self-diagnose.
+        # Most common: 403 (folder not owned by OAuth user / wrong scope)
+        # or 404 (folder ID wrong). Surface the Drive API's own error body
+        # so user can self-diagnose.
         try:
             err_body = e.content.decode("utf-8", errors="replace")
         except Exception:
@@ -233,14 +280,14 @@ def upload(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Upload a local file to Google Drive (service-account auth, idempotent).",
+        description="Upload a local file to Google Drive (OAuth user auth, idempotent).",
     )
     parser.add_argument("--content-file", required=True, help="Local file to upload.")
     parser.add_argument("--target-name", required=True, help="File name in Drive.")
     parser.add_argument(
         "--target-folder-id",
         required=True,
-        help="Drive folder ID. The folder (or its parent) must be shared with the SA.",
+        help="Drive folder ID. Must be owned by (or shared with) the OAuth user.",
     )
     parser.add_argument(
         "--target-subfolder",
