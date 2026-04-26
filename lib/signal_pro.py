@@ -110,7 +110,13 @@ def _rolling_percentile_rank_py(vol_arr, n_long):
 
 
 if HAS_NUMBA:
-    _rolling_percentile_rank_jit = numba.njit(cache=True)(_rolling_percentile_rank_py)
+    # cache=True is intentionally OFF: on Vercel/AWS Lambda, /var/task/ is
+    # read-only AND the path-with-`..` ('/var/task/api/../lib/signal_pro.py')
+    # makes numba's locator raise RuntimeError at decoration time, killing
+    # api.py module import. Cold starts re-JIT (~1s); cache wouldn't survive
+    # across cold starts on a read-only FS anyway. For local CLI runs (where
+    # caching would help) we accept the same cost — keeps both envs identical.
+    _rolling_percentile_rank_jit = numba.njit(_rolling_percentile_rank_py)
 else:
     _rolling_percentile_rank_jit = _rolling_percentile_rank_py
 
@@ -209,7 +215,9 @@ def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
 
 
 if HAS_NUMBA:
-    _backtest_core_jit = numba.njit(cache=True)(_backtest_core_py)
+    # cache=True OFF for the same Vercel-readonly-FS reason as the
+    # _rolling_percentile_rank_jit decorator above (see comment there).
+    _backtest_core_jit = numba.njit(_backtest_core_py)
 else:
     _backtest_core_jit = _backtest_core_py
 
