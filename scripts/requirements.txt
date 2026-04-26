@@ -1,0 +1,13 @@
+# GitHub-Actions-only Python dependencies for scripts/ — installed by
+# .github/workflows/collect-us.yml on top of the root requirements.txt.
+#
+# Why a separate file: scripts/ is .vercelignored, so anything Vercel-irrelevant
+# belongs here to keep the serverless bundle small. The Action installs both:
+#     pip install -r requirements.txt -r scripts/requirements.txt
+
+# screening_v3 / Path I — scripts/drive_uploader.py writes the daily digest
+# to the user's Google Drive via service-account auth.
+# - google-api-python-client wraps the Drive REST v3 API (files.list/create/update)
+# - google-auth handles the JWT exchange for service-account credentials
+google-api-python-client>=2.100,<3
+google-auth>=2.20,<3

@@ -1,0 +1,182 @@
+"""
+digest_renderer.py — single source of truth for the daily screening digest.
+
+Used by:
+  • /api/signals/daily-digest        (Vercel endpoint, kept as Path G fallback)
+  • scripts/render_digest.py         (Path I — GitHub Action writes to Drive)
+
+Output format (stable across both callers):
+
+    ---
+    ref_date: YYYY-MM-DD
+    market: US
+    flip_count: N
+    ok_count: N
+    partial_count: N
+    unavailable_count: N
+    actionable: true|false
+    generated_at: ISO-8601 Z
+    ---
+
+    # Daily Screening — YYYY-MM-DD
+    ... markdown body ...
+
+The frontmatter is machine-parseable so downstream callers (Cowork session-start
+staging check, GitHub Action's actionable-gating grep) can detect actionability
+without parsing the body.
+
+History:
+  - Path G (2026-04-26): rendering lived inline in api.py (signals_daily_digest).
+  - Path I (2026-04-26): factored out so the GitHub Action can render server-
+    side and upload to Drive without depending on the Vercel endpoint.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Iterable
+
+
+def _fmt_mcap(v) -> str:
+    if not v:
+        return "—"
+    if v >= 1e12:
+        return f"${v/1e12:.1f}T"
+    if v >= 1e9:
+        return f"${v/1e9:.1f}B"
+    if v >= 1e6:
+        return f"${v/1e6:.0f}M"
+    return f"${v:.0f}"
+
+
+def _fmt_num(v, digits: int = 2) -> str:
+    if v is None:
+        return "—"
+    try:
+        return f"{float(v):.{digits}f}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def render_research_block(row: dict) -> str:
+    """Render one ticker's research block from a merged snapshot+enrichment row.
+
+    Mirrors scripts/preliminary_research.py::render_block() shape so the
+    digest stays format-stable with screening_v2's local renderer. Fields
+    here are denormalized (already merged into the row) rather than nested
+    under "valuation".
+    """
+    flag = row.get("confidence_flag")
+    if not flag or flag == "RESEARCH_UNAVAILABLE":
+        return "**Preliminary research**: RESEARCH_UNAVAILABLE — manual research required"
+
+    lines = [f"**Preliminary research** ({flag})", ""]
+    lines.append(f"- *Moat*: {row.get('moat') or '—'}")
+    lines.append(f"- *Growth driver*: {row.get('growth_driver') or '—'}")
+
+    val_parts = []
+    fwd_pe = row.get("fwd_pe")
+    if fwd_pe is not None:
+        peer = (
+            f" (peers {row['peer_pe_median']:.1f}x)"
+            if row.get("peer_pe_median") is not None else ""
+        )
+        # fwd_pe_5y_median column actually carries trailing P/E (yfinance
+        # gap documented in preliminary_research_enrichment._research_to_row).
+        ttm = (
+            f", TTM {row['fwd_pe_5y_median']:.1f}x"
+            if row.get("fwd_pe_5y_median") is not None else ""
+        )
+        val_parts.append(f"fwd P/E {fwd_pe:.1f}x{peer}{ttm}")
+    if row.get("pb") is not None:
+        val_parts.append(f"P/B {row['pb']:.1f}")
+    if row.get("fcf_yield") is not None:
+        val_parts.append(f"FCF yield {row['fcf_yield'] * 100:.1f}%")
+    if row.get("peg") is not None:
+        val_parts.append(f"PEG {row['peg']:.1f}")
+    lines.append(f"- *Valuation*: {'; '.join(val_parts) if val_parts else '—'}")
+
+    cats = row.get("catalysts") or []
+    lines.append(f"- *Catalysts (3–6 mo)*: {'; '.join(cats) if cats else '—'}")
+    return "\n".join(lines)
+
+
+def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
+    """Render the full digest (frontmatter + body) for the given snapshot rows.
+
+    `rows` is the output of lib.turso_db.query_snapshots_with_research — a
+    list of merged daily_snapshots+enriched_snapshots+inflection_events
+    rows. This function filters for flips on `ref_date` and renders only
+    those (matches the screening_v2 "1-business-day window" semantics).
+    """
+    flips = [
+        r for r in rows
+        if r.get("flip_date") == ref_date and r.get("flip_from") is not None
+    ]
+    flips.sort(key=lambda r: (r.get("score") or 0), reverse=True)
+
+    ok = sum(1 for r in flips if r.get("confidence_flag") == "RESEARCH_OK")
+    partial = sum(1 for r in flips if r.get("confidence_flag") == "RESEARCH_PARTIAL")
+    unavail = len(flips) - ok - partial
+    actionable = len(flips) > 0
+    generated_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # ── YAML frontmatter ──
+    frontmatter = (
+        "---\n"
+        f"ref_date: {ref_date}\n"
+        f"market: {market}\n"
+        f"flip_count: {len(flips)}\n"
+        f"ok_count: {ok}\n"
+        f"partial_count: {partial}\n"
+        f"unavailable_count: {unavail}\n"
+        f"actionable: {'true' if actionable else 'false'}\n"
+        f"generated_at: {generated_at}\n"
+        "---\n\n"
+    )
+
+    # ── Body ──
+    if not flips:
+        body = (
+            f"# Daily Screening — {ref_date}\n\n"
+            f"_Generated {generated_at} by signal-pro-dashboard · market: {market}_\n\n"
+            f"**No flips on {ref_date}.** Nothing actionable today.\n"
+        )
+        return frontmatter + body
+
+    header = (
+        f"# Daily Screening — {ref_date}\n\n"
+        f"_Generated {generated_at} by signal-pro-dashboard · "
+        f"market: {market} · flip window: 1 business day_\n\n"
+        f"**{len(flips)} {market} flip(s)** on {ref_date}, sorted by score desc.\n\n"
+        f"_Research coverage: {ok}/{len(flips)} OK · "
+        f"{partial}/{len(flips)} partial · "
+        f"{unavail}/{len(flips)} unavailable "
+        f"(vendor: yfinance + Claude moat reads when ANTHROPIC_API_KEY is set)_\n\n"
+        "---\n\n"
+        "## Flips\n\n"
+    )
+    table_lines = [
+        "| Ticker | Name | Flip | Date | Price | Mkt Cap | Strategy | Score |",
+        "|---|---|---|---|---:|---:|---|---:|",
+    ]
+    for r in flips:
+        ticker = r["ticker"]
+        name = (r.get("company_name") or "")[:28]
+        flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
+        fdate = r.get("flip_date") or "—"
+        price = f"${r['close_price']:.2f}" if r.get("close_price") else "—"
+        mcap = _fmt_mcap(r.get("market_cap"))
+        strat = r.get("best_strategy") or "—"
+        score = _fmt_num(r.get("score"), 1)
+        table_lines.append(
+            f"| **{ticker}** | {name} | {flip} | {fdate} | "
+            f"{price} | {mcap} | {strat} | {score} |"
+        )
+    blocks = []
+    for r in flips:
+        ticker = r["ticker"]
+        flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
+        blocks.append(f"\n#### {ticker} — {flip}\n\n{render_research_block(r)}")
+    body = header + "\n".join(table_lines) + "\n" + "\n".join(blocks) + "\n"
+    return frontmatter + body

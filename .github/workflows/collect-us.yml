@@ -1,9 +1,11 @@
 name: Collect US Signals
 
 # Schedule: 21:00 UTC Sun-Fri = 05:00 HKT Mon-Sat. Picks up the prior US
-# market close (16:00 EDT = 20:00 UTC, ~1h before fire) and gives Cowork's
-# 06:00 HKT digest fetch a 60-min buffer for the enrichment step to finish.
-# screening_v3 / Path G — see SPEC_screening_v3_path_g.md.
+# market close (16:00 EDT = 20:00 UTC, ~1h before fire). Drive upload at
+# the end lands the digest in the user's Drive cloud; Drive Desktop syncs
+# to the Mac when the user wakes; Cowork's session-start staging check
+# surfaces any actionable proposal next time the user opens a session.
+# screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
 on:
   schedule:
     - cron: '0 21 * * 0-5'
@@ -19,6 +21,10 @@ on:
         default: 250
       skip_enrichment:
         description: 'Skip the daily research enrichment step (collect only)'
+        type: boolean
+        default: false
+      skip_drive_upload:
+        description: 'Skip the Drive upload step (collect+enrich only)'
         type: boolean
         default: false
 
@@ -40,13 +46,15 @@ jobs:
         id: venv-cache
         with:
           path: .venv
-          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt') }}
+          # Cache key includes scripts/requirements.txt so a Drive-deps bump
+          # invalidates the venv and reinstalls google-api-python-client.
+          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
 
       - name: Install dependencies
         if: steps.venv-cache.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
 
       - name: Collect US signals
         run: |
@@ -73,3 +81,61 @@ jobs:
           .venv/bin/python scripts/preliminary_research_enrichment.py \
             --market US \
             --ensure-schema
+
+      # screening_v3 / Path I — render today's digest from Turso and push
+      # it to the user's Google Drive via service-account credentials.
+      #
+      # Always uploads the digest archive (`screening_<NY_DATE>.md`) to
+      # the Talks/screening folder — even on no-flip days, so the user has
+      # a heartbeat that the Action ran.
+      #
+      # Conditionally uploads a staging proposal
+      # (`proposal_<NY_DATE>_0500_screening.md`) to INVESTMENTS/staging
+      # when the digest's frontmatter declares `actionable: true`. Cowork's
+      # session-start staging check surfaces this proposal next time the
+      # user opens a session.
+      #
+      # `continue-on-error: true` matches the enrichment step's posture —
+      # collect is the load-bearing operation; an upload glitch (Drive
+      # 5xx, transient auth) shouldn't red-flag the run. A persistent
+      # failure shows up in the next morning's digest absence (no file
+      # in Drive), which the user notices via the missing staging proposal.
+      - name: Render digest and upload to Drive
+        if: ${{ inputs.skip_drive_upload != true }}
+        continue-on-error: true
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          GDRIVE_INVESTMENTS_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_FOLDER_ID }}
+          GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          NY_DATE=$(TZ='America/New_York' date +%Y-%m-%d)
+          echo "rendering digest for NY_DATE=$NY_DATE..."
+          .venv/bin/python scripts/render_digest.py \
+            --market US \
+            --ref-date "$NY_DATE" \
+            --out /tmp/digest.md
+          echo "digest size: $(wc -c < /tmp/digest.md) bytes"
+          echo "--- frontmatter ---"
+          awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
+          echo "-------------------"
+
+          echo "uploading digest archive to Talks/screening..."
+          .venv/bin/python scripts/drive_uploader.py \
+            --content-file /tmp/digest.md \
+            --target-name "screening_${NY_DATE}.md" \
+            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
+
+          # Gate the staging proposal on the actionable flag in YAML
+          # frontmatter. ^ anchored to avoid matching the literal word
+          # elsewhere in the body.
+          if grep -Eq '^actionable: true$' /tmp/digest.md; then
+            echo "actionable=true; uploading staging proposal..."
+            .venv/bin/python scripts/drive_uploader.py \
+              --content-file /tmp/digest.md \
+              --target-name "proposal_${NY_DATE}_0500_screening.md" \
+              --target-folder-id "$GDRIVE_INVESTMENTS_FOLDER_ID" \
+              --target-subfolder staging
+          else
+            echo "actionable=false; skipping staging proposal upload"
+          fi

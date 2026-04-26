@@ -14,3 +14,8 @@ numba>=0.60
 # is missing or no API key is configured, the script auto-falls-back to
 # RESEARCH_PARTIAL with a hardcoded moat blurb so the cron never breaks.
 anthropic>=0.97,<1.0
+
+# Note: GitHub-Actions-only deps (google-api-python-client, google-auth used
+# by scripts/drive_uploader.py for Path I) live in scripts/requirements.txt.
+# Vercel ignores scripts/ via .vercelignore, so this split keeps the Lambda
+# bundle lean while letting the Action install everything.
