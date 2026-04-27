@@ -44,16 +44,23 @@ from datetime import datetime
 from typing import Iterable
 
 
-def resolve_us_trading_day(input_date_str: str) -> str:
-    """Return `input_date_str` if it's an NYSE session, else the most recent prior session.
+def resolve_us_trading_day(input_date_str: "str | None" = None) -> str:
+    """Resolve to the most recent NYSE trading session.
 
-    Uses `exchange_calendars` (XNYS calendar) so weekends, US federal holidays,
-    Good Friday, and NYSE-specific early closes are all handled correctly.
-    Pure passthrough on trading days — only walks back when needed.
+    If `input_date_str` is None: uses NY's local date as the basis. This avoids
+    a class of bug where the runner's UTC date is used: e.g. cron fires at
+    01:00 UTC Mon (= 21:00 EDT Sun) and the UTC `date.today()` returns Mon
+    even though NY is still in Sunday — without NY-tz logic, the helper sees
+    "Mon, a session" and skips the walk-back, producing a stale render.
 
-    Lazy-imported here so callers that don't need this don't pay the cost
-    (api.py only imports digest_renderer for `render_digest`; it just
-    coincidentally imports this too via api.py's daily-digest endpoint).
+    If `input_date_str` is given: uses that date as the basis (caller-explicit).
+
+    In both cases, walks back if the basis isn't an NYSE session — uses
+    `exchange_calendars` (XNYS calendar) so weekends, US federal holidays,
+    Good Friday, and NYSE-specific early closes all behave correctly.
+    Pure passthrough on trading days.
+
+    Lazy-imported here so callers that don't need this don't pay the cost.
 
     Examples (all verified against XNYS):
       "2026-04-26" (Sun)        → "2026-04-24" (Fri)
@@ -62,14 +69,21 @@ def resolve_us_trading_day(input_date_str: str) -> str:
       "2026-04-03" (Good Fri)   → "2026-04-02" (Thu)
       "2026-11-26" (Thanksgiving) → "2026-11-25" (Wed)
       "2026-12-25" (Christmas)  → "2026-12-24" (Thu)
+      None at NY-Sun-evening    → most recent Friday
 
     Raises ValueError if input_date_str isn't a parseable YYYY-MM-DD string.
     """
     import exchange_calendars as xcals  # noqa: WPS433
     import pandas as pd                  # noqa: WPS433
+    from datetime import datetime        # noqa: WPS433
+    from zoneinfo import ZoneInfo        # noqa: WPS433
 
     cal = xcals.get_calendar("XNYS")
-    ts = pd.Timestamp(input_date_str)
+    if input_date_str is None:
+        ny_today = datetime.now(ZoneInfo("America/New_York")).date()
+        ts = pd.Timestamp(ny_today)
+    else:
+        ts = pd.Timestamp(input_date_str)
     resolved = cal.date_to_session(ts, direction="previous")
     return resolved.strftime("%Y-%m-%d")
 

@@ -31,27 +31,21 @@ creates or files the user opens with the app via Drive Picker. Non-sensitive
 classification per Google, so the OAuth client can be published to Production
 without verification, giving long-lived refresh tokens).
 
-Subfolder resolution: both the digest archive AND the staging proposal use
---target-subfolder. The workflow passes the *parent* folder ID and a static
-subfolder name; this script resolves the actual subfolder by name within
-the parent. This works because the OAuth user IS the folder owner, so all
-descendants are visible via search.
+Subfolder resolution (--target-subfolder): supported as a CLI option, but
+NOT used by the production GitHub Action. With OAuth `drive.file` scope,
+files().list cannot see folders the app hasn't already touched (created,
+opened via Picker, etc.) — so subfolder lookup by name returns no matches.
+Verified broken in run 24971669944 (2026-04-27) when we tried it.
 
-  • Digest archive: parent = GDRIVE_TALKS_SCREENING_FOLDER_ID
-                    (semantically the `Investments Talks/` parent),
-                    subfolder = "screening"
-  • Staging proposal: parent = GDRIVE_INVESTMENTS_FOLDER_ID,
-                      subfolder = "staging"
+Production approach: the workflow passes a leaf folder ID directly via
+--target-folder-id. files().create({parents: [leaf_id]}) works fine
+because the act of creating a file in a folder grants the app access to
+it, even if the app couldn't see the folder beforehand.
 
-Why subfolder lookup instead of asking the user to paste a deeper folder ID:
-defense-in-depth. Path I (2026-04-26) shipped with the digest upload trusting
-the secret to point exactly at `Investments Talks/screening/` — user mis-pasted
-the parent ID, files landed at `Investments Talks/screening_<DATE>.md` (one
-level too high). Bug 1 fix (2026-04-27) made both uploads use the same
-parent+subfolder pattern so a similar mis-paste can't recur.
-
-If the subfolder doesn't exist, we abort with a clear error rather than
-auto-creating (auto-create would mask folder-rename mistakes).
+The --target-subfolder flag is kept for ad-hoc CLI use against the rare
+case where the OAuth scope DOES allow subfolder visibility (e.g., if we
+ever switch to broader `drive` scope, or for folders the app has previously
+created files in).
 
 CLI:
   python3 scripts/drive_uploader.py \

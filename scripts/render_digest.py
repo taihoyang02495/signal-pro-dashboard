@@ -31,7 +31,10 @@ import argparse
 import logging
 import os
 import sys
-from datetime import date
+# Note: `date.today()` was previously used to default ref_date when --ref-date
+# was not given. As of the 2026-04-27 NY-tz fix, that default lives in
+# lib.digest_renderer.resolve_us_trading_day (which uses NY local date, not
+# UTC). The `date` import is no longer needed here.
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -65,20 +68,22 @@ def main() -> int:
         logger.error("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN must be set")
         return 2
 
-    raw_ref_date = args.ref_date or date.today().strftime("%Y-%m-%d")
     market = args.market.upper()
 
-    # Bug 2 fix (2026-04-27): walk back non-trading-day inputs to the most
-    # recent prior NYSE session. Pure passthrough for trading-day inputs.
-    # The Sun-UTC cron (Mon HKT morning) used to render an empty digest
-    # against Sunday's "data"; now it renders Friday's close, which is
-    # exactly what the user wants on Monday morning.
+    # Bug 2 fix (2026-04-27): when --ref-date isn't given, let the helper
+    # use NY's local date (NOT the runner's UTC date — runner is in UTC,
+    # which would mis-fire on workflow_dispatch at unusual UTC times like
+    # NY-evening-Sunday, where UTC has rolled to Mon but market is still
+    # closed). When --ref-date IS given, walk back if it's a non-session.
+    raw_ref_date = args.ref_date  # None or explicit YYYY-MM-DD
     try:
         ref_date = resolve_us_trading_day(raw_ref_date)
     except Exception as e:  # noqa: BLE001
         logger.error(f"trading-day resolution failed for '{raw_ref_date}': {e}")
         return 1
-    if ref_date != raw_ref_date:
+    if raw_ref_date is None:
+        logger.info(f"ref_date defaulted to most recent NYSE session: {ref_date}")
+    elif ref_date != raw_ref_date:
         logger.info(f"ref_date {raw_ref_date} not a US trading day; resolved to {ref_date}")
 
     try:

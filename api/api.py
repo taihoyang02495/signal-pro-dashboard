@@ -165,10 +165,11 @@ def signals_daily_digest():
     try:
         from lib.digest_renderer import render_digest, resolve_us_trading_day
         market = request.args.get("market", "US").upper()
-        raw_ref_date = request.args.get("ref_date") or date.today().strftime("%Y-%m-%d")
-        # Path I' bugfix (2026-04-27): walk non-trading-day inputs back to the
-        # most recent prior NYSE session so the endpoint matches the GitHub
-        # Action's render behavior. Pure passthrough on trading-day inputs.
+        # Path I' bugfix (2026-04-27): if no ref_date param, helper defaults
+        # to NY's local today (not UTC's today) — same as the cron path.
+        # Explicit ref_date params are walked back if they fall on a non-
+        # session day.
+        raw_ref_date = request.args.get("ref_date")  # None or explicit
         ref_date = resolve_us_trading_day(raw_ref_date)
         flip_days = int(request.args.get("flip_days", 10))
 

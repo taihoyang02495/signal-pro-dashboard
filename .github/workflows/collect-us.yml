@@ -91,24 +91,29 @@ jobs:
       # (Original Path I tried service-account auth; SAs have zero quota
       # on personal Drive, fails HTTP 403. Pivoted 2026-04-26.)
       #
-      # Bug 1 fix (2026-04-27): the digest archive now uses --target-subfolder
-      # for symmetry with the staging proposal upload. GDRIVE_TALKS_SCREENING_FOLDER_ID
-      # semantically points to the PARENT `Investments Talks/` folder; the
-      # `screening` subfolder is resolved by name within it via drive_uploader's
-      # _resolve_subfolder. (Old behavior trusted the secret to point exactly at
-      # `Investments Talks/screening/`; user mis-pasted the parent ID and files
-      # landed at `Investments Talks/screening_<DATE>.md` — one level too high.
-      # Subfolder lookup is defense-in-depth against this class of mistake.)
+      # Bug 1 fix (2026-04-27, revised): each upload uses a leaf folder ID
+      # directly — no subfolder lookup. `drive.file` OAuth scope can't see
+      # folders the app hasn't already touched, so files().list cannot find
+      # subfolders by name. Each leaf folder ID is a separate GitHub Secret:
+      #   GDRIVE_TALKS_SCREENING_FOLDER_ID    → Investments Talks/screening/
+      #   GDRIVE_INVESTMENTS_STAGING_FOLDER_ID → INVESTMENTS/staging/
+      # files().create({parents: [leaf_id]}) works fine because creating a
+      # file in a folder is the act that grants the app access to that folder.
+      # (The earlier subfolder-lookup approach was attempted and confirmed
+      # broken in run 24971669944: "subfolder 'screening' not found in parent".)
       #
-      # Bug 2 fix (2026-04-27): NY_DATE shell math removed. render_digest.py
-      # auto-resolves any non-trading-day input (Sat/Sun/holidays) to the most
-      # recent prior NYSE session via lib.digest_renderer.resolve_us_trading_day.
-      # The resolved date is read OUT of the rendered digest's frontmatter so
-      # filename and content can never disagree.
+      # Bug 2 fix (2026-04-27, revised): NY_DATE shell math removed.
+      # render_digest.py defaults to NY's local today (NOT the runner's UTC
+      # today, which mis-fires on workflow_dispatch at unusual UTC times like
+      # NY-evening-Sunday). Helper auto-walks Sat/Sun/holiday inputs back to
+      # the most recent prior NYSE session via
+      # lib.digest_renderer.resolve_us_trading_day. The resolved date is read
+      # OUT of the rendered digest's frontmatter so filename and content can
+      # never disagree.
       #
       # Always uploads the digest archive (`screening_<RESOLVED_DATE>.md`) to
-      # the Talks/screening folder — even on no-flip days, so the user has
-      # a heartbeat that the Action ran.
+      # the screening folder — even on no-flip days, so the user has a
+      # heartbeat that the Action ran.
       #
       # Conditionally uploads a staging proposal
       # (`proposal_<RESOLVED_DATE>_0500_screening.md`) to INVESTMENTS/staging
@@ -127,16 +132,16 @@ jobs:
         env:
           GDRIVE_OAUTH_CLIENT_JSON: ${{ secrets.GDRIVE_OAUTH_CLIENT_JSON }}
           GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
-          GDRIVE_INVESTMENTS_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_FOLDER_ID }}
           GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
+          GDRIVE_INVESTMENTS_STAGING_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_STAGING_FOLDER_ID }}
           REF_DATE_INPUT: ${{ inputs.ref_date }}
         run: |
           set -euo pipefail
 
           # If user passed a ref_date via workflow_dispatch, forward it; else
-          # let render_digest default to today's UTC date (which it then walks
-          # back to a trading day). Either way, the digest's frontmatter is
-          # the single source of truth for the resolved date.
+          # let render_digest default to NY's local today (which it then
+          # walks back to a trading day if needed). Either way, the digest's
+          # frontmatter is the single source of truth for the resolved date.
           if [ -n "${REF_DATE_INPUT:-}" ]; then
             echo "rendering digest with override ref_date=$REF_DATE_INPUT..."
             .venv/bin/python scripts/render_digest.py \
@@ -144,7 +149,7 @@ jobs:
               --ref-date "$REF_DATE_INPUT" \
               --out /tmp/digest.md
           else
-            echo "rendering digest with auto-resolved ref_date..."
+            echo "rendering digest with auto-resolved ref_date (NY today)..."
             .venv/bin/python scripts/render_digest.py \
               --market US \
               --out /tmp/digest.md
@@ -168,8 +173,7 @@ jobs:
           .venv/bin/python scripts/drive_uploader.py \
             --content-file /tmp/digest.md \
             --target-name "screening_${RESOLVED_DATE}.md" \
-            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID" \
-            --target-subfolder screening
+            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
 
           # Gate the staging proposal on the actionable flag in YAML
           # frontmatter. ^ anchored to avoid matching the literal word
@@ -179,8 +183,7 @@ jobs:
             .venv/bin/python scripts/drive_uploader.py \
               --content-file /tmp/digest.md \
               --target-name "proposal_${RESOLVED_DATE}_0500_screening.md" \
-              --target-folder-id "$GDRIVE_INVESTMENTS_FOLDER_ID" \
-              --target-subfolder staging
+              --target-folder-id "$GDRIVE_INVESTMENTS_STAGING_FOLDER_ID"
           else
             echo "actionable=false; skipping staging proposal upload"
           fi
