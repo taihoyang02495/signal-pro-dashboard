@@ -27,6 +27,10 @@ on:
         description: 'Skip the Drive upload step (collect+enrich only)'
         type: boolean
         default: false
+      ref_date:
+        description: 'Override ref_date YYYY-MM-DD (empty = let render_digest auto-resolve to most recent NYSE session). Useful for backfill.'
+        type: string
+        default: ''
 
 jobs:
   collect:
@@ -87,12 +91,27 @@ jobs:
       # (Original Path I tried service-account auth; SAs have zero quota
       # on personal Drive, fails HTTP 403. Pivoted 2026-04-26.)
       #
-      # Always uploads the digest archive (`screening_<NY_DATE>.md`) to
+      # Bug 1 fix (2026-04-27): the digest archive now uses --target-subfolder
+      # for symmetry with the staging proposal upload. GDRIVE_TALKS_SCREENING_FOLDER_ID
+      # semantically points to the PARENT `Investments Talks/` folder; the
+      # `screening` subfolder is resolved by name within it via drive_uploader's
+      # _resolve_subfolder. (Old behavior trusted the secret to point exactly at
+      # `Investments Talks/screening/`; user mis-pasted the parent ID and files
+      # landed at `Investments Talks/screening_<DATE>.md` — one level too high.
+      # Subfolder lookup is defense-in-depth against this class of mistake.)
+      #
+      # Bug 2 fix (2026-04-27): NY_DATE shell math removed. render_digest.py
+      # auto-resolves any non-trading-day input (Sat/Sun/holidays) to the most
+      # recent prior NYSE session via lib.digest_renderer.resolve_us_trading_day.
+      # The resolved date is read OUT of the rendered digest's frontmatter so
+      # filename and content can never disagree.
+      #
+      # Always uploads the digest archive (`screening_<RESOLVED_DATE>.md`) to
       # the Talks/screening folder — even on no-flip days, so the user has
       # a heartbeat that the Action ran.
       #
       # Conditionally uploads a staging proposal
-      # (`proposal_<NY_DATE>_0500_screening.md`) to INVESTMENTS/staging
+      # (`proposal_<RESOLVED_DATE>_0500_screening.md`) to INVESTMENTS/staging
       # when the digest's frontmatter declares `actionable: true`. Cowork's
       # session-start staging check surfaces this proposal next time the
       # user opens a session.
@@ -110,24 +129,47 @@ jobs:
           GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
           GDRIVE_INVESTMENTS_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_FOLDER_ID }}
           GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
         run: |
           set -euo pipefail
-          NY_DATE=$(TZ='America/New_York' date +%Y-%m-%d)
-          echo "rendering digest for NY_DATE=$NY_DATE..."
-          .venv/bin/python scripts/render_digest.py \
-            --market US \
-            --ref-date "$NY_DATE" \
-            --out /tmp/digest.md
+
+          # If user passed a ref_date via workflow_dispatch, forward it; else
+          # let render_digest default to today's UTC date (which it then walks
+          # back to a trading day). Either way, the digest's frontmatter is
+          # the single source of truth for the resolved date.
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            echo "rendering digest with override ref_date=$REF_DATE_INPUT..."
+            .venv/bin/python scripts/render_digest.py \
+              --market US \
+              --ref-date "$REF_DATE_INPUT" \
+              --out /tmp/digest.md
+          else
+            echo "rendering digest with auto-resolved ref_date..."
+            .venv/bin/python scripts/render_digest.py \
+              --market US \
+              --out /tmp/digest.md
+          fi
           echo "digest size: $(wc -c < /tmp/digest.md) bytes"
           echo "--- frontmatter ---"
           awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
           echo "-------------------"
 
+          # Read the resolved ref_date OUT of the rendered file. This is the
+          # single source of truth — no shell math, no risk of filename and
+          # body disagreeing.
+          RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
+          if [ -z "$RESOLVED_DATE" ]; then
+            echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
+            exit 1
+          fi
+          echo "resolved ref_date for upload filename: $RESOLVED_DATE"
+
           echo "uploading digest archive to Talks/screening..."
           .venv/bin/python scripts/drive_uploader.py \
             --content-file /tmp/digest.md \
-            --target-name "screening_${NY_DATE}.md" \
-            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
+            --target-name "screening_${RESOLVED_DATE}.md" \
+            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID" \
+            --target-subfolder screening
 
           # Gate the staging proposal on the actionable flag in YAML
           # frontmatter. ^ anchored to avoid matching the literal word
@@ -136,7 +178,7 @@ jobs:
             echo "actionable=true; uploading staging proposal..."
             .venv/bin/python scripts/drive_uploader.py \
               --content-file /tmp/digest.md \
-              --target-name "proposal_${NY_DATE}_0500_screening.md" \
+              --target-name "proposal_${RESOLVED_DATE}_0500_screening.md" \
               --target-folder-id "$GDRIVE_INVESTMENTS_FOLDER_ID" \
               --target-subfolder staging
           else

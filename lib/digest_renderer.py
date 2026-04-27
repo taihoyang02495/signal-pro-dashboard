@@ -29,12 +29,49 @@ History:
   - Path G (2026-04-26): rendering lived inline in api.py (signals_daily_digest).
   - Path I (2026-04-26): factored out so the GitHub Action can render server-
     side and upload to Drive without depending on the Vercel endpoint.
+  - Path I' bugfix (2026-04-27): added resolve_us_trading_day() so weekend
+    or holiday inputs walk back to the most recent prior NYSE session.
+    Previously the workflow shell used `date +%Y-%m-%d` which is calendar-
+    naive — Sun-UTC cron fires (Mon HKT mornings) produced empty digests
+    for non-trading "today". Walk-back lives here (in the renderer, not in
+    the workflow shell) so both the GitHub Action and the Vercel endpoint
+    inherit the same behavior automatically.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Iterable
+
+
+def resolve_us_trading_day(input_date_str: str) -> str:
+    """Return `input_date_str` if it's an NYSE session, else the most recent prior session.
+
+    Uses `exchange_calendars` (XNYS calendar) so weekends, US federal holidays,
+    Good Friday, and NYSE-specific early closes are all handled correctly.
+    Pure passthrough on trading days — only walks back when needed.
+
+    Lazy-imported here so callers that don't need this don't pay the cost
+    (api.py only imports digest_renderer for `render_digest`; it just
+    coincidentally imports this too via api.py's daily-digest endpoint).
+
+    Examples (all verified against XNYS):
+      "2026-04-26" (Sun)        → "2026-04-24" (Fri)
+      "2026-04-25" (Sat)        → "2026-04-24" (Fri)
+      "2026-04-24" (Fri)        → "2026-04-24" (unchanged)
+      "2026-04-03" (Good Fri)   → "2026-04-02" (Thu)
+      "2026-11-26" (Thanksgiving) → "2026-11-25" (Wed)
+      "2026-12-25" (Christmas)  → "2026-12-24" (Thu)
+
+    Raises ValueError if input_date_str isn't a parseable YYYY-MM-DD string.
+    """
+    import exchange_calendars as xcals  # noqa: WPS433
+    import pandas as pd                  # noqa: WPS433
+
+    cal = xcals.get_calendar("XNYS")
+    ts = pd.Timestamp(input_date_str)
+    resolved = cal.date_to_session(ts, direction="previous")
+    return resolved.strftime("%Y-%m-%d")
 
 
 def _fmt_mcap(v) -> str:

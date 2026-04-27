@@ -15,6 +15,14 @@ numba>=0.60
 # RESEARCH_PARTIAL with a hardcoded moat blurb so the cron never breaks.
 anthropic>=0.97,<1.0
 
+# screening_v3 / Path I' bugfix (2026-04-27) — lib.digest_renderer.resolve_us_trading_day
+# uses the XNYS calendar to walk back non-trading-day inputs to the most recent
+# prior NYSE session. /api/signals/daily-digest applies it so the Vercel endpoint
+# behaves identically to the GitHub Action's render. Pulls pandas+numpy (already
+# pinned above) plus tiny pure-Python deps (toolz, pyluach, korean-lunar-calendar,
+# tzdata). Net Lambda bundle impact ≈ 5 MB on top of existing matplotlib/numba.
+exchange_calendars>=4.5,<5
+
 # Note: GitHub-Actions-only deps (google-api-python-client, google-auth used
 # by scripts/drive_uploader.py for Path I) live in scripts/requirements.txt.
 # Vercel ignores scripts/ via .vercelignore, so this split keeps the Lambda

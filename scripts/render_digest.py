@@ -37,7 +37,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from lib.digest_renderer import render_digest  # noqa: E402
+from lib.digest_renderer import render_digest, resolve_us_trading_day  # noqa: E402
 from lib.turso_db import query_snapshots_with_research  # noqa: E402
 
 logger = logging.getLogger("render_digest")
@@ -65,8 +65,21 @@ def main() -> int:
         logger.error("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN must be set")
         return 2
 
-    ref_date = args.ref_date or date.today().strftime("%Y-%m-%d")
+    raw_ref_date = args.ref_date or date.today().strftime("%Y-%m-%d")
     market = args.market.upper()
+
+    # Bug 2 fix (2026-04-27): walk back non-trading-day inputs to the most
+    # recent prior NYSE session. Pure passthrough for trading-day inputs.
+    # The Sun-UTC cron (Mon HKT morning) used to render an empty digest
+    # against Sunday's "data"; now it renders Friday's close, which is
+    # exactly what the user wants on Monday morning.
+    try:
+        ref_date = resolve_us_trading_day(raw_ref_date)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"trading-day resolution failed for '{raw_ref_date}': {e}")
+        return 1
+    if ref_date != raw_ref_date:
+        logger.info(f"ref_date {raw_ref_date} not a US trading day; resolved to {ref_date}")
 
     try:
         rows = query_snapshots_with_research(

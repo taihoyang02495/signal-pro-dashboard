@@ -24,3 +24,10 @@
 google-api-python-client>=2.100,<3
 google-auth>=2.20,<3
 google-auth-oauthlib>=1.0,<2
+
+# Path I' bugfix (2026-04-27) — used by lib.digest_renderer.resolve_us_trading_day().
+# When the workflow fires on Sun-UTC (Mon HKT morning), `date.today()` resolves
+# to a non-trading day; this calendar walks back to Friday so the digest renders
+# real data. Also pinned in root requirements.txt for the Vercel endpoint, so
+# both the GitHub Action and the API endpoint behave identically.
+exchange_calendars>=4.5,<5
