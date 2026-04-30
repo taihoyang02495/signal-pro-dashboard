@@ -90,10 +90,20 @@ jobs:
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
         run: |
-          .venv/bin/python scripts/preliminary_research_enrichment.py \
-            --market US \
-            --ensure-schema
+          # Forward --ref-date if a backfill override was given, else let
+          # enrichment default to NY-tz-today (matches render's resolution).
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market US \
+              --ensure-schema \
+              --ref-date "$REF_DATE_INPUT"
+          else
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market US \
+              --ensure-schema
+          fi
 
       # screening_v3 / Path I' — render today's digest from Turso and push
       # it to the user's Google Drive via OAuth user-delegated credentials.

@@ -47,6 +47,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from lib.digest_renderer import resolve_us_trading_day  # noqa: E402
 from lib.turso_db import (  # noqa: E402
     init_db,
     query_snapshots_with_flips,
@@ -129,7 +130,19 @@ def main() -> int:
         logger.error("TURSO_DATABASE_URL / TURSO_AUTH_TOKEN must be set")
         return 2
 
-    ref_date = args.ref_date or date.today().strftime("%Y-%m-%d")
+    # Path I' Bug 5 fix (2026-04-30): use NY-tz-aware default and walk back
+    # non-trading-day inputs to the most recent prior NYSE session. Same
+    # pattern as render_digest.py — keeps enrichment's ref_date in lockstep
+    # with what the digest renders for. Without this, enrichment used UTC
+    # date.today() while render used NY today, so on manual fires near
+    # UTC midnight enrichment ran for the wrong day → render found
+    # RESEARCH_UNAVAILABLE on every flipped ticker.
+    raw_ref_date = args.ref_date  # None or explicit YYYY-MM-DD
+    ref_date = resolve_us_trading_day(raw_ref_date)
+    if raw_ref_date is None:
+        logger.info(f"ref_date defaulted to most recent NYSE session: {ref_date}")
+    elif ref_date != raw_ref_date:
+        logger.info(f"ref_date {raw_ref_date} not a US trading day; resolved to {ref_date}")
     market = args.market.upper()
 
     if args.ensure_schema:
