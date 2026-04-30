@@ -83,6 +83,15 @@ PAGE_HTML = r"""<!DOCTYPE html>
   @keyframes spin { to { transform: rotate(360deg); } }
   #loading-msg { color: var(--fg2); font-size: 16px; }
 
+  /* Chart-area lazy-load placeholder (DB-mode page → live backtest in background). */
+  .chart-loading {
+    text-align: center; padding: 60px 20px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  .chart-loading .spinner { width: 40px; height: 40px; border-width: 3px; }
+  .chart-loading .msg { color: var(--fg2); font-size: 15px; }
+  .chart-loading .sub { color: #666; font-size: 12px; max-width: 480px; }
+
   /* ── Content ── */
   .content { max-width: 1440px; margin: 0 auto; padding: 20px 24px; }
 
@@ -530,6 +539,11 @@ let currentData = null;
 let batchData = null;
 let currentTab = 'price_signals';
 let selectedStrategyIdx = 0;  // index into currentData.results; 0 = best
+// Race-guard for the DB-mode → live-backtest lazy-load. Each runAnalysis()
+// call increments this; loadChartsLive() checks the token before applying
+// late responses, so a user changing tickers mid-flight doesn't get the
+// previous ticker's chart data overwriting the current view.
+let _chartLoadToken = 0;
 
 function showLoading(msg) {
   document.getElementById('loading-msg').textContent = msg || 'Analyzing...';
@@ -542,11 +556,53 @@ function showError(msg) {
 }
 function hideError() { document.getElementById('error-msg').style.display = 'none'; }
 
+// ── Lazy-load charts (DB-mode page → live backtest in background) ──
+// Called from renderSingle() when the initial response was source='db'.
+// Fires a parallel /api/ticker/analyze with source='live' and replaces the
+// chart-area spinner with charts when the response arrives. The token guard
+// drops late responses if the user switched tickers mid-flight.
+async function loadChartsLive(ticker, years, market, token) {
+  const chartArea = document.getElementById('chart-area');
+  try {
+    const resp = await fetch('/api/ticker/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticker, years, market, source: 'live' }),
+    });
+    const liveData = await resp.json();
+    // Bail if user moved on (a later runAnalysis bumped the token).
+    if (token !== _chartLoadToken) return;
+    if (!resp.ok) throw new Error(liveData.error || 'Server error');
+    // Promote live data to currentData so chart-tab clicks use the equity curves.
+    currentData = liveData;
+    selectedStrategyIdx = 0;
+    renderChartTabs(liveData);
+    if (liveData.results && liveData.results[0]) {
+      renderTradeLog(liveData.results[0]);
+    }
+  } catch (e) {
+    if (token !== _chartLoadToken) return;
+    if (chartArea) {
+      // Graceful escape hatch — show error + the legacy manual button.
+      chartArea.innerHTML = '<div class="chart-loading">'
+        + '<p style="color:#f85149;margin:0;">Charts failed to load: ' + (e.message || 'unknown error') + '</p>'
+        + '<button onclick="window._analysisSource=\'live\';runAnalysis()" '
+        + 'style="padding:12px 32px;font-size:16px;background:#3b82f6;color:white;border:none;border-radius:8px;cursor:pointer;">'
+        + '📈 Retry Live Backtest</button>'
+        + '</div>';
+    }
+  }
+}
+
 // ── Run analysis ─────────────────────────────────────────────────────
 async function runAnalysis() {
   const raw = document.getElementById('ticker').value.trim();
   const years = parseFloat(document.getElementById('years').value) || 5;
   if (!raw) return;
+
+  // Bump the chart-load race token. Any in-flight loadChartsLive() from a
+  // prior ticker will detect the mismatch on response and bail out.
+  _chartLoadToken += 1;
 
   hideError();
   // Clear stale DB quick-view bar
@@ -684,18 +740,32 @@ function renderSingle(d) {
   document.getElementById('single-view').classList.remove('hidden');
 
   if (isDbSource) {
-    // DB mode: show "Run Live Backtest" button instead of charts
+    // DB mode: render cards/stats from cached daily snapshot instantly,
+    // and kick off a background live backtest to populate the chart area.
+    // The chart-area shows a spinner + status text until the live response
+    // arrives (~15-30s) and renderChartTabs replaces the placeholder.
     const chartArea = document.getElementById('chart-area');
     if (chartArea) {
-      chartArea.innerHTML = '<div style="text-align:center;padding:40px 20px;">'
-        + '<p style="color:#aaa;margin-bottom:16px;">Charts require live backtest data (equity curves, indicator time-series).</p>'
-        + '<button onclick="window._analysisSource=\'live\';runAnalysis()" '
-        + 'style="padding:12px 32px;font-size:16px;background:#3b82f6;color:white;border:none;border-radius:8px;cursor:pointer;">'
-        + '\ud83d\udcc8 Run Live Backtest for Charts</button></div>';
+      chartArea.innerHTML = '<div class="chart-loading">'
+        + '<div class="spinner"></div>'
+        + '<p class="msg">Loading charts\u2026 (~20s)</p>'
+        + '<p class="sub">Strategy results above are from the cached daily snapshot. Charts require a live backtest (equity curves + indicator time-series).</p>'
+        + '</div>';
     }
-    // Trade log from DB
+    // Trade log from DB renders immediately so the page still feels populated.
+    // It will be re-rendered with live trades when loadChartsLive() returns.
     if (d.best && d.best.trades && d.best.trades.length) {
       renderTradeLog(d.best);
+    }
+    // Snapshot the inputs at the moment we kick off the lazy-load. If the
+    // user changes ticker mid-flight, _chartLoadToken bumps in runAnalysis()
+    // and the in-flight response gets dropped on arrival.
+    const _t = _chartLoadToken;
+    const _ticker = (document.getElementById('ticker').value || '').trim().toUpperCase();
+    const _years = parseFloat(document.getElementById('years').value) || 5;
+    const _market = getMarket();
+    if (_ticker) {
+      loadChartsLive(_ticker, _years, _market, _t);
     }
   } else {
     // Live mode: render charts as normal
