@@ -376,7 +376,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
 
     log.info(f"[{market}] Got {len(tickers)} tickers ({len(mcap_dict)} valid market caps).")
 
-    end_date = date.today().strftime("%Y-%m-%d")
+    # yfinance's `end` parameter is EXCLUSIVE — yf.download(start, end) returns
+    # data strictly before `end`. To include today's bar (which is what we want
+    # at every cron fire — runs at 21:00 UTC, ~1h after NYSE close), we must
+    # pass tomorrow as `end`. Without this +1 day, every cron tagged snapshots
+    # with yesterday's date and missed today's close, which produced empty
+    # digests for "today" (Path I' Bug 3+4, fixed 2026-04-30).
+    end_date = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
     start_date = (date.today() - timedelta(days=int(years * 365.25))).strftime("%Y-%m-%d")
 
     processed = 0

@@ -6,6 +6,15 @@ name: Collect US Signals
 # to the Mac when the user wakes; Cowork's session-start staging check
 # surfaces any actionable proposal next time the user opens a session.
 # screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
+#
+# Manual workflow_dispatch caveat: cron always fires post-close, but a
+# manual fire DURING US trading hours (e.g. 14:00 UTC = 10:00 EDT, market
+# open) will pull yfinance's intraday-last-price as today's "close" since
+# yfinance's daily-resolution bar isn't finalized until close. The
+# resulting snapshot's date == today but the close_price is partial.
+# Acceptable trade-off — manual fires are for testing/backfill, not
+# steady-state. To get a clean today-close, fire after 20:00 UTC (16:00
+# EDT). To get a specific past day, use --ref-date override.
 on:
   schedule:
     - cron: '0 21 * * 0-5'
