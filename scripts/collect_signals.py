@@ -451,6 +451,25 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         from lib.batch_signal import TW_COMPANY_NAMES  # local import — TW added 2026-05-01
         name_cache = dict(TW_COMPANY_NAMES)
 
+    # Defensive: fallback resolver for tickers missing from the static name_cache.
+    # Hits yfinance shortName once per missing ticker per run, then caches.
+    # Added 2026-05-01 after TW audit found 14 tickers in TW_CANDIDATES with
+    # no entry in TW_COMPANY_NAMES → dashboard rendered blank company names.
+    # The TW seed list was hand-curated; this fallback prevents future seed-
+    # list edits that forget to add the name from causing the same bug class.
+    def _resolve_company_name(t):
+        cached = name_cache.get(t)
+        if cached:
+            return cached
+        try:
+            info = yf.Ticker(t).info
+            n = (info.get("shortName") or info.get("longName") or "").strip()
+            if n:
+                name_cache[t] = n  # back-fill so subsequent lookups skip the API
+            return n
+        except Exception:
+            return ""
+
     # Phase 2.5: Bulk OHLCV download
     log.info(f"[{market}] Bulk downloading OHLCV data for {len(tickers)} tickers...")
     write_progress(market, {
@@ -508,7 +527,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 # Success: unpack results
                 _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
 
-                company_name = name_cache.get(ticker)
+                company_name = _resolve_company_name(ticker)
                 snapshot["market"] = market
                 snapshot["company_name"] = company_name
                 snapshot["collected_at"] = now_iso
@@ -580,7 +599,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     market_cap=mcap_dict.get(ticker))
                 if result_tuple[1] is not None:
                     _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
-                    company_name = name_cache.get(ticker)
+                    company_name = _resolve_company_name(ticker)
                     snapshot["market"] = market
                     snapshot["company_name"] = company_name
                     snapshot["collected_at"] = now_iso
