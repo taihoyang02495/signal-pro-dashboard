@@ -60,6 +60,7 @@ from lib.batch_signal import (
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
 )
 from lib.universe_builder import get_universe
+from lib.digest_renderer import resolve_us_trading_day, resolve_kr_trading_day
 
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -390,19 +391,33 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     inflection_count = 0
     failed_list = []  # (ticker, error_msg) for retry
 
-    run_date = date.today().strftime("%Y-%m-%d")
+    run_date = date.today().strftime("%Y-%m-%d")  # UTC date — for collection_runs / status logs
 
-    # ── Incremental: skip tickers already collected today (unless --force) ──
+    # Bug 6 fix (2026-05-01): trading-day-aware skip-gate.
+    # Previous behavior used run_date (UTC) and let get_collected_tickers
+    # filter by `collected_at LIKE`. That broke when a backfill on UTC day
+    # N wrote rows tagged trading-day N-1 (NY-tz); the natural cron later
+    # the same UTC day N saw those rows and skipped the legitimate trading-
+    # day-N collection. Now we ask the gate "is there already a row for
+    # THIS trading session?" — independent of when it was written.
+    if market == "US":
+        trading_date = resolve_us_trading_day(None)
+    elif market == "KR":
+        trading_date = resolve_kr_trading_day(None)
+    else:
+        trading_date = run_date  # fallback for unknown markets
+
+    # ── Incremental: skip tickers already collected for this trading day (unless --force) ──
     skipped_count = 0
     if not force:
-        already_done = get_collected_tickers(run_date, market)
+        already_done = get_collected_tickers(trading_date, market)
         if already_done:
             skipped_tickers = [t for t in tickers if t in already_done]
             tickers = [t for t in tickers if t not in already_done]
             skipped_count = len(skipped_tickers)
             if skipped_count:
                 log.info(f"[{market}] Skipping {skipped_count} already-collected tickers "
-                         f"(use --force to re-collect)")
+                         f"for trading day {trading_date} (use --force to re-collect)")
 
     original_total = len(tickers) + skipped_count
 

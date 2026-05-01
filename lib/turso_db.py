@@ -1098,16 +1098,26 @@ def clear_chart_cache(ticker=None):
 
 # ── Incremental collection helper ──────────────────────────────────────────
 
-def get_collected_tickers(collection_date, market):
-    """Return set of tickers already collected on the given date (by collected_at).
+def get_collected_tickers(trading_date, market):
+    """Return set of tickers that already have a snapshot for `trading_date`.
 
-    Uses collected_at (not trading date) so weekend/holiday runs are correctly
-    detected.
+    Filters by `daily_snapshots.date` (the trading session the row represents),
+    NOT by `collected_at` (the UTC timestamp when the row was written). The
+    latter was the original implementation; it produced Bug 6 (Path I',
+    2026-05-01): a backfill on UTC day N writes rows with trading day N-1
+    (NY-tz), and the natural cron later same UTC day N then sees those
+    backfill rows as "already collected today" and skips the legitimate
+    trading-day-N collection. Filtering by `date` makes the gate trading-
+    day-aware and idempotent across multiple runs in one UTC day.
+
+    Caller is responsible for passing the right trading_date for the market
+    (use lib.digest_renderer.resolve_us_trading_day(None) for US,
+    resolve_kr_trading_day(None) for KR).
     """
     rs = execute(
         "SELECT DISTINCT ticker FROM daily_snapshots "
-        "WHERE collected_at LIKE ? AND market = ?",
-        [collection_date + "%", market])
+        "WHERE date = ? AND market = ?",
+        [trading_date, market])
     return {row[0] for row in rs.rows}
 
 

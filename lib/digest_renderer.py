@@ -88,6 +88,35 @@ def resolve_us_trading_day(input_date_str: "str | None" = None) -> str:
     return resolved.strftime("%Y-%m-%d")
 
 
+def resolve_kr_trading_day(input_date_str: "str | None" = None) -> str:
+    """Resolve to the most recent KOSPI/KOSDAQ (XKRX) trading session.
+
+    Korean parallel to resolve_us_trading_day. Same shape:
+      - None input → uses Asia/Seoul local date as the basis
+      - explicit YYYY-MM-DD input → uses that date
+      - walks back if the basis isn't an XKRX session (handles Korean
+        weekends + Children's Day + Lunar New Year + other KR holidays
+        via exchange_calendars' XKRX calendar).
+
+    Used by collect_signals.py's skip-gate (Bug 6 fix 2026-05-01) so a
+    KR backfill run near UTC midnight doesn't poison the next natural
+    cron's "already collected today" check.
+    """
+    import exchange_calendars as xcals  # noqa: WPS433
+    import pandas as pd                  # noqa: WPS433
+    from datetime import datetime        # noqa: WPS433
+    from zoneinfo import ZoneInfo        # noqa: WPS433
+
+    cal = xcals.get_calendar("XKRX")
+    if input_date_str is None:
+        kr_today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+        ts = pd.Timestamp(kr_today)
+    else:
+        ts = pd.Timestamp(input_date_str)
+    resolved = cal.date_to_session(ts, direction="previous")
+    return resolved.strftime("%Y-%m-%d")
+
+
 def _fmt_mcap(v) -> str:
     if not v:
         return "—"
