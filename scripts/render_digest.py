@@ -40,7 +40,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from lib.digest_renderer import render_digest, resolve_us_trading_day  # noqa: E402
+from lib.digest_renderer import render_digest, resolve_for_market  # noqa: E402
 from lib.turso_db import query_snapshots_with_research  # noqa: E402
 
 logger = logging.getLogger("render_digest")
@@ -70,21 +70,22 @@ def main() -> int:
 
     market = args.market.upper()
 
-    # Bug 2 fix (2026-04-27): when --ref-date isn't given, let the helper
-    # use NY's local date (NOT the runner's UTC date — runner is in UTC,
-    # which would mis-fire on workflow_dispatch at unusual UTC times like
-    # NY-evening-Sunday, where UTC has rolled to Mon but market is still
-    # closed). When --ref-date IS given, walk back if it's a non-session.
+    # Bug 2 fix (2026-04-27; market-aware 2026-05-01 TW expansion): when
+    # --ref-date isn't given, let the helper default to the market's local
+    # date (NOT the runner's UTC date — that mis-fires on workflow_dispatch
+    # at unusual UTC times like NY-evening-Sunday, where UTC has rolled to
+    # Mon but market is still closed). When --ref-date IS given, walk back
+    # if it's a non-session for that market.
     raw_ref_date = args.ref_date  # None or explicit YYYY-MM-DD
     try:
-        ref_date = resolve_us_trading_day(raw_ref_date)
+        ref_date = resolve_for_market(market, raw_ref_date)
     except Exception as e:  # noqa: BLE001
-        logger.error(f"trading-day resolution failed for '{raw_ref_date}': {e}")
+        logger.error(f"trading-day resolution failed for '{raw_ref_date}' (market={market}): {e}")
         return 1
     if raw_ref_date is None:
-        logger.info(f"ref_date defaulted to most recent NYSE session: {ref_date}")
+        logger.info(f"ref_date defaulted to most recent {market} trading session: {ref_date}")
     elif ref_date != raw_ref_date:
-        logger.info(f"ref_date {raw_ref_date} not a US trading day; resolved to {ref_date}")
+        logger.info(f"ref_date {raw_ref_date} not a {market} trading day; resolved to {ref_date}")
 
     try:
         rows = query_snapshots_with_research(

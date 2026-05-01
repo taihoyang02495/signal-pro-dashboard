@@ -117,16 +117,86 @@ def resolve_kr_trading_day(input_date_str: "str | None" = None) -> str:
     return resolved.strftime("%Y-%m-%d")
 
 
-def _fmt_mcap(v) -> str:
+def resolve_tw_trading_day(input_date_str: "str | None" = None) -> str:
+    """Resolve to the most recent TWSE (XTAI) trading session.
+
+    Taiwan parallel to resolve_us_trading_day / resolve_kr_trading_day.
+      - None input → uses Asia/Taipei local date as the basis
+      - explicit YYYY-MM-DD input → uses that date
+      - walks back if the basis isn't an XTAI session (handles Taiwan
+        weekends + Labor Day + Chinese New Year + Dragon Boat + other
+        TWSE holidays via exchange_calendars' XTAI calendar).
+
+    Used by collect_signals.py's skip-gate (Bug 6 fix) and by
+    render_digest.py / preliminary_research_enrichment.py for default
+    ref_date when --ref-date isn't given. Taiwan added 2026-05-01.
+    """
+    import exchange_calendars as xcals  # noqa: WPS433
+    import pandas as pd                  # noqa: WPS433
+    from datetime import datetime        # noqa: WPS433
+    from zoneinfo import ZoneInfo        # noqa: WPS433
+
+    cal = xcals.get_calendar("XTAI")
+    if input_date_str is None:
+        tw_today = datetime.now(ZoneInfo("Asia/Taipei")).date()
+        ts = pd.Timestamp(tw_today)
+    else:
+        ts = pd.Timestamp(input_date_str)
+    resolved = cal.date_to_session(ts, direction="previous")
+    return resolved.strftime("%Y-%m-%d")
+
+
+# ── Currency formatting (per-market) ──
+# Display prices/mcaps in each market's native currency.
+# `mcap_dec` is decimal places for the human-readable suffix (T/B/M).
+# `price_dec` is decimal places for the price column.
+_MARKET_CURRENCY = {
+    "US": {"symbol": "$",   "price_dec": 2, "mcap_dec": 1},
+    "KR": {"symbol": "₩",   "price_dec": 0, "mcap_dec": 1},
+    "TW": {"symbol": "NT$", "price_dec": 1, "mcap_dec": 1},
+}
+
+
+def _market_currency(market: str) -> dict:
+    """Look up currency formatting for a market. Defaults to US conventions
+    so unknown markets still render (won't crash on a typo)."""
+    return _MARKET_CURRENCY.get((market or "US").upper(), _MARKET_CURRENCY["US"])
+
+
+def resolve_for_market(market: str, input_date_str: "str | None" = None) -> str:
+    """Dispatch to the right trading-day resolver based on market.
+
+    Used by render_digest.py / preliminary_research_enrichment.py / api.py
+    so a single call site doesn't need a per-market if-tree.
+    """
+    m = (market or "US").upper()
+    if m == "KR":
+        return resolve_kr_trading_day(input_date_str)
+    if m == "TW":
+        return resolve_tw_trading_day(input_date_str)
+    return resolve_us_trading_day(input_date_str)
+
+
+def _fmt_mcap(v, market: str = "US") -> str:
     if not v:
         return "—"
+    cur = _market_currency(market)
+    sym = cur["symbol"]
+    dec = cur["mcap_dec"]
     if v >= 1e12:
-        return f"${v/1e12:.1f}T"
+        return f"{sym}{v/1e12:.{dec}f}T"
     if v >= 1e9:
-        return f"${v/1e9:.1f}B"
+        return f"{sym}{v/1e9:.{dec}f}B"
     if v >= 1e6:
-        return f"${v/1e6:.0f}M"
-    return f"${v:.0f}"
+        return f"{sym}{v/1e6:.0f}M"
+    return f"{sym}{v:.0f}"
+
+
+def _fmt_price(v, market: str = "US") -> str:
+    if v is None:
+        return "—"
+    cur = _market_currency(market)
+    return f"{cur['symbol']}{v:,.{cur['price_dec']}f}"
 
 
 def _fmt_num(v, digits: int = 2) -> str:
@@ -245,8 +315,8 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
         name = (r.get("company_name") or "")[:28]
         flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
         fdate = r.get("flip_date") or "—"
-        price = f"${r['close_price']:.2f}" if r.get("close_price") else "—"
-        mcap = _fmt_mcap(r.get("market_cap"))
+        price = _fmt_price(r.get("close_price"), market)
+        mcap = _fmt_mcap(r.get("market_cap"), market)
         strat = r.get("best_strategy") or "—"
         score = _fmt_num(r.get("score"), 1)
         table_lines.append(

@@ -1,0 +1,162 @@
+name: Collect TW Signals
+
+# Schedule: 07:00 UTC Mon-Fri = 15:00 TST/HKT same day. Picks up the prior
+# TWSE close (13:30 TST = 05:30 UTC, ~1.5h before fire). Same Path I'
+# pipeline as US: collect → enrich → render → Drive upload → staging
+# proposal. Files land in `Investments Talks/screening/screening_tw_<DATE>.md`
+# (shared folder with US/KR, prefixed filename).
+#
+# screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
+# Taiwan added 2026-05-01.
+#
+# Manual workflow_dispatch caveat: cron always fires post-close, but a
+# manual fire DURING TWSE trading hours (09:00–13:30 TST = 01:00–05:30 UTC)
+# will pull yfinance's intraday-last-price as today's "close" since
+# yfinance's daily-resolution bar isn't finalized until close. Acceptable
+# trade-off — fire after 06:00 UTC for clean daily close, or use --ref-date
+# to specify a past day.
+on:
+  schedule:
+    - cron: '0 7 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force re-collection (overwrite existing data for today)'
+        type: boolean
+        default: false
+      n_tickers:
+        description: 'Number of top stocks to collect'
+        type: number
+        default: 100
+      skip_enrichment:
+        description: 'Skip the daily research enrichment step (collect only)'
+        type: boolean
+        default: false
+      skip_drive_upload:
+        description: 'Skip the Drive upload step (collect+enrich only)'
+        type: boolean
+        default: false
+      ref_date:
+        description: 'Override ref_date YYYY-MM-DD (empty = auto-resolve to most recent TWSE session). Useful for backfill.'
+        type: string
+        default: ''
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/cache@v4
+        id: venv-cache
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
+
+      - name: Install dependencies
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
+
+      - name: Collect TW signals
+        run: |
+          .venv/bin/python scripts/collect_signals.py \
+            --market TW \
+            --n ${{ inputs.n_tickers || 100 }} \
+            --skip-trades \
+            ${{ inputs.force == true && '--force' || '' }}
+
+      # Same enrichment plumbing as US — yfinance fundamentals work for .TW
+      # tickers (verified TSMC pre-deploy: TWD prices, native market cap).
+      # Hardcoded portfolio-moat dict in preliminary_research.py is US-portfolio
+      # specific; TW flips will get RESEARCH_PARTIAL with `moat: None` (same
+      # as new US names today). Anthropic API stays OFF per user choice.
+      - name: Enrich today's flipped tickers
+        if: ${{ inputs.skip_enrichment != true }}
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market TW \
+              --ensure-schema \
+              --ref-date "$REF_DATE_INPUT"
+          else
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market TW \
+              --ensure-schema
+          fi
+
+      # Render TW digest from Turso and push to user's Drive.
+      # Filename prefix: `screening_tw_<RESOLVED_DATE>.md` (lands in same
+      # `Investments Talks/screening/` folder as US `screening_<DATE>.md`
+      # and KR `screening_kr_<DATE>.md` — distinguishable by prefix).
+      # Staging proposal: `proposal_<RESOLVED_DATE>_1500_screening_tw.md`
+      # in INVESTMENTS/staging/ when actionable=true.
+      #
+      # Currency in the digest body uses NT$ (per
+      # lib.digest_renderer._MARKET_CURRENCY map). Mcap formatted as e.g.
+      # `NT$55.4T` for TSMC. Render auto-resolves to most recent XTAI
+      # session via lib.digest_renderer.resolve_tw_trading_day.
+      - name: Render digest and upload to Drive
+        if: ${{ inputs.skip_drive_upload != true }}
+        continue-on-error: true
+        env:
+          GDRIVE_OAUTH_CLIENT_JSON: ${{ secrets.GDRIVE_OAUTH_CLIENT_JSON }}
+          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
+          GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
+          GDRIVE_INVESTMENTS_STAGING_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_STAGING_FOLDER_ID }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            echo "rendering TW digest with override ref_date=$REF_DATE_INPUT..."
+            .venv/bin/python scripts/render_digest.py \
+              --market TW \
+              --ref-date "$REF_DATE_INPUT" \
+              --out /tmp/digest.md
+          else
+            echo "rendering TW digest with auto-resolved ref_date (TWSE today)..."
+            .venv/bin/python scripts/render_digest.py \
+              --market TW \
+              --out /tmp/digest.md
+          fi
+          echo "digest size: $(wc -c < /tmp/digest.md) bytes"
+          echo "--- frontmatter ---"
+          awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
+          echo "-------------------"
+
+          RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
+          if [ -z "$RESOLVED_DATE" ]; then
+            echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
+            exit 1
+          fi
+          echo "resolved ref_date for upload filename: $RESOLVED_DATE"
+
+          echo "uploading TW digest archive to Talks/screening (prefixed)..."
+          .venv/bin/python scripts/drive_uploader.py \
+            --content-file /tmp/digest.md \
+            --target-name "screening_tw_${RESOLVED_DATE}.md" \
+            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
+
+          if grep -Eq '^actionable: true$' /tmp/digest.md; then
+            echo "actionable=true; uploading TW staging proposal..."
+            .venv/bin/python scripts/drive_uploader.py \
+              --content-file /tmp/digest.md \
+              --target-name "proposal_${RESOLVED_DATE}_1500_screening_tw.md" \
+              --target-folder-id "$GDRIVE_INVESTMENTS_STAGING_FOLDER_ID"
+          else
+            echo "actionable=false; skipping TW staging proposal upload"
+          fi

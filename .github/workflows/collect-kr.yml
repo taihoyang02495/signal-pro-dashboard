@@ -1,5 +1,13 @@
 name: Collect KR Signals
 
+# Schedule: 07:30 UTC Mon-Fri = 16:30 KST (= 15:30 HKT). Picks up the prior
+# KOSPI/KOSDAQ close (15:30 KST = 06:30 UTC, ~1h before fire). Same Path I'
+# pipeline as US/TW: collect → enrich → render → Drive upload → staging
+# proposal. Files land in `Investments Talks/screening/screening_kr_<DATE>.md`
+# (shared folder, prefixed filename).
+#
+# screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
+# Upgraded from collect-only to full Path I' on 2026-05-01 (TW expansion cycle).
 on:
   schedule:
     - cron: '30 7 * * 1-5'
@@ -13,6 +21,18 @@ on:
         description: 'Number of top stocks to collect'
         type: number
         default: 150
+      skip_enrichment:
+        description: 'Skip the daily research enrichment step (collect only)'
+        type: boolean
+        default: false
+      skip_drive_upload:
+        description: 'Skip the Drive upload step (collect+enrich only)'
+        type: boolean
+        default: false
+      ref_date:
+        description: 'Override ref_date YYYY-MM-DD (empty = auto-resolve to most recent XKRX session). Useful for backfill.'
+        type: string
+        default: ''
 
 jobs:
   collect:
@@ -32,13 +52,13 @@ jobs:
         id: venv-cache
         with:
           path: .venv
-          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt') }}
+          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
 
       - name: Install dependencies
         if: steps.venv-cache.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
 
       - name: Collect KR signals
         run: |
@@ -47,3 +67,85 @@ jobs:
             --n ${{ inputs.n_tickers || 150 }} \
             --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
+
+      # yfinance fundamentals work for KOSPI/KOSDAQ (.KS / .KQ) tickers.
+      # Hardcoded moat dict is US-portfolio-specific; KR flips get
+      # RESEARCH_PARTIAL with moat: None. ANTHROPIC_API_KEY stays empty.
+      - name: Enrich today's flipped tickers
+        if: ${{ inputs.skip_enrichment != true }}
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market KR \
+              --ensure-schema \
+              --ref-date "$REF_DATE_INPUT"
+          else
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market KR \
+              --ensure-schema
+          fi
+
+      # Render KR digest from Turso and push to user's Drive.
+      # Filename prefix: `screening_kr_<RESOLVED_DATE>.md` (lands in same
+      # `Investments Talks/screening/` folder as US/TW). Staging proposal:
+      # `proposal_<RESOLVED_DATE>_1530_screening_kr.md` in INVESTMENTS/staging/
+      # when actionable=true.
+      #
+      # Currency in the digest body uses ₩ (per
+      # lib.digest_renderer._MARKET_CURRENCY map). Render auto-resolves to
+      # most recent XKRX session via resolve_kr_trading_day.
+      - name: Render digest and upload to Drive
+        if: ${{ inputs.skip_drive_upload != true }}
+        continue-on-error: true
+        env:
+          GDRIVE_OAUTH_CLIENT_JSON: ${{ secrets.GDRIVE_OAUTH_CLIENT_JSON }}
+          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
+          GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
+          GDRIVE_INVESTMENTS_STAGING_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_STAGING_FOLDER_ID }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            echo "rendering KR digest with override ref_date=$REF_DATE_INPUT..."
+            .venv/bin/python scripts/render_digest.py \
+              --market KR \
+              --ref-date "$REF_DATE_INPUT" \
+              --out /tmp/digest.md
+          else
+            echo "rendering KR digest with auto-resolved ref_date (XKRX today)..."
+            .venv/bin/python scripts/render_digest.py \
+              --market KR \
+              --out /tmp/digest.md
+          fi
+          echo "digest size: $(wc -c < /tmp/digest.md) bytes"
+          echo "--- frontmatter ---"
+          awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
+          echo "-------------------"
+
+          RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
+          if [ -z "$RESOLVED_DATE" ]; then
+            echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
+            exit 1
+          fi
+          echo "resolved ref_date for upload filename: $RESOLVED_DATE"
+
+          echo "uploading KR digest archive to Talks/screening (prefixed)..."
+          .venv/bin/python scripts/drive_uploader.py \
+            --content-file /tmp/digest.md \
+            --target-name "screening_kr_${RESOLVED_DATE}.md" \
+            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
+
+          if grep -Eq '^actionable: true$' /tmp/digest.md; then
+            echo "actionable=true; uploading KR staging proposal..."
+            .venv/bin/python scripts/drive_uploader.py \
+              --content-file /tmp/digest.md \
+              --target-name "proposal_${RESOLVED_DATE}_1530_screening_kr.md" \
+              --target-folder-id "$GDRIVE_INVESTMENTS_STAGING_FOLDER_ID"
+          else
+            echo "actionable=false; skipping KR staging proposal upload"
+          fi

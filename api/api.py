@@ -163,14 +163,13 @@ def signals_daily_with_flips():
 @app.route("/api/signals/daily-digest")
 def signals_daily_digest():
     try:
-        from lib.digest_renderer import render_digest, resolve_us_trading_day
+        from lib.digest_renderer import render_digest, resolve_for_market
         market = request.args.get("market", "US").upper()
-        # Path I' bugfix (2026-04-27): if no ref_date param, helper defaults
-        # to NY's local today (not UTC's today) — same as the cron path.
-        # Explicit ref_date params are walked back if they fall on a non-
-        # session day.
+        # Path I' bugfix (2026-04-27; market-aware 2026-05-01 TW expansion):
+        # market-tz-aware default for `ref_date`. Explicit values walked back
+        # to the most recent session for the requested market.
         raw_ref_date = request.args.get("ref_date")  # None or explicit
-        ref_date = resolve_us_trading_day(raw_ref_date)
+        ref_date = resolve_for_market(market, raw_ref_date)
         flip_days = int(request.args.get("flip_days", 10))
 
         rows = query_snapshots_with_research(

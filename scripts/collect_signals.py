@@ -11,6 +11,7 @@ Scheduled via GitHub Actions cron or triggered manually.
 Usage:
   python scripts/collect_signals.py --market US             # US only (default 250)
   python scripts/collect_signals.py --market KR             # KR only (default 150)
+  python scripts/collect_signals.py --market TW             # TW only (default 100)
   python scripts/collect_signals.py --market US --n 200     # Custom count
   python scripts/collect_signals.py --market KR --force     # Force re-collection
   python scripts/collect_signals.py --market US --workers 3 # Fewer workers
@@ -60,7 +61,9 @@ from lib.batch_signal import (
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
 )
 from lib.universe_builder import get_universe
-from lib.digest_renderer import resolve_us_trading_day, resolve_kr_trading_day
+from lib.digest_renderer import (
+    resolve_us_trading_day, resolve_kr_trading_day, resolve_tw_trading_day,
+)
 
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -404,6 +407,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         trading_date = resolve_us_trading_day(None)
     elif market == "KR":
         trading_date = resolve_kr_trading_day(None)
+    elif market == "TW":
+        trading_date = resolve_tw_trading_day(None)
     else:
         trading_date = run_date  # fallback for unknown markets
 
@@ -442,6 +447,9 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         name_cache = dict(US_COMPANY_NAMES)
     elif market == "KR":
         name_cache = dict(KR_COMPANY_NAMES)
+    elif market == "TW":
+        from lib.batch_signal import TW_COMPANY_NAMES  # local import — TW added 2026-05-01
+        name_cache = dict(TW_COMPANY_NAMES)
 
     # Phase 2.5: Bulk OHLCV download
     log.info(f"[{market}] Bulk downloading OHLCV data for {len(tickers)} tickers...")
@@ -643,10 +651,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Daily Signal Collection (Turso / GitHub Actions)")
     parser.add_argument("--market", type=str, required=True,
-                        choices=["US", "KR", "us", "kr"],
+                        choices=["US", "KR", "TW", "us", "kr", "tw"],
                         help="Market to collect (required)")
     parser.add_argument("--n", type=int, default=None,
-                        help="Number of tickers (default: 250 for US, 150 for KR)")
+                        help="Number of tickers (default: 250 US / 150 KR / 100 TW)")
     parser.add_argument("--years", type=float, default=3,
                         help="Backtest years (default: 3)")
     parser.add_argument("--lookback", type=int, default=10,
@@ -664,7 +672,7 @@ def main():
 
     # Default ticker counts per market
     if args.n is None:
-        n_stocks = 250 if market == "US" else 150
+        n_stocks = {"US": 250, "KR": 150, "TW": 100}.get(market, 250)
     else:
         n_stocks = args.n
 
