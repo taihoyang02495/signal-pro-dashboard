@@ -371,6 +371,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <select id="market" onchange="onMarketChange()" title="Market">
       <option value="US">US</option>
       <option value="KR">Korea</option>
+      <option value="TW">Taiwan</option>
     </select>
     <div id="suggest-wrap">
       <input id="ticker" type="text" placeholder="Ticker(s): NVDA  or  NVDA, MSFT, GOOGL" value="NVDA">
@@ -533,7 +534,12 @@ const KR_TICKERS = [
 ];
 
 function getMarket() { return document.getElementById('market')?.value || 'US'; }
-function currencySymbol() { return getMarket() === 'KR' ? '₩' : '$'; }
+function currencySymbol() {
+  const m = getMarket();
+  if (m === 'KR') return '₩';
+  if (m === 'TW') return 'NT$';
+  return '$';
+}
 
 let currentData = null;
 let batchData = null;
@@ -693,8 +699,20 @@ async function runAnalysis() {
 // ── Format helpers ───────────────────────────────────────────────────
 const fmt = (v, d=1) => v == null ? '--' : v.toFixed(d);
 const fmtPct = (v, d=1) => v == null ? '--' : (v >= 0 ? '+' : '') + v.toFixed(d) + '%';
-const fmtDollar = (v) => v == null ? '--' : getMarket()==='KR' ? '₩'+Math.round(v).toLocaleString() : '$'+v.toLocaleString('en-US',{maximumFractionDigits:0});
-const fmtPrice = (v) => v == null ? '--' : getMarket()==='KR' ? '₩'+Math.round(v).toLocaleString() : '$'+v.toFixed(2);
+const fmtDollar = (v) => {
+  if (v == null) return '--';
+  const m = getMarket();
+  if (m === 'KR') return '₩' + Math.round(v).toLocaleString();
+  if (m === 'TW') return 'NT$' + Math.round(v).toLocaleString();
+  return '$' + v.toLocaleString('en-US', {maximumFractionDigits: 0});
+};
+const fmtPrice = (v) => {
+  if (v == null) return '--';
+  const m = getMarket();
+  if (m === 'KR') return '₩' + Math.round(v).toLocaleString();
+  if (m === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  return '$' + v.toFixed(2);
+};
 const cls = (v) => v == null ? '' : v >= 0 ? 'pos' : 'neg';
 
 // ── SINGLE TICKER RENDER ─────────────────────────────────────────────
@@ -1116,8 +1134,11 @@ function sortTable(colIdx) {
   sortDir[colIdx] = !(sortDir[colIdx] || false);
   const dir = sortDir[colIdx] ? 1 : -1;
   rows.sort((a, b) => {
-    const aVal = a.cells[colIdx].textContent.trim().replace(/[$₩,%+]/g, '');
-    const bVal = b.cells[colIdx].textContent.trim().replace(/[$₩,%+]/g, '');
+    // Strip all non-numeric characters (currency symbols $/₩/NT$, commas, %, +).
+    // Keeps digits, decimal point, and minus sign so parseFloat works for
+    // negative numbers and decimals.
+    const aVal = a.cells[colIdx].textContent.trim().replace(/[^\d.\-]/g, '');
+    const bVal = b.cells[colIdx].textContent.trim().replace(/[^\d.\-]/g, '');
     const aNum = parseFloat(aVal), bNum = parseFloat(bVal);
     const aSpecial = aVal === '--' || aVal === 'inf' || aVal === '' || isNaN(aNum);
     const bSpecial = bVal === '--' || bVal === 'inf' || bVal === '' || isNaN(bNum);

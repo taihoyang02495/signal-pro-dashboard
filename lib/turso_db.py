@@ -791,6 +791,19 @@ def query_summary():
         ("SELECT expires_at FROM collection_locks WHERE market = 'US' AND expires_at > ?", [now]),
         # 11: lock KR
         ("SELECT expires_at FROM collection_locks WHERE market = 'KR' AND expires_at > ?", [now]),
+        # ── TW (Taiwan) — added 2026-05-01, slots 12-16 ──
+        # 12: last collection run TW
+        ("SELECT * FROM collection_runs WHERE market = 'TW' ORDER BY id DESC LIMIT 1", None),
+        # 13: latest date TW
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW'", None),
+        # 14: ticker count TW
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'TW' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW')", None),
+        # 15: signal dist TW
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'TW' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW') GROUP BY signal", None),
+        # 16: lock TW
+        ("SELECT expires_at FROM collection_locks WHERE market = 'TW' AND expires_at > ?", [now]),
     ]
 
     results = execute_batch(stmts)
@@ -809,9 +822,15 @@ def query_summary():
     dr = results[2].rows[0] if results[2].rows else None
     date_range = {"earliest": dr[0], "latest": dr[1]} if dr else {}
 
+    last_collection_tw = None
+    rows = _rows_to_dicts(results[12])
+    if rows:
+        last_collection_tw = rows[0]
+
     latest_data_dates = {
         "US": results[3].rows[0][0] if results[3].rows and results[3].rows[0][0] else None,
         "KR": results[4].rows[0][0] if results[4].rows and results[4].rows[0][0] else None,
+        "TW": results[13].rows[0][0] if results[13].rows and results[13].rows[0][0] else None,
     }
 
     ticker_counts = {}
@@ -819,9 +838,11 @@ def query_summary():
         ticker_counts["US"] = results[5].rows[0][0] if results[5].rows else 0
     if latest_data_dates["KR"]:
         ticker_counts["KR"] = results[6].rows[0][0] if results[6].rows else 0
+    if latest_data_dates["TW"]:
+        ticker_counts["TW"] = results[14].rows[0][0] if results[14].rows else 0
 
     signal_dist = {}
-    for rs in (results[7], results[8]):
+    for rs in (results[7], results[8], results[15]):
         for row in rs.rows:
             sig, cnt = row[0], row[1]
             signal_dist[sig] = signal_dist.get(sig, 0) + cnt
@@ -830,18 +851,21 @@ def query_summary():
 
     collecting_us = bool(results[10].rows)
     collecting_kr = bool(results[11].rows)
+    collecting_tw = bool(results[16].rows)
 
     return {
         "last_collection_us": last_collection_us,
         "last_collection_kr": last_collection_kr,
+        "last_collection_tw": last_collection_tw,
         "date_range": date_range,
         "signal_distribution": signal_dist,
         "ticker_counts": ticker_counts,
         "latest_data_dates": latest_data_dates,
         "recent_inflections": recent_inflections,
-        "collecting": collecting_us or collecting_kr,
+        "collecting": collecting_us or collecting_kr or collecting_tw,
         "collecting_us": collecting_us,
         "collecting_kr": collecting_kr,
+        "collecting_tw": collecting_tw,
     }
 
 

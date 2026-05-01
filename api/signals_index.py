@@ -292,6 +292,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
             <option value="ALL">All Markets</option>
             <option value="US">US Only</option>
             <option value="KR">KR Only</option>
+            <option value="TW">TW Only</option>
         </select>
         <button class="btn" id="collect-btn" onclick="startCollect()">Collect Now</button>
     </div>
@@ -358,6 +359,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
             <option value="ALL">All</option>
             <option value="US">US</option>
             <option value="KR">KR</option>
+            <option value="TW">TW</option>
         </select>
     </label>
     <label>Date
@@ -500,6 +502,7 @@ function fmt(d) {
 function fmtPrice(v, market) {
     if (v === null || v === undefined) return '\u2014';
     if (market === 'KR') return '\u20A9' + Math.round(v).toLocaleString();
+    if (market === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
     return '$' + Number(v).toFixed(2);
 }
 
@@ -518,7 +521,7 @@ function scoreBar(v) {
 
 function fmtMcap(v, market) {
     if (v === null || v === undefined) return '\u2014';
-    var cur = (market === 'KR') ? '\u20a9' : '$';
+    var cur = (market === 'KR') ? '\u20a9' : (market === 'TW') ? 'NT$' : '$';
     if (Math.abs(v) >= 1e12) return cur + (v / 1e12).toFixed(1) + 'T';
     if (Math.abs(v) >= 1e9)  return cur + (v / 1e9).toFixed(1) + 'B';
     if (Math.abs(v) >= 1e6)  return cur + (v / 1e6).toFixed(1) + 'M';
@@ -698,6 +701,7 @@ function applySummary(s) {
         let markets = [];
         if (s.collecting_us) markets.push('US');
         if (s.collecting_kr) markets.push('KR');
+        if (s.collecting_tw) markets.push('TW');
         txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
         document.getElementById('collect-btn').disabled = true;
         document.getElementById('collect-btn').textContent = 'Collecting...';
@@ -706,9 +710,9 @@ function applySummary(s) {
         dot.className = 'status-dot ok';
         const today = new Date().toISOString().split('T')[0];
 
-        if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR)) {
+        if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR || s.latest_data_dates.TW)) {
             let parts = [];
-            for (const mkt of ['US', 'KR']) {
+            for (const mkt of ['US', 'KR', 'TW']) {
                 const d = s.latest_data_dates[mkt];
                 const count = (s.ticker_counts || {})[mkt] || 0;
                 if (!d) { parts.push(mkt + ': <span class="freshness-tag freshness-red">No data</span>'); continue; }

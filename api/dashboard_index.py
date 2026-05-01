@@ -408,6 +408,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
                 <div class="mc-status" id="kr-status">Checking...</div>
                 <div class="mc-detail" id="kr-detail"></div>
             </div>
+            <div class="market-card" id="tw-card">
+                <h3>TW Market</h3>
+                <div class="mc-status" id="tw-status">Checking...</div>
+                <div class="mc-detail" id="tw-detail"></div>
+            </div>
         </div>
 
         <!-- Collect Now -->
@@ -416,6 +421,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
                 <option value="ALL">All Markets</option>
                 <option value="US">US Only</option>
                 <option value="KR">KR Only</option>
+                <option value="TW">TW Only</option>
             </select>
             <button class="btn btn-blue" id="collect-btn" onclick="startCollect()">Collect Now</button>
         </div>
@@ -433,6 +439,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
                     <option value="ALL">All Markets</option>
                     <option value="US">US Only</option>
                     <option value="KR">KR Only</option>
+                    <option value="TW">TW Only</option>
                 </select>
             </label>
             <label>Lookback days <input type="number" id="lookback" value="10" min="1" max="30"></label>
@@ -455,6 +462,9 @@ PAGE_HTML = r"""<!DOCTYPE html>
                     </label>
                     <label style="color:#e0e0e0;cursor:pointer;">
                         <input type="radio" name="legacy-market" value="KR"> KR
+                    </label>
+                    <label style="color:#e0e0e0;cursor:pointer;">
+                        <input type="radio" name="legacy-market" value="TW"> TW
                     </label>
                 </label>
                 <label>Years <input type="number" id="legacy-years" value="3" min="1" max="10" step="0.5"></label>
@@ -549,7 +559,7 @@ function confirmToast(msg) {
     });
 }
 // ── State ──
-let dataReady = {US: false, KR: false};
+let dataReady = {US: false, KR: false, TW: false};
 let lastSummary = null;
 let reportList = [];
 let collectPoll = null;
@@ -614,10 +624,30 @@ async function checkDataStatus() {
             krDetail.textContent = 'No data collected yet';
         }
 
+        // TW status
+        const twDate = s.latest_data_dates?.TW;
+        const twCount = s.ticker_counts?.TW || 0;
+        const twEl = document.getElementById('tw-status');
+        const twDetail = document.getElementById('tw-detail');
+
+        if (twDate && twCount > 0) {
+            dataReady.TW = true;
+            if (twDate === today) {
+                twEl.innerHTML = '<span class="mc-ok">&#10003; ' + twCount + ' tickers collected</span>';
+            } else {
+                twEl.innerHTML = '<span class="mc-warn">&#9888; Latest: ' + twDate + ' (' + twCount + ' tickers)</span>';
+            }
+            twDetail.textContent = twDate;
+        } else {
+            twEl.innerHTML = '<span class="mc-warn">&#9888; No data</span>';
+            twDetail.textContent = 'No data collected yet';
+        }
+
         updateActionButton(s);
     } catch(e) {
         document.getElementById('us-status').innerHTML = '<span class="mc-warn">Error loading</span>';
         document.getElementById('kr-status').innerHTML = '<span class="mc-warn">Error loading</span>';
+        document.getElementById('tw-status').innerHTML = '<span class="mc-warn">Error loading</span>';
     }
 }
 
@@ -625,7 +655,7 @@ function updateActionButton(summary) {
     lastSummary = summary;
     const btn = document.getElementById('scanner-btn');
     const hint = document.getElementById('action-hint');
-    const anyData = dataReady.US || dataReady.KR;
+    const anyData = dataReady.US || dataReady.KR || dataReady.TW;
 
     if (anyData) {
         btn.disabled = false;
@@ -653,20 +683,24 @@ async function startCollect() {
         const counts = lastSummary.ticker_counts || {};
         const usHasToday = dates.US === today && (counts.US || 0) > 0;
         const krHasToday = dates.KR === today && (counts.KR || 0) > 0;
+        const twHasToday = dates.TW === today && (counts.TW || 0) > 0;
 
         let msg = null;
-        if (market === 'ALL' && usHasToday && krHasToday) {
-            msg = 'US (' + counts.US + ' tickers) and KR (' + counts.KR + ' tickers) already collected today. Collect again?';
+        if (market === 'ALL' && usHasToday && krHasToday && twHasToday) {
+            msg = 'US (' + counts.US + ' tickers), KR (' + counts.KR + ' tickers), and TW (' + counts.TW + ' tickers) already collected today. Collect again?';
         } else if (market === 'US' && usHasToday) {
             msg = 'US already collected today (' + counts.US + ' tickers). Collect again?';
         } else if (market === 'KR' && krHasToday) {
             msg = 'KR already collected today (' + counts.KR + ' tickers). Collect again?';
+        } else if (market === 'TW' && twHasToday) {
+            msg = 'TW already collected today (' + counts.TW + ' tickers). Collect again?';
         } else if (market === 'ALL') {
             let parts = [];
             if (usHasToday) parts.push('US (' + counts.US + ' tickers)');
             if (krHasToday) parts.push('KR (' + counts.KR + ' tickers)');
+            if (twHasToday) parts.push('TW (' + counts.TW + ' tickers)');
             if (parts.length > 0) {
-                msg = parts.join(' and ') + ' already collected today. Collect all markets again?';
+                msg = parts.join(', ') + ' already collected today. Collect all markets again?';
             }
         }
         if (msg && !(await confirmToast(msg))) return;

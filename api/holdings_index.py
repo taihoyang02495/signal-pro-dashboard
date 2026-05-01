@@ -354,6 +354,7 @@ async function analyzeTickers() {
 function fmtPrice(v, market) {
     if (v === null || v === undefined) return '\u2014';
     if (market === 'KR') return '\u20A9' + Math.round(v).toLocaleString();
+    if (market === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
     return '$' + Number(v).toFixed(2);
 }
 
