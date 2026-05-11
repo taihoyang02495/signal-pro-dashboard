@@ -98,29 +98,32 @@ jobs:
               --ensure-schema
           fi
 
-      # Render TW digest from Turso and push to user's Drive.
-      # Filename prefix: `screening_tw_<RESOLVED_DATE>.md` (lands in same
-      # `Investments Talks/screening/` folder as US `screening_<DATE>.md`
-      # and KR `screening_kr_<DATE>.md` — distinguishable by prefix).
-      # Staging proposal: `proposal_<RESOLVED_DATE>_1500_screening_tw.md`
-      # in INVESTMENTS/staging/ when actionable=true.
+      # screening_v3 / Path I' bridge variant (2026-05-11): commit to
+      # private investments-handoff GitHub repo instead of Drive upload.
+      # See SHARED_CONTEXT.md OPEN #4 for the migration rationale.
+      # collect-us.yml has the long-form bridge comment; this is the TW
+      # mirror with TW-specific filename prefixes.
+      #
+      # Destinations in bridge repo
+      # (git@github.com:taihoyang02495/investments-handoff.git):
+      #   - Digest archive (always): screening/screening_tw_<RESOLVED_DATE>.md
+      #   - Staging proposal (when actionable=true):
+      #     staging/proposal_<RESOLVED_DATE>_1500_screening_tw.md
       #
       # Currency in the digest body uses NT$ (per
       # lib.digest_renderer._MARKET_CURRENCY map). Mcap formatted as e.g.
       # `NT$55.4T` for TSMC. Render auto-resolves to most recent XTAI
       # session via lib.digest_renderer.resolve_tw_trading_day.
-      - name: Render digest and upload to Drive
+      - name: Render digest and commit to investments-handoff bridge
         if: ${{ inputs.skip_drive_upload != true }}
         continue-on-error: true
         env:
-          GDRIVE_OAUTH_CLIENT_JSON: ${{ secrets.GDRIVE_OAUTH_CLIENT_JSON }}
-          GDRIVE_OAUTH_REFRESH_TOKEN: ${{ secrets.GDRIVE_OAUTH_REFRESH_TOKEN }}
-          GDRIVE_TALKS_SCREENING_FOLDER_ID: ${{ secrets.GDRIVE_TALKS_SCREENING_FOLDER_ID }}
-          GDRIVE_INVESTMENTS_STAGING_FOLDER_ID: ${{ secrets.GDRIVE_INVESTMENTS_STAGING_FOLDER_ID }}
+          INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
           REF_DATE_INPUT: ${{ inputs.ref_date }}
         run: |
           set -euo pipefail
 
+          # ── 1. Render the digest ──
           if [ -n "${REF_DATE_INPUT:-}" ]; then
             echo "rendering TW digest with override ref_date=$REF_DATE_INPUT..."
             .venv/bin/python scripts/render_digest.py \
@@ -139,24 +142,59 @@ jobs:
           echo "-------------------"
 
           RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
+          FLIP_COUNT=$(awk -F': ' '/^flip_count:/{print $2; exit}' /tmp/digest.md)
           if [ -z "$RESOLVED_DATE" ]; then
             echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
             exit 1
           fi
-          echo "resolved ref_date for upload filename: $RESOLVED_DATE"
+          echo "resolved ref_date: $RESOLVED_DATE  flip_count: ${FLIP_COUNT:-?}"
 
-          echo "uploading TW digest archive to Talks/screening (prefixed)..."
-          .venv/bin/python scripts/drive_uploader.py \
-            --content-file /tmp/digest.md \
-            --target-name "screening_tw_${RESOLVED_DATE}.md" \
-            --target-folder-id "$GDRIVE_TALKS_SCREENING_FOLDER_ID"
+          # ── 2. SSH deploy key setup ──
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$INVESTMENTS_HANDOFF_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+
+          # ── 3. Clone bridge repo ──
+          rm -rf /tmp/handoff
+          git clone --depth=10 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+          cd /tmp/handoff
+          mkdir -p screening staging
+
+          # ── 4. Copy rendered files into bridge tree ──
+          cp /tmp/digest.md "screening/screening_tw_${RESOLVED_DATE}.md"
+          echo "wrote screening/screening_tw_${RESOLVED_DATE}.md"
 
           if grep -Eq '^actionable: true$' /tmp/digest.md; then
-            echo "actionable=true; uploading TW staging proposal..."
-            .venv/bin/python scripts/drive_uploader.py \
-              --content-file /tmp/digest.md \
-              --target-name "proposal_${RESOLVED_DATE}_1500_screening_tw.md" \
-              --target-folder-id "$GDRIVE_INVESTMENTS_STAGING_FOLDER_ID"
+            cp /tmp/digest.md "staging/proposal_${RESOLVED_DATE}_1500_screening_tw.md"
+            echo "actionable=true; wrote staging/proposal_${RESOLVED_DATE}_1500_screening_tw.md"
           else
-            echo "actionable=false; skipping TW staging proposal upload"
+            echo "actionable=false; skipping TW staging proposal write"
           fi
+
+          # ── 5. Commit (skip if no changes) ──
+          git config user.email "code-side-automation@noreply.local"
+          git config user.name  "Path I' TW Collector"
+          git add screening/ staging/
+          if git diff --cached --quiet; then
+            echo "no changes to commit (bridge already up to date)"
+            exit 0
+          fi
+          git commit -m "[TW ${RESOLVED_DATE}] Daily screening — ${FLIP_COUNT:-?} flips"
+
+          # ── 6. Push with retry ──
+          for attempt in 1 2 3; do
+            if git push origin main; then
+              echo "pushed on attempt ${attempt}"
+              break
+            fi
+            echo "push attempt ${attempt} failed; rebase + retry..."
+            git pull --rebase --autostash origin main || true
+            sleep $((attempt * 3))
+            if [ "$attempt" = "3" ]; then
+              echo "ERROR: push failed after 3 attempts" >&2
+              exit 1
+            fi
+          done
