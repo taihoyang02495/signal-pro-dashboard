@@ -1,10 +1,22 @@
 name: Collect US Signals
 
-# Schedule: 21:00 UTC Sun-Fri = 05:00 HKT Mon-Sat. Picks up the prior US
-# market close (16:00 EDT = 20:00 UTC, ~1h before fire). Drive upload at
-# the end lands the digest in the user's Drive cloud; Drive Desktop syncs
-# to the Mac when the user wakes; Cowork's session-start staging check
-# surfaces any actionable proposal next time the user opens a session.
+# Schedule: 21:00 UTC Mon-Fri = 05:00 HKT Tue-Sat. Picks up the prior US
+# market close (16:00 EDT = 20:00 UTC, ~1h before fire). Each weekday-UTC
+# fire writes that day's NYSE session; Friday's 21:00 UTC fire lands Sat
+# 05:00 HKT carrying Friday's close. Output commits to the investments-handoff
+# bridge repo; the Mac launchd fetcher pulls it into local staging.
+#
+# WHY 1-5 (Mon-Fri UTC) NOT 0-5 (Sun-Fri): the cron was originally `0-5`,
+# which added a Sunday-21:00-UTC fire landing Monday 05:00 HKT. But at
+# Sunday 17:00 EDT the most recent NYSE session is still Friday (markets
+# closed Sat+Sun), so that fire RE-EMITTED Friday's digest — a duplicate
+# of what Friday's own 21:00-UTC fire already produced (delivered Sat AM).
+# Worse, the re-emit hit the Bug-6 skip-gate (Friday tickers already
+# collected → collection skipped → 0 inflections), overwriting the bridge's
+# good Friday digest with a degraded 0-flip version. Dropping the Sunday
+# fire (0-5 → 1-5) removes the redundant Monday-HKT re-emit. All 5 NY
+# sessions (Mon-Fri) are still captured, each delivered the next HKT
+# morning; Friday is delivered Saturday AM. Fixed 2026-05-22.
 # screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
 #
 # Manual workflow_dispatch caveat: cron always fires post-close, but a
@@ -17,7 +29,7 @@ name: Collect US Signals
 # EDT). To get a specific past day, use --ref-date override.
 on:
   schedule:
-    - cron: '0 21 * * 0-5'
+    - cron: '0 21 * * 1-5'
   workflow_dispatch:
     inputs:
       force:
