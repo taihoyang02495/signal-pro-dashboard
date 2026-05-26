@@ -207,8 +207,27 @@ jobs:
           mkdir -p screening staging
 
           # ── 4. Copy the rendered files into bridge tree ──
-          cp /tmp/digest.md "screening/screening_${RESOLVED_DATE}.md"
-          echo "wrote screening/screening_${RESOLVED_DATE}.md"
+          # Option X guard (2026-05-26): do NOT overwrite an existing >0-flip
+          # digest with a 0-flip skip-gate re-emit. Trigger case: cron fires on
+          # a non-trading day (US market HOLIDAY, e.g. Memorial Day; or a
+          # weekend tail) → resolve_us_trading_day walks back to an
+          # already-collected session → Bug-6 skip-gate skips collection → 0
+          # inflections → 0-flip render. Without this guard the re-emit
+          # clobbers the bridge's good digest for that date (observed
+          # 2026-05-25 Memorial Day: [US 2026-05-22] 4 flips → overwritten with
+          # 0 flips). NOTE: this also no-ops a genuine force=true re-run that
+          # legitimately yields 0 flips for a date that previously had flips —
+          # acceptable trade-off; preserving the higher-flip digest is safer.
+          TARGET="screening/screening_${RESOLVED_DATE}.md"
+          if [ -f "$TARGET" ] && [ "${FLIP_COUNT:-0}" = "0" ]; then
+            EXISTING_FLIPS=$(awk -F': ' '/^flip_count:/{print $2; exit}' "$TARGET" | tr -dc '0-9')
+            if [ -n "$EXISTING_FLIPS" ] && [ "$EXISTING_FLIPS" -gt 0 ]; then
+              echo "GUARD: $TARGET already has $EXISTING_FLIPS flips; new render has 0 (skip-gate re-emit on non-trading day). Skipping overwrite + commit to preserve good digest."
+              exit 0
+            fi
+          fi
+          cp /tmp/digest.md "$TARGET"
+          echo "wrote $TARGET"
 
           # Gate the staging proposal on the actionable flag in YAML
           # frontmatter. ^ anchored to avoid matching the literal word
