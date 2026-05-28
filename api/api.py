@@ -7,21 +7,24 @@ handlers to keep Vercel cold-start fast.
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from flask import Flask, jsonify, request
-from datetime import date, timedelta
+from flask import Flask, jsonify, request, Response
+from datetime import date, datetime, timedelta
 
 from lib.turso_db import (
     query_snapshots, query_inflections, query_ticker_history,
     query_summary, query_available_dates, query_snapshots_with_flips,
+    query_snapshots_with_research,
     query_health_summary, read_progress, query_best_strategy_ranking,
     execute, _rows_to_dicts,
     list_reports, get_report,
     query_ticker_full,
+    save_chart_cache, load_chart_cache,
 )
 from lib.batch_signal import (
     _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES,
     compute_signal_series, detect_transitions,
     generate_inflection_chart, fig_to_base64,
+    build_chart_result,
 )
 from lib.helpers import _safe, serialize_result
 from lib.universe_builder import get_universe, US_NAMES, KR_NAMES
@@ -88,6 +91,25 @@ def signals_ticker(tkr=None):
         return jsonify({"error": str(e)}), 500
 
 
+# ── GET /api/signals/init ───────────────────────────────────────────────────
+@app.route("/api/signals/init")
+def signals_init():
+    """Combined endpoint: summary + available dates + company names in one call."""
+    try:
+        market = request.args.get("market", "ALL").upper()
+        summary = query_summary()
+        dates = query_available_dates(market=market, limit=20)
+        names = dict(KR_COMPANY_NAMES)
+        names.update(US_COMPANY_NAMES)
+        return jsonify({
+            "summary": summary,
+            "available_dates": dates,
+            "company_names": names,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # ── GET /api/signals/summary ────────────────────────────────────────────────
 @app.route("/api/signals/summary")
 def signals_summary():
@@ -132,6 +154,40 @@ def signals_daily_with_flips():
         return jsonify({"error": str(e)}), 500
 
 
+# ── GET /api/signals/daily-digest ───────────────────────────────────────────
+# screening_v3 / Path G — pre-rendered markdown digest. Originally Cowork's
+# 06:00 HKT WebFetch source; in Path I (2026-04-26) the GitHub Action renders
+# the same content server-side via lib.digest_renderer and uploads to Drive,
+# so this endpoint is now a fallback / debug surface (still useful for ad-hoc
+# browser views). Cached 1h on the Vercel CDN.
+@app.route("/api/signals/daily-digest")
+def signals_daily_digest():
+    try:
+        from lib.digest_renderer import render_digest, resolve_for_market
+        market = request.args.get("market", "US").upper()
+        # Path I' bugfix (2026-04-27; market-aware 2026-05-01 TW expansion):
+        # market-tz-aware default for `ref_date`. Explicit values walked back
+        # to the most recent session for the requested market.
+        raw_ref_date = request.args.get("ref_date")  # None or explicit
+        ref_date = resolve_for_market(market, raw_ref_date)
+        flip_days = int(request.args.get("flip_days", 10))
+
+        rows = query_snapshots_with_research(
+            ref_date=ref_date,
+            market=market,
+            lookback_biz_days=flip_days,
+        )
+        body = render_digest(rows, ref_date=ref_date, market=market)
+        # mimetype="text/markdown" — Flask appends "; charset=utf-8" itself.
+        return Response(
+            body,
+            mimetype="text/markdown",
+            headers={"Cache-Control": "public, max-age=3600, s-maxage=3600"},
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # ── GET /api/signals/health ─────────────────────────────────────────────────
 @app.route("/api/signals/health")
 def signals_health():
@@ -168,6 +224,117 @@ def signals_progress():
             "US": {"collecting": us_collecting, "progress": us_progress},
             "KR": {"collecting": kr_collecting, "progress": kr_progress},
             "any_collecting": us_collecting or kr_collecting,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── POST /api/signals/collect ────────────────────────────────────────────────
+@app.route("/api/signals/collect", methods=["POST"])
+def signals_collect():
+    """Trigger signal collection via GitHub Actions workflow_dispatch.
+
+    Checks data freshness first. If today's data already exists,
+    returns already_collected info. Otherwise triggers the appropriate
+    GitHub Actions workflow(s) and returns immediately.
+    """
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    try:
+        data = request.get_json(force=True) if request.data else {}
+        market = str(data.get("market", "ALL")).upper()
+        force = bool(data.get("force", False))
+
+        if market not in ("US", "KR", "ALL"):
+            return jsonify({"error": "Invalid market. Use US, KR, or ALL"}), 400
+
+        # Check if collection is already running
+        from lib.turso_db import is_market_collecting
+        if market == "ALL":
+            if is_market_collecting("US") or is_market_collecting("KR"):
+                return jsonify({"error": "Collection already in progress"}), 409
+        else:
+            if is_market_collecting(market):
+                return jsonify({"error": f"{market} collection already in progress"}), 409
+
+        # Check freshness
+        summary = query_summary()
+        today = date.today().strftime("%Y-%m-%d")
+        latest_dates = summary.get("latest_data_dates", {})
+        ticker_counts = summary.get("ticker_counts", {})
+
+        markets_to_collect = []
+        already_fresh = []
+
+        target_markets = ["US", "KR"] if market == "ALL" else [market]
+        for mkt in target_markets:
+            mkt_date = latest_dates.get(mkt)
+            mkt_count = ticker_counts.get(mkt, 0)
+            if mkt_date == today and mkt_count > 0 and not force:
+                already_fresh.append({
+                    "market": mkt, "date": mkt_date,
+                    "ticker_count": mkt_count,
+                })
+            else:
+                markets_to_collect.append(mkt)
+
+        if not markets_to_collect:
+            return jsonify({
+                "already_collected": True,
+                "fresh_markets": already_fresh,
+                "message": "Today's data already exists for all requested markets",
+            })
+
+        # Trigger GitHub Actions workflow_dispatch
+        github_token = os.environ.get("GITHUB_TOKEN", "")
+        github_repo = os.environ.get("GITHUB_REPO", "taihoyang02495/signal-pro-dashboard")
+
+        if not github_token:
+            return jsonify({"error": "GITHUB_TOKEN not configured"}), 500
+
+        triggered = []
+        errors = []
+        workflow_map = {"US": "collect-us.yml", "KR": "collect-kr.yml"}
+
+        for mkt in markets_to_collect:
+            url = (f"https://api.github.com/repos/{github_repo}"
+                   f"/actions/workflows/{workflow_map[mkt]}/dispatches")
+            payload = _json.dumps({
+                "ref": "main",
+                "inputs": {"force": str(force).lower()},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url, data=payload,
+                headers={
+                    "Accept": "application/vnd.github.v3+json",
+                    "Authorization": f"Bearer {github_token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                resp = urllib.request.urlopen(req, timeout=10)
+                if resp.status in (200, 204):
+                    triggered.append(mkt)
+                else:
+                    errors.append(f"{mkt}: HTTP {resp.status}")
+            except urllib.error.HTTPError as e:
+                errors.append(f"{mkt}: {e.code} {e.reason}")
+            except Exception as e:
+                errors.append(f"{mkt}: {str(e)}")
+
+        if not triggered and errors:
+            return jsonify({"error": "Failed to trigger collection",
+                            "details": errors}), 502
+
+        return jsonify({
+            "triggered": True,
+            "markets": triggered,
+            "already_fresh": already_fresh,
+            "errors": errors if errors else None,
+            "message": f"Collection triggered for {', '.join(triggered)} via GitHub Actions",
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -233,22 +400,34 @@ def holdings_analyze():
         results = []
         failed = []
 
+        # ── Bulk fetch: 2 HTTP requests instead of 2N ──────────────
+        placeholders = ",".join("?" for _ in tickers)
+
+        # 1. All snapshots for all tickers in one query
+        rs_snap = execute(
+            f"SELECT * FROM daily_snapshots WHERE ticker IN ({placeholders}) AND date = ?",
+            list(tickers) + [ref_date])
+        snap_lookup = {}
+        for row in _rows_to_dicts(rs_snap):
+            snap_lookup[row["ticker"]] = row
+
+        # 2. All recent flips for all tickers in one query
+        rs_flip = execute(
+            f"SELECT ticker, date, from_signal, to_signal FROM inflection_events "
+            f"WHERE ticker IN ({placeholders}) AND date BETWEEN date(?, '-14 days') AND ? "
+            f"ORDER BY ticker, date DESC",
+            list(tickers) + [ref_date, ref_date])
+        flip_lookup = {}
+        for row in _rows_to_dicts(rs_flip):
+            if row["ticker"] not in flip_lookup:  # first = most recent
+                flip_lookup[row["ticker"]] = row
+
+        # ── Build results from lookup dicts ─────────────────────────
         for ticker in tickers:
-            rs = execute(
-                "SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
-                [ticker, ref_date])
-            snaps = _rows_to_dicts(rs)
-            row_dict = snaps[0] if snaps else None
+            row_dict = snap_lookup.get(ticker)
 
             if row_dict:
-                rs2 = execute("""
-                    SELECT date, from_signal, to_signal FROM inflection_events
-                    WHERE ticker = ? AND date BETWEEN date(?, '-14 days') AND ?
-                    ORDER BY date DESC LIMIT 1
-                """, [ticker, ref_date, ref_date])
-                flip_rows = _rows_to_dicts(rs2)
-                flip = flip_rows[0] if flip_rows else None
-
+                flip = flip_lookup.get(ticker)
                 entry = {
                     "ticker": ticker,
                     "company_name": row_dict.get("company_name") or all_names.get(ticker, ""),
@@ -385,6 +564,80 @@ def scanner_report(report_id=None):
             return jsonify({"error": "Report content is empty"}), 404
 
         return html, 200, {"Content-Type": "text/html"}
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/scanner/chart/<ticker> ──────────────────────────────────────────
+@app.route("/api/scanner/chart/<path:tkr>")
+@app.route("/api/scanner/chart")
+def scanner_chart(tkr=None):
+    """4-panel matplotlib chart with past trading signals, DB-cached for speed."""
+    try:
+        ticker = (tkr or request.args.get("ticker", "")).strip().upper()
+        if not ticker:
+            return jsonify({"error": "No ticker provided"}), 400
+
+        nocache = request.args.get("nocache", "").lower() in ("1", "true")
+
+        # ── 1. Check DB cache first (instant return if fresh) ──
+        if not nocache:
+            cached = load_chart_cache(ticker)
+            if cached:
+                return jsonify({"chart": cached, "ticker": ticker, "cached": True})
+
+        # ── 2. Get inflection events for transition yellow lines ──
+        lookback = int(request.args.get("lookback", 10))
+        rs = execute(
+            "SELECT date, from_signal, to_signal FROM inflection_events "
+            "WHERE ticker = ? ORDER BY date DESC LIMIT ?",
+            [ticker, lookback],
+        )
+        inflection_rows = _rows_to_dicts(rs)
+        transitions = [
+            (row["date"], row["from_signal"], row["to_signal"])
+            for row in inflection_rows
+        ]
+
+        # ── 3. Get past trading signals (buy/sell markers) from trade_log ──
+        trade_rows = []
+        try:
+            tl_rs = execute(
+                "SELECT trade_date, action, price, shares, pnl "
+                "FROM trade_log "
+                "WHERE ticker = ? AND date = ("
+                "  SELECT MAX(date) FROM trade_log WHERE ticker = ?"
+                ") ORDER BY trade_date ASC",
+                [ticker, ticker],
+            )
+            trade_rows = [
+                {"trade_date": r[0], "action": r[1], "price": r[2],
+                 "shares": r[3], "pnl": r[4]}
+                for r in tl_rs.rows
+            ] if tl_rs.rows else []
+        except Exception:
+            pass  # trade_log may not exist yet; fall back to sparse markers
+
+        # ── 4. Build chart result (yfinance OHLCV, no backtest) ──
+        result = build_chart_result(
+            ticker,
+            transitions=transitions,
+            trade_rows=trade_rows if trade_rows else None,
+        )
+        if result is None:
+            return jsonify({"error": f"Insufficient data for {ticker}"}), 400
+
+        # ── 5. Generate 4-panel matplotlib chart ──
+        fig = generate_inflection_chart(result, transitions)
+        chart_b64 = fig_to_base64(fig)
+
+        # ── 6. Save to DB cache for fast subsequent loads ──
+        try:
+            save_chart_cache(ticker, chart_b64)
+        except Exception:
+            pass  # Cache save failure is non-critical
+
+        return jsonify({"chart": chart_b64, "ticker": ticker, "cached": False})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

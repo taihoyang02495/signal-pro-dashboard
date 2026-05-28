@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import yfinance as yf
 
 from lib.kr_universe import KR_CANDIDATES, KR_COMPANY_NAMES
+from lib.tw_universe import TW_CANDIDATES, TW_COMPANY_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -643,6 +644,10 @@ US_NAMES = {
 KR_SEED = KR_CANDIDATES
 KR_NAMES = KR_COMPANY_NAMES
 
+# Taiwan (TWSE) — added 2026-05-01
+TW_SEED = TW_CANDIDATES
+TW_NAMES = TW_COMPANY_NAMES
+
 
 # ════════════════════════════════════════════════════════════════
 #  CACHE MANAGEMENT
@@ -697,14 +702,23 @@ def _fetch_market_cap(ticker):
         return (ticker, 0)
 
 
+def _seeds_and_names_for_market(market):
+    """Return (seeds_list, names_dict) for a given market. Falls back to US."""
+    m = (market or "US").upper()
+    if m == "KR":
+        return list(KR_SEED), dict(KR_NAMES)
+    if m == "TW":
+        return list(TW_SEED), dict(TW_NAMES)
+    return list(US_SEED), dict(US_NAMES)
+
+
 def _build_universe(market):
     """
     Build sorted universe by fetching live market caps.
     Uses ThreadPoolExecutor for parallel fetching.
     Has a soft timeout to stay within Vercel function limits.
     """
-    seeds = list(US_SEED) if market == "US" else list(KR_SEED)
-    names_dict = dict(US_NAMES) if market == "US" else dict(KR_NAMES)
+    seeds, names_dict = _seeds_and_names_for_market(market)
 
     # De-duplicate seeds
     seen = set()
@@ -810,8 +824,7 @@ def get_universe(market="US"):
         return _format_response(stale, from_cache=True)
 
     # 5. Last resort: return seed list unsorted (zero network calls)
-    seeds = list(US_SEED) if market == "US" else list(KR_SEED)
-    names = dict(US_NAMES) if market == "US" else dict(KR_NAMES)
+    seeds, names = _seeds_and_names_for_market(market)
     return {
         "tickers": seeds,
         "names": names,
@@ -836,7 +849,7 @@ def _format_response(entry, from_cache):
 
 def get_all_company_names():
     """
-    Return merged US + KR company names from static seed dicts.
+    Return merged US + KR + TW company names from static seed dicts.
     No yfinance calls — instant. Used by analyze.py and scan-ticker.
     """
-    return {**US_NAMES, **KR_NAMES}
+    return {**US_NAMES, **KR_NAMES, **TW_NAMES}

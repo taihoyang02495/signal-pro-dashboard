@@ -11,6 +11,7 @@ Scheduled via GitHub Actions cron or triggered manually.
 Usage:
   python scripts/collect_signals.py --market US             # US only (default 250)
   python scripts/collect_signals.py --market KR             # KR only (default 150)
+  python scripts/collect_signals.py --market TW             # TW only (default 100)
   python scripts/collect_signals.py --market US --n 200     # Custom count
   python scripts/collect_signals.py --market KR --force     # Force re-collection
   python scripts/collect_signals.py --market US --workers 3 # Fewer workers
@@ -40,9 +41,10 @@ import pandas as pd
 import yfinance as yf
 
 from lib.turso_db import (
-    init_db, execute,
-    insert_snapshot, insert_inflection,
-    insert_strategy_results, insert_trade_log,
+    init_db, execute, execute_batch,
+    build_snapshot_stmt, build_inflection_stmt,
+    build_strategy_stmts, build_trade_stmts,
+    build_snapshot_multi, build_inflection_multi,
     insert_collection_run, update_collection_run,
     purge_old_records,
     acquire_collection_lock, release_collection_lock,
@@ -59,11 +61,14 @@ from lib.batch_signal import (
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
 )
 from lib.universe_builder import get_universe
+from lib.digest_renderer import (
+    resolve_us_trading_day, resolve_kr_trading_day, resolve_tw_trading_day,
+)
 
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-_DEFAULT_WORKERS = 5  # Conservative for GitHub Actions runner (2 vCPU)
+_DEFAULT_WORKERS = 8  # GitHub Actions ubuntu-latest has 4 vCPUs
 
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -156,6 +161,7 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
             verbose=False,
             generate_charts=False,
             df=df,
+            lean=True,
         )
         if result is None:
             return (ticker, None, "Insufficient data", None, None, None)
@@ -287,27 +293,38 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
 
 # ── DB insert helper (batches results from workers into Turso) ───────────
 
-def _insert_ticker_results(snapshot, inflection_list, strategy_rows,
-                           bh_row, trade_rows):
-    """Insert all results for one ticker into Turso."""
-    insert_snapshot(snapshot)
 
-    if strategy_rows:
-        insert_strategy_results(snapshot["date"], snapshot["ticker"],
-                                strategy_rows, bh_row)
+def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):
+    """Build multi-row INSERT statements from accumulated raw data.
 
-    if trade_rows:
-        insert_trade_log(snapshot["date"], snapshot["ticker"],
-                         snapshot.get("best_strategy", ""), trade_rows)
+    Args:
+        snapshot_datas: list of snapshot dicts
+        inflection_datas: list of inflection dicts
+        strategy_items: list of (date_str, ticker, strategy_rows, bh_row) tuples
 
-    for infl in inflection_list:
-        insert_inflection(infl)
+    Returns list of (sql, args) tuples — far fewer than per-row approach.
+    """
+    stmts = []
+
+    # Snapshots: batch 25 per statement (37 cols × 25 = 925 params < 999)
+    if snapshot_datas:
+        stmts.extend(build_snapshot_multi(snapshot_datas))
+
+    # Strategy results: already multi-row (13 rows per ticker = 1 stmt each)
+    for date_str, ticker, strategy_rows, bh_row in strategy_items:
+        stmts.extend(build_strategy_stmts(date_str, ticker, strategy_rows, bh_row))
+
+    # Inflections: batch 70 per statement (13 cols × 70 = 910 params < 999)
+    if inflection_datas:
+        stmts.extend(build_inflection_multi(inflection_datas))
+
+    return stmts
 
 
 # ── Main collection logic ────────────────────────────────────────────────
 
 def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
-                   workers=5, logger=None, force=False):
+                   workers=8, logger=None, force=False, skip_trades=False):
     """
     Collect daily signal data for one market.
     Returns (processed_count, failed_count, inflection_count).
@@ -363,7 +380,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
 
     log.info(f"[{market}] Got {len(tickers)} tickers ({len(mcap_dict)} valid market caps).")
 
-    end_date = date.today().strftime("%Y-%m-%d")
+    # yfinance's `end` parameter is EXCLUSIVE — yf.download(start, end) returns
+    # data strictly before `end`. To include today's bar (which is what we want
+    # at every cron fire — runs at 21:00 UTC, ~1h after NYSE close), we must
+    # pass tomorrow as `end`. Without this +1 day, every cron tagged snapshots
+    # with yesterday's date and missed today's close, which produced empty
+    # digests for "today" (Path I' Bug 3+4, fixed 2026-04-30).
+    end_date = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
     start_date = (date.today() - timedelta(days=int(years * 365.25))).strftime("%Y-%m-%d")
 
     processed = 0
@@ -371,19 +394,35 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     inflection_count = 0
     failed_list = []  # (ticker, error_msg) for retry
 
-    run_date = date.today().strftime("%Y-%m-%d")
+    run_date = date.today().strftime("%Y-%m-%d")  # UTC date — for collection_runs / status logs
 
-    # ── Incremental: skip tickers already collected today (unless --force) ──
+    # Bug 6 fix (2026-05-01): trading-day-aware skip-gate.
+    # Previous behavior used run_date (UTC) and let get_collected_tickers
+    # filter by `collected_at LIKE`. That broke when a backfill on UTC day
+    # N wrote rows tagged trading-day N-1 (NY-tz); the natural cron later
+    # the same UTC day N saw those rows and skipped the legitimate trading-
+    # day-N collection. Now we ask the gate "is there already a row for
+    # THIS trading session?" — independent of when it was written.
+    if market == "US":
+        trading_date = resolve_us_trading_day(None)
+    elif market == "KR":
+        trading_date = resolve_kr_trading_day(None)
+    elif market == "TW":
+        trading_date = resolve_tw_trading_day(None)
+    else:
+        trading_date = run_date  # fallback for unknown markets
+
+    # ── Incremental: skip tickers already collected for this trading day (unless --force) ──
     skipped_count = 0
     if not force:
-        already_done = get_collected_tickers(run_date, market)
+        already_done = get_collected_tickers(trading_date, market)
         if already_done:
             skipped_tickers = [t for t in tickers if t in already_done]
             tickers = [t for t in tickers if t not in already_done]
             skipped_count = len(skipped_tickers)
             if skipped_count:
                 log.info(f"[{market}] Skipping {skipped_count} already-collected tickers "
-                         f"(use --force to re-collect)")
+                         f"for trading day {trading_date} (use --force to re-collect)")
 
     original_total = len(tickers) + skipped_count
 
@@ -408,6 +447,28 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         name_cache = dict(US_COMPANY_NAMES)
     elif market == "KR":
         name_cache = dict(KR_COMPANY_NAMES)
+    elif market == "TW":
+        from lib.batch_signal import TW_COMPANY_NAMES  # local import — TW added 2026-05-01
+        name_cache = dict(TW_COMPANY_NAMES)
+
+    # Defensive: fallback resolver for tickers missing from the static name_cache.
+    # Hits yfinance shortName once per missing ticker per run, then caches.
+    # Added 2026-05-01 after TW audit found 14 tickers in TW_CANDIDATES with
+    # no entry in TW_COMPANY_NAMES → dashboard rendered blank company names.
+    # The TW seed list was hand-curated; this fallback prevents future seed-
+    # list edits that forget to add the name from causing the same bug class.
+    def _resolve_company_name(t):
+        cached = name_cache.get(t)
+        if cached:
+            return cached
+        try:
+            info = yf.Ticker(t).info
+            n = (info.get("shortName") or info.get("longName") or "").strip()
+            if n:
+                name_cache[t] = n  # back-fill so subsequent lookups skip the API
+            return n
+        except Exception:
+            return ""
 
     # Phase 2.5: Bulk OHLCV download
     log.info(f"[{market}] Bulk downloading OHLCV data for {len(tickers)} tickers...")
@@ -434,6 +495,11 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         "elapsed": time.time() - t0,
     })
 
+    # Accumulate raw data for multi-row INSERT at flush time
+    all_snapshots = []      # list of snapshot dicts
+    all_inflections = []    # list of inflection dicts
+    all_strategy_items = [] # list of (date_str, ticker, strategy_rows, bh_row)
+
     futures = {}
     with ProcessPoolExecutor(max_workers=workers) as executor:
         for ticker in tickers:
@@ -456,22 +522,12 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     failed_list.append((ticker, error_msg))
                     insert_failed_ticker(run_date, market, ticker, error_msg)
                     log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} SKIPPED ({error_msg})")
-                    # Update progress every 5 tickers to avoid excessive Turso writes
-                    if (i + 1) % 5 == 0 or i == len(tickers) - 1:
-                        write_progress(market, {
-                            "market": market, "status": "running",
-                            "total": original_total,
-                            "processed": processed + skipped_count,
-                            "failed": failed, "inflections": inflection_count,
-                            "current_ticker": ticker, "current_index": i + 1,
-                            "elapsed": time.time() - t0,
-                        })
                     continue
 
                 # Success: unpack results
                 _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
 
-                company_name = name_cache.get(ticker)
+                company_name = _resolve_company_name(ticker)
                 snapshot["market"] = market
                 snapshot["company_name"] = company_name
                 snapshot["collected_at"] = now_iso
@@ -481,9 +537,12 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     infl["company_name"] = company_name
                     infl["collected_at"] = now_iso
 
-                # Insert into Turso
-                _insert_ticker_results(snapshot, inflection_list,
-                                       strategy_rows, bh_row, trade_rows)
+                # Accumulate raw data (no SQL building yet)
+                all_snapshots.append(snapshot)
+                if strategy_rows:
+                    all_strategy_items.append(
+                        (snapshot["date"], snapshot["ticker"], strategy_rows, bh_row))
+                all_inflections.extend(inflection_list)
 
                 inflection_count += len(inflection_list)
                 processed += 1
@@ -492,8 +551,8 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} done -- {signal}"
                          + (f" ({flips} flips)" if flips else ""))
 
-                # Update progress every 5 tickers
-                if (i + 1) % 5 == 0 or i == len(tickers) - 1:
+                # Update progress every 25 tickers (reduced from 5)
+                if (i + 1) % 25 == 0 or i == len(tickers) - 1:
                     write_progress(market, {
                         "market": market, "status": "running",
                         "total": original_total,
@@ -509,6 +568,17 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 insert_failed_ticker(run_date, market, ticker, str(e)[:200])
                 log.error(f"[{market}] [{i+1}/{len(tickers)}] {ticker} ERROR: {e}")
 
+    # Build multi-row statements and flush in one batch
+    if all_snapshots or all_strategy_items or all_inflections:
+        all_stmts = _build_multi_row_stmts(
+            all_snapshots, all_inflections, all_strategy_items)
+        log.info(f"[{market}] Flushing {len(all_stmts)} DB statements "
+                 f"({len(all_snapshots)} snaps, {len(all_strategy_items)} strats, "
+                 f"{len(all_inflections)} infls)...")
+        t_flush = time.time()
+        execute_batch(all_stmts)
+        log.info(f"[{market}] DB flush complete in {time.time()-t_flush:.1f}s")
+
     # Phase 4: Retry failed tickers once (no bulk df -- re-download fresh)
     if failed_list:
         log.info(f"[{market}] Retrying {len(failed_list)} failed tickers...")
@@ -519,6 +589,9 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             "elapsed": time.time() - t0,
         })
         recovered = 0
+        retry_snaps = []
+        retry_infls = []
+        retry_strat_items = []
         for ticker, _ in failed_list:
             try:
                 result_tuple = _process_one_ticker(
@@ -526,7 +599,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     market_cap=mcap_dict.get(ticker))
                 if result_tuple[1] is not None:
                     _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
-                    company_name = name_cache.get(ticker)
+                    company_name = _resolve_company_name(ticker)
                     snapshot["market"] = market
                     snapshot["company_name"] = company_name
                     snapshot["collected_at"] = now_iso
@@ -534,8 +607,11 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                         infl["market"] = market
                         infl["company_name"] = company_name
                         infl["collected_at"] = now_iso
-                    _insert_ticker_results(snapshot, inflection_list,
-                                           strategy_rows, bh_row, trade_rows)
+                    retry_snaps.append(snapshot)
+                    if strategy_rows:
+                        retry_strat_items.append(
+                            (snapshot["date"], snapshot["ticker"], strategy_rows, bh_row))
+                    retry_infls.extend(inflection_list)
                     update_failed_ticker_retry(run_date, market, ticker, True)
                     inflection_count += len(inflection_list)
                     recovered += 1
@@ -548,6 +624,10 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             except Exception as e:
                 update_failed_ticker_retry(run_date, market, ticker, False)
                 log.info(f"[{market}] Retry FAIL: {ticker} ({e})")
+        if retry_snaps or retry_strat_items or retry_infls:
+            retry_stmts = _build_multi_row_stmts(
+                retry_snaps, retry_infls, retry_strat_items)
+            execute_batch(retry_stmts)
         log.info(f"[{market}] Retry results: {recovered} recovered, "
                  f"{len(failed_list) - recovered} still failed")
 
@@ -590,10 +670,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Daily Signal Collection (Turso / GitHub Actions)")
     parser.add_argument("--market", type=str, required=True,
-                        choices=["US", "KR", "us", "kr"],
+                        choices=["US", "KR", "TW", "us", "kr", "tw"],
                         help="Market to collect (required)")
     parser.add_argument("--n", type=int, default=None,
-                        help="Number of tickers (default: 250 for US, 150 for KR)")
+                        help="Number of tickers (default: 250 US / 150 KR / 100 TW)")
     parser.add_argument("--years", type=float, default=3,
                         help="Backtest years (default: 3)")
     parser.add_argument("--lookback", type=int, default=10,
@@ -602,6 +682,8 @@ def main():
                         help=f"Parallel workers (default: {_DEFAULT_WORKERS})")
     parser.add_argument("--force", action="store_true",
                         help="Force re-collection (ignore incremental cache)")
+    parser.add_argument("--skip-trades", action="store_true",
+                        help="Skip trade_log inserts to reduce DB writes")
     args = parser.parse_args()
 
     logger = setup_logging()
@@ -609,7 +691,7 @@ def main():
 
     # Default ticker counts per market
     if args.n is None:
-        n_stocks = 250 if market == "US" else 150
+        n_stocks = {"US": 250, "KR": 150, "TW": 100}.get(market, 250)
     else:
         n_stocks = args.n
 
@@ -640,6 +722,7 @@ def main():
         p, f, i = collect_market(
             market, n_stocks, args.years, args.lookback,
             workers=args.workers, logger=logger, force=args.force,
+            skip_trades=args.skip_trades,
         )
 
         # Auto-purge old records

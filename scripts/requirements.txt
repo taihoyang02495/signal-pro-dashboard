@@ -1,0 +1,33 @@
+# GitHub-Actions-only Python dependencies for scripts/ — installed by
+# .github/workflows/collect-us.yml on top of the root requirements.txt.
+#
+# Why a separate file: scripts/ is .vercelignored, so anything Vercel-irrelevant
+# belongs here to keep the serverless bundle small. The Action installs both:
+#     pip install -r requirements.txt -r scripts/requirements.txt
+
+# screening_v3 / Path I' — scripts/drive_uploader.py writes the daily digest
+# to the user's Google Drive via OAuth user-delegated credentials. (The
+# original Path I tried service-account auth; SAs have zero quota on personal
+# Drive, so the upload fails with HTTP 403 — we pivoted to user OAuth.)
+# - google-api-python-client     wraps the Drive REST v3 API
+# - google-auth                  refreshes the OAuth access token from the
+#                                long-lived refresh token at runtime
+# - google-auth-oauthlib         ONLY used by scripts/get_refresh_token.py,
+#                                the one-shot Mac helper that produces the
+#                                refresh token. CI does not need it (the
+#                                Action just exchanges the existing refresh
+#                                token via google-auth's HTTP call), but
+#                                keeping it pinned here means the user can
+#                                `pip install -r scripts/requirements.txt`
+#                                once on their Mac to run both the helper
+#                                and any local debug runs of drive_uploader.
+google-api-python-client>=2.100,<3
+google-auth>=2.20,<3
+google-auth-oauthlib>=1.0,<2
+
+# Path I' bugfix (2026-04-27) — used by lib.digest_renderer.resolve_us_trading_day().
+# When the workflow fires on Sun-UTC (Mon HKT morning), `date.today()` resolves
+# to a non-trading day; this calendar walks back to Friday so the digest renders
+# real data. Also pinned in root requirements.txt for the Vercel endpoint, so
+# both the GitHub Action and the API endpoint behave identically.
+exchange_calendars>=4.5,<5

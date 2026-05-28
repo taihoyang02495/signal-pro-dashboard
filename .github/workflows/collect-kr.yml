@@ -1,8 +1,15 @@
 name: Collect KR Signals
 
+# Schedule: 07:30 UTC Mon-Fri = 16:30 KST (= 15:30 HKT). Picks up the prior
+# KOSPI/KOSDAQ close (15:30 KST = 06:30 UTC, ~1h before fire). Same Path I'
+# pipeline as US/TW: collect → enrich → render → Drive upload → staging
+# proposal. Files land in `Investments Talks/screening/screening_kr_<DATE>.md`
+# (shared folder, prefixed filename).
+#
+# screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
+# Upgraded from collect-only to full Path I' on 2026-05-01 (TW expansion cycle).
 on:
   schedule:
-    # 07:30 UTC = 15:30 HKT (after KR market close 15:30 KST = 14:30 HKT)
     - cron: '30 7 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -14,28 +21,187 @@ on:
         description: 'Number of top stocks to collect'
         type: number
         default: 150
+      skip_enrichment:
+        description: 'Skip the daily research enrichment step (collect only)'
+        type: boolean
+        default: false
+      skip_drive_upload:
+        description: 'Skip the Drive upload step (collect+enrich only)'
+        type: boolean
+        default: false
+      ref_date:
+        description: 'Override ref_date YYYY-MM-DD (empty = auto-resolve to most recent XKRX session). Useful for backfill.'
+        type: string
+        default: ''
 
 jobs:
   collect:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+
+      - uses: actions/cache@v4
+        id: venv-cache
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py3.11-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        if: steps.venv-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
 
       - name: Collect KR signals
         run: |
-          python scripts/collect_signals.py \
+          .venv/bin/python scripts/collect_signals.py \
             --market KR \
-            --n 150 \
+            --n ${{ inputs.n_tickers || 150 }} \
+            --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
+
+      # yfinance fundamentals work for KOSPI/KOSDAQ (.KS / .KQ) tickers.
+      # Hardcoded moat dict is US-portfolio-specific; KR flips get
+      # RESEARCH_PARTIAL with moat: None. ANTHROPIC_API_KEY stays empty.
+      - name: Enrich today's flipped tickers
+        if: ${{ inputs.skip_enrichment != true }}
+        continue-on-error: true
         env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market KR \
+              --ensure-schema \
+              --ref-date "$REF_DATE_INPUT"
+          else
+            .venv/bin/python scripts/preliminary_research_enrichment.py \
+              --market KR \
+              --ensure-schema
+          fi
+
+      # screening_v3 / Path I' bridge variant (2026-05-11): commit to
+      # private investments-handoff GitHub repo instead of Drive upload.
+      # See SHARED_CONTEXT.md OPEN #4 for the migration rationale.
+      # collect-us.yml has the long-form bridge comment; this is the KR
+      # mirror with KR-specific filename prefixes.
+      #
+      # Destinations in bridge repo
+      # (git@github.com:taihoyang02495/investments-handoff.git):
+      #   - Digest archive (always): screening/screening_kr_<RESOLVED_DATE>.md
+      #   - Staging proposal (when actionable=true):
+      #     staging/proposal_<RESOLVED_DATE>_1530_screening_kr.md
+      #
+      # Currency in the digest body uses ₩ (per
+      # lib.digest_renderer._MARKET_CURRENCY map). Render auto-resolves to
+      # most recent XKRX session via resolve_kr_trading_day.
+      - name: Render digest and commit to investments-handoff bridge
+        if: ${{ inputs.skip_drive_upload != true }}
+        continue-on-error: true
+        env:
+          INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
+          REF_DATE_INPUT: ${{ inputs.ref_date }}
+        run: |
+          set -euo pipefail
+
+          # ── 1. Render the digest ──
+          if [ -n "${REF_DATE_INPUT:-}" ]; then
+            echo "rendering KR digest with override ref_date=$REF_DATE_INPUT..."
+            .venv/bin/python scripts/render_digest.py \
+              --market KR \
+              --ref-date "$REF_DATE_INPUT" \
+              --out /tmp/digest.md
+          else
+            echo "rendering KR digest with auto-resolved ref_date (XKRX today)..."
+            .venv/bin/python scripts/render_digest.py \
+              --market KR \
+              --out /tmp/digest.md
+          fi
+          echo "digest size: $(wc -c < /tmp/digest.md) bytes"
+          echo "--- frontmatter ---"
+          awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
+          echo "-------------------"
+
+          RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
+          FLIP_COUNT=$(awk -F': ' '/^flip_count:/{print $2; exit}' /tmp/digest.md)
+          if [ -z "$RESOLVED_DATE" ]; then
+            echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
+            exit 1
+          fi
+          echo "resolved ref_date: $RESOLVED_DATE  flip_count: ${FLIP_COUNT:-?}"
+
+          # ── 2. SSH deploy key setup ──
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$INVESTMENTS_HANDOFF_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+
+          # ── 3. Clone bridge repo ──
+          rm -rf /tmp/handoff
+          git clone --depth=10 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+          cd /tmp/handoff
+          mkdir -p screening staging
+
+          # ── 4. Copy rendered files into bridge tree ──
+          # Option X guard (2026-05-26): do NOT overwrite an existing >0-flip
+          # digest with a 0-flip skip-gate re-emit. Trigger case: cron fires on
+          # a non-trading day (KR market holiday — e.g. 2026-05-25 substitute
+          # Buddha's Birthday) → resolve_kr_trading_day walks back to an
+          # already-collected session → Bug-6 skip-gate → 0 inflections →
+          # 0-flip render. Without this guard the re-emit clobbers the bridge's
+          # good digest for that date. NOTE: also no-ops a genuine force=true
+          # re-run that legitimately yields 0 flips for a previously-flipped
+          # date — acceptable trade-off; preserving higher-flip digest is safer.
+          TARGET="screening/screening_kr_${RESOLVED_DATE}.md"
+          if [ -f "$TARGET" ] && [ "${FLIP_COUNT:-0}" = "0" ]; then
+            EXISTING_FLIPS=$(awk -F': ' '/^flip_count:/{print $2; exit}' "$TARGET" | tr -dc '0-9')
+            if [ -n "$EXISTING_FLIPS" ] && [ "$EXISTING_FLIPS" -gt 0 ]; then
+              echo "GUARD: $TARGET already has $EXISTING_FLIPS flips; new render has 0 (skip-gate re-emit on non-trading day). Skipping overwrite + commit to preserve good digest."
+              exit 0
+            fi
+          fi
+          cp /tmp/digest.md "$TARGET"
+          echo "wrote $TARGET"
+
+          if grep -Eq '^actionable: true$' /tmp/digest.md; then
+            cp /tmp/digest.md "staging/proposal_${RESOLVED_DATE}_1530_screening_kr.md"
+            echo "actionable=true; wrote staging/proposal_${RESOLVED_DATE}_1530_screening_kr.md"
+          else
+            echo "actionable=false; skipping KR staging proposal write"
+          fi
+
+          # ── 5. Commit (skip if no changes) ──
+          git config user.email "code-side-automation@noreply.local"
+          git config user.name  "Path I' KR Collector"
+          git add screening/ staging/
+          if git diff --cached --quiet; then
+            echo "no changes to commit (bridge already up to date)"
+            exit 0
+          fi
+          git commit -m "[KR ${RESOLVED_DATE}] Daily screening — ${FLIP_COUNT:-?} flips"
+
+          # ── 6. Push with retry ──
+          for attempt in 1 2 3; do
+            if git push origin main; then
+              echo "pushed on attempt ${attempt}"
+              break
+            fi
+            echo "push attempt ${attempt} failed; rebase + retry..."
+            git pull --rebase --autostash origin main || true
+            sleep $((attempt * 3))
+            if [ "$attempt" = "3" ]; then
+              echo "ERROR: push failed after 3 attempts" >&2
+              exit 1
+            fi
+          done

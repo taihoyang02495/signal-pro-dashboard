@@ -1194,13 +1194,24 @@ KR_COMPANY_NAMES = {
 }
 
 
+# ── Taiwan (TWSE) ──
+# Imported from lib.tw_universe so the seed list lives in one place. Re-exported
+# under TW_COMPANY_NAMES + CANDIDATES_TW for symmetry with the US/KR pattern
+# that the rest of this module + signals_index.py expect.
+from lib.tw_universe import TW_CANDIDATES as CANDIDATES_TW  # noqa: E402
+from lib.tw_universe import TW_COMPANY_NAMES  # noqa: E402
+
+
 # ── Market selector helper ──────────────────────────────────────────────────
 INVALID_KR = {"000060.KS", "007630.KS", "034300.KS"}
 
 def _get_candidates_for_market(market="US"):
     """Return the candidate ticker list for the given market."""
-    if market.upper() == "KR":
+    m = market.upper()
+    if m == "KR":
         return [t for t in CANDIDATES_KR if t not in INVALID_KR]
+    if m == "TW":
+        return CANDIDATES_TW
     return CANDIDATES
 
 

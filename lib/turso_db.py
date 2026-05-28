@@ -76,19 +76,33 @@ class TursoResult:
 
 
 def _execute_pipeline(requests_list):
-    """Execute a pipeline of requests against the Turso HTTP API."""
+    """Execute a pipeline of requests against the Turso HTTP API.
+    Retries up to 3 times on transient network errors with exponential backoff.
+    """
+    import socket
     url = _turso_url() + "/v2/pipeline"
     token = _turso_token()
 
     payload = json.dumps({"requests": requests_list}).encode()
-    req = urllib.request.Request(url, data=payload, method="POST")
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("Content-Type", "application/json")
+    max_retries = 3
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = json.loads(resp.read())
+    for attempt in range(max_retries):
+        try:
+            req = urllib.request.Request(url, data=payload, method="POST")
+            req.add_header("Authorization", f"Bearer {token}")
+            req.add_header("Content-Type", "application/json")
 
-    return body
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read())
+
+            return body
+        except (urllib.error.URLError, socket.timeout, ConnectionResetError, OSError) as e:
+            if attempt == max_retries - 1:
+                raise
+            wait = 2 ** attempt  # 1s, 2s, 4s
+            time.sleep(wait)
+
+    raise RuntimeError("Unreachable: retry loop exited without return or raise")
 
 
 def _parse_execute_result(result):
@@ -120,6 +134,18 @@ def execute(sql, args=None):
     return _parse_execute_result(body["results"][0])
 
 
+def _build_pipeline_reqs(chunk):
+    """Build pipeline request list from a chunk of (sql, args) tuples."""
+    reqs = []
+    for sql, args in chunk:
+        stmt = {"sql": sql}
+        if args:
+            stmt["args"] = [_make_arg(a) for a in args]
+        reqs.append({"type": "execute", "stmt": stmt})
+    reqs.append({"type": "close"})
+    return reqs
+
+
 def execute_batch(statements):
     """Execute multiple SQL statements in one pipeline. Each statement is (sql, args_list).
     Returns list of TursoResult.
@@ -134,16 +160,7 @@ def execute_batch(statements):
 
     for i in range(0, len(statements), _PIPELINE_CHUNK_SIZE):
         chunk = statements[i : i + _PIPELINE_CHUNK_SIZE]
-
-        reqs = []
-        for sql, args in chunk:
-            stmt = {"sql": sql}
-            if args:
-                stmt["args"] = [_make_arg(a) for a in args]
-            reqs.append({"type": "execute", "stmt": stmt})
-        reqs.append({"type": "close"})
-
-        body = _execute_pipeline(reqs)
+        body = _execute_pipeline(_build_pipeline_reqs(chunk))
 
         for r in body["results"]:
             if r.get("type") == "ok" and r.get("response", {}).get("type") == "execute":
@@ -157,17 +174,8 @@ def execute_batch(statements):
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-def _clean(v):
-    """Convert NaN/inf to None for storage."""
-    if v is None:
-        return None
-    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
-        return None
-    return v
-
-
-def _safe(v):
-    """Convert numpy/pandas types to Python-native types."""
+def _sanitize(v):
+    """Convert numpy/pandas types to Python-native and NaN/inf to None."""
     if v is None:
         return None
     t = type(v).__name__
@@ -182,6 +190,8 @@ def _safe(v):
         return bool(v)
     if t in ("Timestamp", "datetime64"):
         return str(v)
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
     return v
 
 
@@ -403,6 +413,41 @@ def init_db():
                 report_html  TEXT
             )
         """, None),
+        # ── 12. chart_cache (pre-generated chart PNGs) ──
+        ("""
+            CREATE TABLE IF NOT EXISTS chart_cache (
+                ticker      TEXT NOT NULL,
+                chart_b64   TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                UNIQUE(ticker)
+            )
+        """, None),
+        # ── 13. enriched_snapshots (screening_v3 / Path G) ──
+        # Per-ticker preliminary research enrichment populated by
+        # scripts/preliminary_research_enrichment.py during the daily
+        # GitHub Actions collect step. Joined with daily_snapshots by
+        # /api/signals/daily-digest to produce the morning digest.
+        # PRIMARY KEY (ticker, ref_date) makes INSERT OR REPLACE idempotent.
+        # `fwd_pe_5y_median` retained per spec but currently mirrors
+        # `trailing_pe` (yfinance proxy — see preliminary_research.py header).
+        ("""
+            CREATE TABLE IF NOT EXISTS enriched_snapshots (
+                ticker            TEXT NOT NULL,
+                ref_date          TEXT NOT NULL,
+                moat              TEXT,
+                growth_driver     TEXT,
+                fwd_pe            REAL,
+                peer_pe_median    REAL,
+                fwd_pe_5y_median  REAL,
+                pb                REAL,
+                fcf_yield         REAL,
+                peg               REAL,
+                catalysts_json    TEXT,
+                confidence_flag   TEXT,
+                created_at        TEXT NOT NULL,
+                PRIMARY KEY (ticker, ref_date)
+            )
+        """, None),
         # ── Indexes ──
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -416,145 +461,194 @@ def init_db():
         ("CREATE INDEX IF NOT EXISTS idx_trade_date_ticker ON trade_log(date, ticker)", None),
         ("CREATE INDEX IF NOT EXISTS idx_trade_ticker ON trade_log(ticker)", None),
         ("CREATE INDEX IF NOT EXISTS idx_mcap_market ON market_cap_cache(market)", None),
+        # Added: optimize date-only queries, collected_at lookups, inflection counts
+        ("CREATE INDEX IF NOT EXISTS idx_snap_date ON daily_snapshots(date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_snap_collected ON daily_snapshots(market, collected_at)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_infl_date ON inflection_events(date)", None),
+        # screening_v3: index for the daily-digest endpoint join (ref_date filter)
+        ("CREATE INDEX IF NOT EXISTS idx_enriched_ref_date ON enriched_snapshots(ref_date)", None),
     ]
     execute_batch(stmts)
 
 
-# ── Inserts ─────────────────────────────────────────────────────────────────
+# ── Statement builders (for deferred batch execution) ────────────────────
 
-def insert_snapshot(data):
-    """INSERT OR REPLACE a daily snapshot row (enhanced with full indicators)."""
-    execute("""
-        INSERT OR REPLACE INTO daily_snapshots
-        (date, ticker, market, company_name, signal, close_price, market_cap,
-         best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate,
-         current_signal_days, current_signal_type,
-         avg_hold_days, avg_out_days, min_hold_days, max_hold_days,
-         rsi, adx, pdi, mdi, macd, macd_signal, macd_direction,
-         ema20, ema50, ema200, ema_state,
-         obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d,
-         collected_at)
-        VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)
-    """, [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["signal"]), _clean(_safe(data.get("close_price"))),
-        _clean(_safe(data.get("market_cap"))),
-        _safe(data.get("best_strategy")), _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("cagr"))), _clean(_safe(data.get("sharpe"))),
-        _clean(_safe(data.get("sortino"))), _clean(_safe(data.get("max_dd"))),
-        _clean(_safe(data.get("win_rate"))),
-        _safe(data.get("current_signal_days")), _safe(data.get("current_signal_type")),
-        _clean(_safe(data.get("avg_hold_days"))), _clean(_safe(data.get("avg_out_days"))),
-        _safe(data.get("min_hold_days")), _safe(data.get("max_hold_days")),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("pdi"))), _clean(_safe(data.get("mdi"))),
-        _clean(_safe(data.get("macd"))), _clean(_safe(data.get("macd_signal"))),
-        _safe(data.get("macd_direction")),
-        _clean(_safe(data.get("ema20"))), _clean(_safe(data.get("ema50"))),
-        _clean(_safe(data.get("ema200"))), _safe(data.get("ema_state")),
+_SNAP_COLS = ("date, ticker, market, company_name, signal, close_price, market_cap, "
+              "best_strategy, score, cagr, sharpe, sortino, max_dd, win_rate, "
+              "current_signal_days, current_signal_type, "
+              "avg_hold_days, avg_out_days, min_hold_days, max_hold_days, "
+              "rsi, adx, pdi, mdi, macd, macd_signal, macd_direction, "
+              "ema20, ema50, ema200, ema_state, "
+              "obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d, "
+              "collected_at")
+_SNAP_ONE = "(?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)"
+
+def _snapshot_args(data):
+    """Return flat list of args for one snapshot row."""
+    return [
+        _sanitize(data["date"]), _sanitize(data["ticker"]), _sanitize(data["market"]),
+        _sanitize(data.get("company_name")),
+        _sanitize(data["signal"]), _sanitize(data.get("close_price")),
+        _sanitize(data.get("market_cap")),
+        _sanitize(data.get("best_strategy")), _sanitize(data.get("score")),
+        _sanitize(data.get("cagr")), _sanitize(data.get("sharpe")),
+        _sanitize(data.get("sortino")), _sanitize(data.get("max_dd")),
+        _sanitize(data.get("win_rate")),
+        _sanitize(data.get("current_signal_days")), _sanitize(data.get("current_signal_type")),
+        _sanitize(data.get("avg_hold_days")), _sanitize(data.get("avg_out_days")),
+        _sanitize(data.get("min_hold_days")), _sanitize(data.get("max_hold_days")),
+        _sanitize(data.get("rsi")), _sanitize(data.get("adx")),
+        _sanitize(data.get("pdi")), _sanitize(data.get("mdi")),
+        _sanitize(data.get("macd")), _sanitize(data.get("macd_signal")),
+        _sanitize(data.get("macd_direction")),
+        _sanitize(data.get("ema20")), _sanitize(data.get("ema50")),
+        _sanitize(data.get("ema200")), _sanitize(data.get("ema_state")),
         1 if data.get("obv_above_ema") else (0 if data.get("obv_above_ema") is not None else None),
-        _clean(_safe(data.get("roc21"))), _clean(_safe(data.get("williams_r"))),
-        _clean(_safe(data.get("stochrsi_k"))), _clean(_safe(data.get("stochrsi_d"))),
-        _safe(data.get("collected_at", _now_iso())),
-    ])
+        _sanitize(data.get("roc21")), _sanitize(data.get("williams_r")),
+        _sanitize(data.get("stochrsi_k")), _sanitize(data.get("stochrsi_d")),
+        _sanitize(data.get("collected_at", _now_iso())),
+    ]
 
 
-def insert_inflection(data):
-    """INSERT OR IGNORE an inflection event."""
-    execute("""
-        INSERT OR IGNORE INTO inflection_events
-        (date, ticker, market, company_name, from_signal, to_signal,
-         close_price, best_strategy, score, rsi, adx, macd, collected_at)
-        VALUES (?,?,?,?,?,?, ?,?,?,?,?,?,?)
-    """, [
-        _safe(data["date"]), _safe(data["ticker"]), _safe(data["market"]),
-        _safe(data.get("company_name")),
-        _safe(data["from_signal"]), _safe(data["to_signal"]),
-        _clean(_safe(data.get("close_price"))), _safe(data.get("best_strategy")),
-        _clean(_safe(data.get("score"))),
-        _clean(_safe(data.get("rsi"))), _clean(_safe(data.get("adx"))),
-        _clean(_safe(data.get("macd"))),
-        _safe(data.get("collected_at", _now_iso())),
-    ])
+def build_snapshot_stmt(data):
+    """Return (sql, args) tuple for a single snapshot INSERT OR REPLACE."""
+    sql = f"INSERT OR REPLACE INTO daily_snapshots ({_SNAP_COLS}) VALUES {_SNAP_ONE}"
+    return (sql, _snapshot_args(data))
 
 
-def insert_strategy_results(date_str, ticker, strategy_rows, bh_row):
-    """Batch-insert 12 strategy results + Buy & Hold benchmark for one ticker.
+def build_snapshot_multi(data_list):
+    """Return list of (sql, args) multi-row snapshot INSERTs.
 
-    strategy_rows: list of 12 dicts with keys matching strategy_results columns
-    bh_row: dict for Buy & Hold benchmark
+    Batches up to 25 snapshots per statement (37 cols × 25 = 925 params < 999).
     """
-    sql = """
-        INSERT OR REPLACE INTO strategy_results
-        (date, ticker, strategy_label, strategy_rank, is_benchmark,
-         score, cagr, sharpe, sortino, calmar, max_dd,
-         win_rate, n_trades, total_ret, profit_factor, expectancy,
-         avg_win, avg_loss, final_equity)
-        VALUES (?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)
-    """
+    _BATCH = 25
     stmts = []
+    for i in range(0, len(data_list), _BATCH):
+        chunk = data_list[i : i + _BATCH]
+        all_args = []
+        for d in chunk:
+            all_args.extend(_snapshot_args(d))
+        values = ",".join([_SNAP_ONE] * len(chunk))
+        sql = f"INSERT OR REPLACE INTO daily_snapshots ({_SNAP_COLS}) VALUES {values}"
+        stmts.append((sql, all_args))
+    return stmts
+
+
+_INFL_COLS = ("date, ticker, market, company_name, from_signal, to_signal, "
+              "close_price, best_strategy, score, rsi, adx, macd, collected_at")
+_INFL_ONE = "(?,?,?,?,?,?, ?,?,?,?,?,?,?)"
+
+
+def _inflection_args(data):
+    """Return flat list of args for one inflection row."""
+    return [
+        _sanitize(data["date"]), _sanitize(data["ticker"]), _sanitize(data["market"]),
+        _sanitize(data.get("company_name")),
+        _sanitize(data["from_signal"]), _sanitize(data["to_signal"]),
+        _sanitize(data.get("close_price")), _sanitize(data.get("best_strategy")),
+        _sanitize(data.get("score")),
+        _sanitize(data.get("rsi")), _sanitize(data.get("adx")),
+        _sanitize(data.get("macd")),
+        _sanitize(data.get("collected_at", _now_iso())),
+    ]
+
+
+def build_inflection_stmt(data):
+    """Return (sql, args) tuple for a single inflection INSERT OR IGNORE."""
+    sql = f"INSERT OR IGNORE INTO inflection_events ({_INFL_COLS}) VALUES {_INFL_ONE}"
+    return (sql, _inflection_args(data))
+
+
+def build_inflection_multi(data_list):
+    """Return list of (sql, args) multi-row inflection INSERTs.
+
+    Batches up to 70 inflections per statement (13 cols × 70 = 910 params < 999).
+    """
+    if not data_list:
+        return []
+    _BATCH = 70
+    stmts = []
+    for i in range(0, len(data_list), _BATCH):
+        chunk = data_list[i : i + _BATCH]
+        all_args = []
+        for d in chunk:
+            all_args.extend(_inflection_args(d))
+        values = ",".join([_INFL_ONE] * len(chunk))
+        sql = f"INSERT OR IGNORE INTO inflection_events ({_INFL_COLS}) VALUES {values}"
+        stmts.append((sql, all_args))
+    return stmts
+
+
+def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
+    """Return a single (sql, args) multi-row INSERT for all strategies of one ticker.
+
+    Packs 12 strategies + 1 Buy&Hold benchmark into one statement (13 value-tuples,
+    19 columns × 13 = 247 bind params, well under SQLite's 999 limit).
+    """
+    _COLS = ("date, ticker, strategy_label, strategy_rank, is_benchmark, "
+             "score, cagr, sharpe, sortino, calmar, max_dd, "
+             "win_rate, n_trades, total_ret, profit_factor, expectancy, "
+             "avg_win, avg_loss, final_equity")
+    _ONE = "(?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)"
+
+    all_args = []
+    row_count = 0
     for r in strategy_rows:
         pf = r.get("profit_factor")
         if isinstance(pf, float) and (math.isinf(pf) or math.isnan(pf)):
             pf = None
-        stmts.append((sql, [
-            _safe(date_str), _safe(ticker), _safe(r["strategy_label"]),
-            _safe(r.get("strategy_rank")),
-            0,  # is_benchmark
-            _clean(_safe(r.get("score"))), _clean(_safe(r.get("cagr"))),
-            _clean(_safe(r.get("sharpe"))),
-            _clean(_safe(r.get("sortino"))), _clean(_safe(r.get("calmar"))),
-            _clean(_safe(r.get("max_dd"))),
-            _clean(_safe(r.get("win_rate"))), _safe(r.get("n_trades")),
-            _clean(_safe(r.get("total_ret"))),
-            _clean(_safe(pf)), _clean(_safe(r.get("expectancy"))),
-            _clean(_safe(r.get("avg_win"))), _clean(_safe(r.get("avg_loss"))),
-            _clean(_safe(r.get("final_equity"))),
-        ]))
-
-    # Buy & Hold row
+        all_args.extend([
+            _sanitize(date_str), _sanitize(ticker), _sanitize(r["strategy_label"]),
+            _sanitize(r.get("strategy_rank")), 0,
+            _sanitize(r.get("score")), _sanitize(r.get("cagr")),
+            _sanitize(r.get("sharpe")),
+            _sanitize(r.get("sortino")), _sanitize(r.get("calmar")),
+            _sanitize(r.get("max_dd")),
+            _sanitize(r.get("win_rate")), _sanitize(r.get("n_trades")),
+            _sanitize(r.get("total_ret")),
+            _sanitize(pf), _sanitize(r.get("expectancy")),
+            _sanitize(r.get("avg_win")), _sanitize(r.get("avg_loss")),
+            _sanitize(r.get("final_equity")),
+        ])
+        row_count += 1
     if bh_row:
-        stmts.append((sql, [
-            _safe(date_str), _safe(ticker), "Buy & Hold", None,
-            1,  # is_benchmark
-            None, _clean(_safe(bh_row.get("cagr"))),
-            _clean(_safe(bh_row.get("sharpe"))),
-            _clean(_safe(bh_row.get("sortino"))), _clean(_safe(bh_row.get("calmar"))),
-            _clean(_safe(bh_row.get("max_dd"))),
-            None, _safe(bh_row.get("n_trades", 1)),
-            _clean(_safe(bh_row.get("total_ret"))),
+        all_args.extend([
+            _sanitize(date_str), _sanitize(ticker), "Buy & Hold", None, 1,
+            None, _sanitize(bh_row.get("cagr")),
+            _sanitize(bh_row.get("sharpe")),
+            _sanitize(bh_row.get("sortino")), _sanitize(bh_row.get("calmar")),
+            _sanitize(bh_row.get("max_dd")),
+            None, _sanitize(bh_row.get("n_trades", 1)),
+            _sanitize(bh_row.get("total_ret")),
             None, None, None, None,
-            _clean(_safe(bh_row.get("final_equity"))),
-        ]))
+            _sanitize(bh_row.get("final_equity")),
+        ])
+        row_count += 1
+    if row_count == 0:
+        return []
+    values_clause = ",".join([_ONE] * row_count)
+    sql = f"INSERT OR REPLACE INTO strategy_results ({_COLS}) VALUES {values_clause}"
+    return [(sql, all_args)]
 
-    if stmts:
-        execute_batch(stmts)
 
-
-def insert_trade_log(date_str, ticker, strategy_label, trades):
-    """Batch-insert trade log for best strategy.
-
-    trades: list of dicts with keys: trade_date, action, price, shares, pnl
-    """
+def build_trade_stmts(date_str, ticker, strategy_label, trades):
+    """Return list of (sql, args) tuples for trade log."""
     if not trades:
-        return
+        return []
     sql = """
         INSERT OR REPLACE INTO trade_log
         (date, ticker, strategy_label, trade_date, action, price, shares, pnl)
         VALUES (?,?,?,?,?,?,?,?)
     """
-    stmts = [
+    return [
         (sql, [
-            _safe(date_str), _safe(ticker), _safe(strategy_label),
-            _safe(t["trade_date"]), _safe(t["action"]),
-            _clean(_safe(t.get("price"))), _safe(t.get("shares")),
-            _clean(_safe(t.get("pnl"))),
+            _sanitize(date_str), _sanitize(ticker), _sanitize(strategy_label),
+            _sanitize(t["trade_date"]), _sanitize(t["action"]),
+            _sanitize(t.get("price")), _sanitize(t.get("shares")),
+            _sanitize(t.get("pnl")),
         ])
         for t in trades
     ]
-    if stmts:
-        execute_batch(stmts)
 
 
 def insert_collection_run(market, tickers_target):
@@ -628,16 +722,15 @@ def query_inflections(market="ALL", start_date=None, end_date=None, direction=No
 
 
 def query_ticker_history(ticker=None):
-    """Get full history for a single ticker: snapshots + inflections + stats."""
-    rs = execute(
-        "SELECT * FROM daily_snapshots WHERE ticker = ? ORDER BY date ASC",
-        [ticker])
-    snapshots = _rows_to_dicts(rs)
-
-    rs = execute(
-        "SELECT * FROM inflection_events WHERE ticker = ? ORDER BY date ASC",
-        [ticker])
-    inflections = _rows_to_dicts(rs)
+    """Get full history for a single ticker: snapshots + inflections + stats.
+    Uses execute_batch() to fetch both tables in a single HTTP round-trip.
+    """
+    results = execute_batch([
+        ("SELECT * FROM daily_snapshots WHERE ticker = ? ORDER BY date ASC", [ticker]),
+        ("SELECT * FROM inflection_events WHERE ticker = ? ORDER BY date ASC", [ticker]),
+    ])
+    snapshots = _rows_to_dicts(results[0])
+    inflections = _rows_to_dicts(results[1])
 
     stats = {}
     if snapshots:
@@ -661,72 +754,118 @@ def query_ticker_history(ticker=None):
 
 
 def query_summary():
-    """Get overview: per-market last collection, date range, signal distribution."""
-    # Last collection run per market
-    last_collection_us = None
-    last_collection_kr = None
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT * FROM collection_runs WHERE market = ? ORDER BY id DESC LIMIT 1",
-            [mkt])
-        rows = _rows_to_dicts(rs)
-        if rows:
-            if mkt == "US":
-                last_collection_us = rows[0]
-            else:
-                last_collection_kr = rows[0]
+    """Get overview: per-market last collection, date range, signal distribution.
+    Uses execute_batch() to send all queries in a single HTTP request.
+    """
+    now = _now_iso()
+    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
 
-    # Date range
-    rs = execute(
-        "SELECT MIN(date) as earliest, MAX(date) as latest FROM daily_snapshots")
-    dr = rs.rows[0] if rs.rows else None
+    # All queries batched into one HTTP round-trip.
+    # Subqueries eliminate dependency on intermediate results.
+    stmts = [
+        # 0: last collection run US
+        ("SELECT * FROM collection_runs WHERE market = 'US' ORDER BY id DESC LIMIT 1", None),
+        # 1: last collection run KR
+        ("SELECT * FROM collection_runs WHERE market = 'KR' ORDER BY id DESC LIMIT 1", None),
+        # 2: date range
+        ("SELECT MIN(date) as earliest, MAX(date) as latest FROM daily_snapshots", None),
+        # 3: latest date US
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'US'", None),
+        # 4: latest date KR
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR'", None),
+        # 5: ticker count US (uses subquery to avoid dependency)
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'US' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'US')", None),
+        # 6: ticker count KR
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'KR' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR')", None),
+        # 7: signal dist US
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'US' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'US') GROUP BY signal", None),
+        # 8: signal dist KR
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'KR' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'KR') GROUP BY signal", None),
+        # 9: recent inflections
+        ("SELECT COUNT(*) FROM inflection_events WHERE date >= ?", [week_ago]),
+        # 10: lock US
+        ("SELECT expires_at FROM collection_locks WHERE market = 'US' AND expires_at > ?", [now]),
+        # 11: lock KR
+        ("SELECT expires_at FROM collection_locks WHERE market = 'KR' AND expires_at > ?", [now]),
+        # ── TW (Taiwan) — added 2026-05-01, slots 12-16 ──
+        # 12: last collection run TW
+        ("SELECT * FROM collection_runs WHERE market = 'TW' ORDER BY id DESC LIMIT 1", None),
+        # 13: latest date TW
+        ("SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW'", None),
+        # 14: ticker count TW
+        ("SELECT COUNT(*) FROM daily_snapshots WHERE market = 'TW' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW')", None),
+        # 15: signal dist TW
+        ("SELECT signal, COUNT(*) FROM daily_snapshots WHERE market = 'TW' AND date = "
+         "(SELECT MAX(date) FROM daily_snapshots WHERE market = 'TW') GROUP BY signal", None),
+        # 16: lock TW
+        ("SELECT expires_at FROM collection_locks WHERE market = 'TW' AND expires_at > ?", [now]),
+    ]
+
+    results = execute_batch(stmts)
+
+    # Parse results
+    last_collection_us = None
+    rows = _rows_to_dicts(results[0])
+    if rows:
+        last_collection_us = rows[0]
+
+    last_collection_kr = None
+    rows = _rows_to_dicts(results[1])
+    if rows:
+        last_collection_kr = rows[0]
+
+    dr = results[2].rows[0] if results[2].rows else None
     date_range = {"earliest": dr[0], "latest": dr[1]} if dr else {}
 
-    # Ticker counts per market (using each market's own latest date)
+    last_collection_tw = None
+    rows = _rows_to_dicts(results[12])
+    if rows:
+        last_collection_tw = rows[0]
+
+    latest_data_dates = {
+        "US": results[3].rows[0][0] if results[3].rows and results[3].rows[0][0] else None,
+        "KR": results[4].rows[0][0] if results[4].rows and results[4].rows[0][0] else None,
+        "TW": results[13].rows[0][0] if results[13].rows and results[13].rows[0][0] else None,
+    }
+
     ticker_counts = {}
+    if latest_data_dates["US"]:
+        ticker_counts["US"] = results[5].rows[0][0] if results[5].rows else 0
+    if latest_data_dates["KR"]:
+        ticker_counts["KR"] = results[6].rows[0][0] if results[6].rows else 0
+    if latest_data_dates["TW"]:
+        ticker_counts["TW"] = results[14].rows[0][0] if results[14].rows else 0
+
     signal_dist = {}
-    latest_data_dates = {}
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [mkt])
-        mkt_latest = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
-        latest_data_dates[mkt] = mkt_latest
-        if mkt_latest:
-            rs = execute(
-                "SELECT COUNT(*) FROM daily_snapshots WHERE market = ? AND date = ?",
-                [mkt, mkt_latest])
-            ticker_counts[mkt] = rs.rows[0][0]
-            # Signal distribution per market's latest date
-            rs = execute(
-                "SELECT signal, COUNT(*) FROM daily_snapshots "
-                "WHERE market = ? AND date = ? GROUP BY signal",
-                [mkt, mkt_latest])
-            for row in rs.rows:
-                sig, cnt = row[0], row[1]
-                signal_dist[sig] = signal_dist.get(sig, 0) + cnt
+    for rs in (results[7], results[8], results[15]):
+        for row in rs.rows:
+            sig, cnt = row[0], row[1]
+            signal_dist[sig] = signal_dist.get(sig, 0) + cnt
 
-    # Recent inflections (last 7 days)
-    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-    rs = execute(
-        "SELECT COUNT(*) FROM inflection_events WHERE date >= ?", [week_ago])
-    recent_inflections = rs.rows[0][0] if rs.rows else 0
+    recent_inflections = results[9].rows[0][0] if results[9].rows else 0
 
-    # Collection running?
-    collecting = is_collection_running()
-    collecting_us = is_market_collecting("US")
-    collecting_kr = is_market_collecting("KR")
+    collecting_us = bool(results[10].rows)
+    collecting_kr = bool(results[11].rows)
+    collecting_tw = bool(results[16].rows)
 
     return {
         "last_collection_us": last_collection_us,
         "last_collection_kr": last_collection_kr,
+        "last_collection_tw": last_collection_tw,
         "date_range": date_range,
         "signal_distribution": signal_dist,
         "ticker_counts": ticker_counts,
         "latest_data_dates": latest_data_dates,
         "recent_inflections": recent_inflections,
-        "collecting": collecting,
+        "collecting": collecting_us or collecting_kr or collecting_tw,
         "collecting_us": collecting_us,
         "collecting_kr": collecting_kr,
+        "collecting_tw": collecting_tw,
     }
 
 
@@ -812,7 +951,9 @@ def query_all_flips_batch(tickers, start_date, end_date, market=None):
 
 def query_ticker_full(ticker=None, date_str=None):
     """Get complete data for one ticker: snapshot + all strategies + trades + B&H.
-    If date_str is None, uses the most recent date available."""
+    If date_str is None, uses the most recent date available.
+    Uses execute_batch() to fetch all data in a single HTTP round-trip.
+    """
     if not date_str:
         rs = execute(
             "SELECT MAX(date) FROM daily_snapshots WHERE ticker = ?", [ticker])
@@ -820,36 +961,32 @@ def query_ticker_full(ticker=None, date_str=None):
         if not date_str:
             return {"snapshot": None, "strategies": [], "trades": [], "bh": None}
 
-    # Snapshot
-    rs = execute(
-        "SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
-        [ticker, date_str])
-    snaps = _rows_to_dicts(rs)
+    # Batch all 3 queries into a single HTTP round-trip
+    results = execute_batch([
+        # 0: Snapshot
+        ("SELECT * FROM daily_snapshots WHERE ticker = ? AND date = ?",
+         [ticker, date_str]),
+        # 1: All strategy results (12 strategies + B&H), split in Python
+        ("SELECT * FROM strategy_results "
+         "WHERE ticker = ? AND date = ? "
+         "ORDER BY is_benchmark ASC, strategy_rank ASC",
+         [ticker, date_str]),
+        # 2: Trade log
+        ("SELECT * FROM trade_log WHERE ticker = ? AND date = ? "
+         "ORDER BY trade_date ASC",
+         [ticker, date_str]),
+    ])
+
+    snaps = _rows_to_dicts(results[0])
     snapshot = snaps[0] if snaps else None
 
-    # Strategy results (12 strategies, excluding B&H)
-    rs = execute("""
-        SELECT * FROM strategy_results
-        WHERE ticker = ? AND date = ? AND is_benchmark = 0
-        ORDER BY strategy_rank ASC
-    """, [ticker, date_str])
-    strategies = _rows_to_dicts(rs)
-
-    # Buy & Hold
-    rs = execute("""
-        SELECT * FROM strategy_results
-        WHERE ticker = ? AND date = ? AND is_benchmark = 1
-    """, [ticker, date_str])
-    bh_rows = _rows_to_dicts(rs)
+    # Split strategies vs B&H from the combined result
+    all_strats = _rows_to_dicts(results[1])
+    strategies = [s for s in all_strats if not s.get("is_benchmark")]
+    bh_rows = [s for s in all_strats if s.get("is_benchmark")]
     bh = bh_rows[0] if bh_rows else None
 
-    # Trade log
-    rs = execute("""
-        SELECT * FROM trade_log
-        WHERE ticker = ? AND date = ?
-        ORDER BY trade_date ASC
-    """, [ticker, date_str])
-    trades = _rows_to_dicts(rs)
+    trades = _rows_to_dicts(results[2])
 
     return {
         "snapshot": snapshot,
@@ -933,18 +1070,78 @@ def load_cached_market_caps(market, max_age_days=7):
     return mcap_dict, age_hours
 
 
+# ── Chart cache ────────────────────────────────────────────────────────────
+
+def save_chart_cache(ticker, chart_b64):
+    """Cache a generated chart PNG (base64) for a ticker. Replaces existing."""
+    execute(
+        "INSERT OR REPLACE INTO chart_cache (ticker, chart_b64, created_at) "
+        "VALUES (?, ?, ?)",
+        [ticker, chart_b64, _now_iso()])
+
+
+def load_chart_cache(ticker, max_age_hours=18):
+    """Load a cached chart if fresh enough.
+
+    Returns chart_b64 string or None if stale/missing.
+    Charts are regenerated after max_age_hours (default 18h) to stay
+    reasonably fresh while avoiding unnecessary yfinance calls.
+    """
+    try:
+        rs = execute(
+            "SELECT chart_b64, created_at FROM chart_cache WHERE ticker = ?",
+            [ticker])
+    except Exception:
+        return None  # Table doesn't exist yet — skip cache
+
+    if not rs.rows:
+        return None
+
+    chart_b64, created_at = rs.rows[0]
+    try:
+        created = datetime.strptime(created_at[:19], "%Y-%m-%d %H:%M:%S")
+        age = datetime.now() - created
+        if age.total_seconds() > max_age_hours * 3600:
+            return None  # Stale
+    except (ValueError, TypeError):
+        return None  # Corrupt timestamp
+
+    return chart_b64
+
+
+def clear_chart_cache(ticker=None):
+    """Clear chart cache. If ticker given, clear just that one; else clear all."""
+    try:
+        if ticker:
+            execute("DELETE FROM chart_cache WHERE ticker = ?", [ticker])
+        else:
+            execute("DELETE FROM chart_cache", [])
+    except Exception:
+        pass
+
+
 # ── Incremental collection helper ──────────────────────────────────────────
 
-def get_collected_tickers(collection_date, market):
-    """Return set of tickers already collected on the given date (by collected_at).
+def get_collected_tickers(trading_date, market):
+    """Return set of tickers that already have a snapshot for `trading_date`.
 
-    Uses collected_at (not trading date) so weekend/holiday runs are correctly
-    detected.
+    Filters by `daily_snapshots.date` (the trading session the row represents),
+    NOT by `collected_at` (the UTC timestamp when the row was written). The
+    latter was the original implementation; it produced Bug 6 (Path I',
+    2026-05-01): a backfill on UTC day N writes rows with trading day N-1
+    (NY-tz), and the natural cron later same UTC day N then sees those
+    backfill rows as "already collected today" and skips the legitimate
+    trading-day-N collection. Filtering by `date` makes the gate trading-
+    day-aware and idempotent across multiple runs in one UTC day.
+
+    Caller is responsible for passing the right trading_date for the market
+    (use lib.digest_renderer.resolve_us_trading_day(None) for US,
+    resolve_kr_trading_day(None) for KR).
     """
     rs = execute(
         "SELECT DISTINCT ticker FROM daily_snapshots "
-        "WHERE collected_at LIKE ? AND market = ?",
-        [collection_date + "%", market])
+        "WHERE date = ? AND market = ?",
+        [trading_date, market])
     return {row[0] for row in rs.rows}
 
 
@@ -1065,11 +1262,6 @@ def is_market_collecting(market):
     return bool(rs.rows)
 
 
-def is_collection_running():
-    """Check if any collection is currently in progress."""
-    return is_market_collecting("US") or is_market_collecting("KR")
-
-
 def cleanup_stale_locks(max_age_hours=2):
     """Remove expired locks. Returns list of descriptions of cleaned locks."""
     cleaned = []
@@ -1083,35 +1275,6 @@ def cleanup_stale_locks(max_age_hours=2):
     if cleaned:
         execute("DELETE FROM collection_locks WHERE expires_at <= ?", [now])
     return cleaned
-
-
-def get_lock_status():
-    """Get lock status for all markets. Returns dict for health dashboard."""
-    status = {}
-    now = datetime.now()
-    for mkt in ("US", "KR"):
-        rs = execute(
-            "SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = ?",
-            [mkt])
-        if not rs.rows:
-            status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
-            continue
-
-        locked_at_str, locked_by, expires_at_str = rs.rows[0]
-        try:
-            locked_at = datetime.strptime(locked_at_str, "%Y-%m-%d %H:%M:%S")
-            expires_at = datetime.strptime(expires_at_str, "%Y-%m-%d %H:%M:%S")
-            age_secs = (now - locked_at).total_seconds()
-            is_active = expires_at > now
-            status[mkt] = {
-                "locked": is_active,
-                "age_minutes": round(age_secs / 60, 1),
-                "locked_by": locked_by,
-                "expires_at": expires_at_str,
-            }
-        except ValueError:
-            status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
-    return status
 
 
 # ── DB-based progress mechanism (replaces JSON progress files) ─────────────
@@ -1240,73 +1403,90 @@ def query_latest_audit():
 
 # ── Data coverage & health ─────────────────────────────────────────────────
 
-def query_data_coverage(lookback_days=30):
-    """Compute data coverage over last N days. Returns per-market stats."""
-    today = date.today()
+def query_health_summary():
+    """Aggregate health data for /api/signals/health endpoint.
+    Uses execute_batch() to send all queries in a single HTTP request.
+    """
+    today_str = date.today().strftime("%Y-%m-%d")
+    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
+    thirty_days_ago = (date.today() - timedelta(days=30)).strftime("%Y-%m-%d")
 
-    # Generate expected weekday dates
+    stmts = [
+        # 0: latest audit
+        ("SELECT * FROM audit_results ORDER BY id DESC LIMIT 1", None),
+        # 1: data coverage US
+        ("SELECT date, COUNT(*) as cnt FROM daily_snapshots "
+         "WHERE market = 'US' AND date >= ? GROUP BY date", [thirty_days_ago]),
+        # 2: data coverage KR
+        ("SELECT date, COUNT(*) as cnt FROM daily_snapshots "
+         "WHERE market = 'KR' AND date >= ? GROUP BY date", [thirty_days_ago]),
+        # 3: failed tickers today
+        ("SELECT * FROM failed_tickers WHERE run_date = ? "
+         "ORDER BY run_date DESC, market, ticker", [today_str]),
+        # 4: lock status US
+        ("SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = 'US'", None),
+        # 5: lock status KR
+        ("SELECT locked_at, locked_by, expires_at FROM collection_locks WHERE market = 'KR'", None),
+        # 6: collection health (last 7 days)
+        ("SELECT COUNT(*) as runs, AVG(duration_secs) as avg_dur, "
+         "AVG(CASE WHEN tickers_target > 0 THEN tickers_failed * 100.0 / tickers_target ELSE 0 END) as avg_fail "
+         "FROM collection_runs WHERE run_date >= ? AND status = 'completed'", [week_ago]),
+    ]
+
+    results = execute_batch(stmts)
+
+    # 0: latest audit
+    audit_rows = _rows_to_dicts(results[0])
+    latest_audit = audit_rows[0] if audit_rows else None
+
+    # 1-2: data coverage
     expected_dates = []
-    for i in range(lookback_days):
-        d = today - timedelta(days=i)
-        if d.weekday() < 5:  # Mon-Fri
+    for i in range(30):
+        d = date.today() - timedelta(days=i)
+        if d.weekday() < 5:
             expected_dates.append(d.strftime("%Y-%m-%d"))
 
-    result = {}
-    for mkt in ("US", "KR"):
-        rs = execute("""
-            SELECT date, COUNT(*) as cnt FROM daily_snapshots
-            WHERE market = ? AND date >= ?
-            GROUP BY date
-        """, [mkt, expected_dates[-1] if expected_dates else today.strftime("%Y-%m-%d")])
-        rows_map = {r[0]: r[1] for r in rs.rows}
-
+    data_gaps = {}
+    coverage = {}
+    for idx, mkt in ((1, "US"), (2, "KR")):
+        rows_map = {r[0]: r[1] for r in results[idx].rows}
         dates_present = [d for d in expected_dates if d in rows_map]
         dates_missing = [d for d in expected_dates if d not in rows_map]
-        incomplete = [{"date": d, "count": rows_map[d]}
-                      for d in dates_present if rows_map[d] < 80]
+        coverage_pct = (len(dates_present) / len(expected_dates) * 100) if expected_dates else 0
+        data_gaps[mkt] = dates_missing
+        coverage[mkt] = round(coverage_pct, 1)
 
-        coverage_pct = (
-            (len(dates_present) / len(expected_dates) * 100)
-            if expected_dates else 0
-        )
+    # 3: failed tickers today
+    failed_today = _rows_to_dicts(results[3])
 
-        result[mkt] = {
-            "expected_days": len(expected_dates),
-            "dates_present": dates_present,
-            "dates_missing": dates_missing,
-            "incomplete_dates": incomplete,
-            "ticker_counts_by_date": {d: rows_map.get(d, 0) for d in dates_present},
-            "coverage_pct": round(coverage_pct, 1),
-        }
+    # 4-5: lock status
+    now = datetime.now()
+    lock_status = {}
+    for idx, mkt in ((4, "US"), (5, "KR")):
+        if not results[idx].rows:
+            lock_status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
+            continue
+        locked_at_str, locked_by, expires_at_str = results[idx].rows[0]
+        try:
+            locked_at = datetime.strptime(locked_at_str, "%Y-%m-%d %H:%M:%S")
+            expires_at = datetime.strptime(expires_at_str, "%Y-%m-%d %H:%M:%S")
+            age_secs = (now - locked_at).total_seconds()
+            lock_status[mkt] = {
+                "locked": expires_at > now,
+                "age_minutes": round(age_secs / 60, 1),
+                "locked_by": locked_by,
+                "expires_at": expires_at_str,
+            }
+        except ValueError:
+            lock_status[mkt] = {"locked": False, "age_minutes": None, "locked_by": None}
 
-    return result
-
-
-def query_health_summary():
-    """Aggregate health data for /api/signals/health endpoint."""
-    # Latest audit
-    latest_audit = query_latest_audit()
-
-    # Data coverage (30 days)
-    coverage_data = query_data_coverage(lookback_days=30)
-    data_gaps = {
-        "US": coverage_data["US"]["dates_missing"],
-        "KR": coverage_data["KR"]["dates_missing"],
+    # 6: collection health
+    row = results[6].rows[0] if results[6].rows else None
+    collection_health = {
+        "last_7_days_runs": (row[0] or 0) if row else 0,
+        "avg_duration_secs": round((row[1] or 0), 1) if row else 0,
+        "avg_fail_rate_pct": round((row[2] or 0), 1) if row else 0,
     }
-    coverage = {
-        "US": coverage_data["US"]["coverage_pct"],
-        "KR": coverage_data["KR"]["coverage_pct"],
-    }
-
-    # Failed tickers today
-    today_str = date.today().strftime("%Y-%m-%d")
-    failed_today = query_failed_tickers(run_date=today_str)
-
-    # Lock status
-    lock_status = get_lock_status()
-
-    # Collection health (last 7 days)
-    collection_health = _query_collection_health()
 
     return {
         "latest_audit": latest_audit,
@@ -1315,26 +1495,6 @@ def query_health_summary():
         "failed_tickers_today": failed_today,
         "lock_status": lock_status,
         "collection_health": collection_health,
-    }
-
-
-def _query_collection_health():
-    """Get collection stats for the last 7 days."""
-    week_ago = (date.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-    rs = execute("""
-        SELECT COUNT(*) as runs,
-               AVG(duration_secs) as avg_dur,
-               AVG(CASE WHEN tickers_target > 0
-                   THEN tickers_failed * 100.0 / tickers_target ELSE 0 END) as avg_fail
-        FROM collection_runs
-        WHERE run_date >= ? AND status = 'completed'
-    """, [week_ago])
-    row = rs.rows[0] if rs.rows else None
-
-    return {
-        "last_7_days_runs": (row[0] or 0) if row else 0,
-        "avg_duration_secs": round((row[1] or 0), 1) if row else 0,
-        "avg_fail_rate_pct": round((row[2] or 0), 1) if row else 0,
     }
 
 
@@ -1413,7 +1573,7 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
             biz_days += 1
     start_date = d.strftime("%Y-%m-%d")
 
-    # 1. Get all snapshots for ref_date
+    # 1. Build both queries
     snap_sql = "SELECT * FROM daily_snapshots WHERE date = ?"
     snap_params = [ref_date]
     if market and market.upper() != "ALL":
@@ -1421,10 +1581,6 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
         snap_params.append(market.upper())
     snap_sql += " ORDER BY score DESC"
 
-    rs = execute(snap_sql, snap_params)
-    snapshots = _rows_to_dicts(rs)
-
-    # 2. Get all flips within lookback window
     flip_sql = ("SELECT ticker, date, from_signal, to_signal "
                  "FROM inflection_events WHERE date BETWEEN ? AND ?")
     flip_params = [start_date, ref_date]
@@ -1433,7 +1589,13 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
         flip_params.append(market.upper())
     flip_sql += " ORDER BY date DESC"
 
-    rs = execute(flip_sql, flip_params)
+    # 2. Execute both in a single HTTP round-trip
+    batch_results = execute_batch([
+        (snap_sql, snap_params),
+        (flip_sql, flip_params),
+    ])
+    snapshots = _rows_to_dicts(batch_results[0])
+    rs = batch_results[1]
 
     # 3. Build lookup: most recent flip per ticker
     flip_lookup = {}
@@ -1457,6 +1619,147 @@ def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10
             row["flip_from"] = None
             row["flip_to"] = None
             row["flip_date"] = None
+
+    return snapshots
+
+
+# ── screening_v3 / Path G: enriched_snapshots helpers ──────────────────
+
+def upsert_enriched_snapshot(data):
+    """INSERT OR REPLACE one row into enriched_snapshots.
+
+    Required keys in data dict: ticker, ref_date.
+    Optional: moat, growth_driver, fwd_pe, peer_pe_median, fwd_pe_5y_median,
+    pb, fcf_yield, peg, catalysts_json (str), confidence_flag.
+    Sets created_at automatically. Idempotent (PRIMARY KEY ticker+ref_date).
+    """
+    cols = (
+        "ticker, ref_date, moat, growth_driver, fwd_pe, peer_pe_median, "
+        "fwd_pe_5y_median, pb, fcf_yield, peg, catalysts_json, "
+        "confidence_flag, created_at"
+    )
+    placeholders = ", ".join(["?"] * 13)
+    sql = f"INSERT OR REPLACE INTO enriched_snapshots ({cols}) VALUES ({placeholders})"
+    args = [
+        _sanitize(data["ticker"]),
+        _sanitize(data["ref_date"]),
+        _sanitize(data.get("moat")),
+        _sanitize(data.get("growth_driver")),
+        _sanitize(data.get("fwd_pe")),
+        _sanitize(data.get("peer_pe_median")),
+        _sanitize(data.get("fwd_pe_5y_median")),
+        _sanitize(data.get("pb")),
+        _sanitize(data.get("fcf_yield")),
+        _sanitize(data.get("peg")),
+        _sanitize(data.get("catalysts_json")),
+        _sanitize(data.get("confidence_flag")),
+        _now_iso(),
+    ]
+    return execute(sql, args)
+
+
+def query_snapshots_with_research(ref_date=None, market="ALL", lookback_biz_days=10):
+    """Like query_snapshots_with_flips, but also merges enriched_snapshots data.
+
+    Each returned row includes the snapshot fields, flip metadata, AND
+    research enrichment fields (moat, growth_driver, fwd_pe, peer_pe_median,
+    fwd_pe_5y_median, pb, fcf_yield, peg, catalysts (parsed list),
+    confidence_flag). Tickers without enrichment get None for those fields.
+    Used by /api/signals/daily-digest endpoint.
+    """
+    if not ref_date:
+        ref_date = date.today().strftime("%Y-%m-%d")
+
+    # Compute lookback_start same as query_snapshots_with_flips
+    ref = datetime.strptime(ref_date, "%Y-%m-%d").date()
+    biz_days = 0
+    d = ref
+    while biz_days < lookback_biz_days:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            biz_days += 1
+    start_date = d.strftime("%Y-%m-%d")
+
+    snap_sql = "SELECT * FROM daily_snapshots WHERE date = ?"
+    snap_params = [ref_date]
+    if market and market.upper() != "ALL":
+        snap_sql += " AND market = ?"
+        snap_params.append(market.upper())
+    snap_sql += " ORDER BY score DESC"
+
+    flip_sql = ("SELECT ticker, date, from_signal, to_signal "
+                "FROM inflection_events WHERE date BETWEEN ? AND ?")
+    flip_params = [start_date, ref_date]
+    if market and market.upper() != "ALL":
+        flip_sql += " AND market = ?"
+        flip_params.append(market.upper())
+    flip_sql += " ORDER BY date DESC"
+
+    enrich_sql = "SELECT * FROM enriched_snapshots WHERE ref_date = ?"
+    enrich_params = [ref_date]
+
+    batch_results = execute_batch([
+        (snap_sql, snap_params),
+        (flip_sql, flip_params),
+        (enrich_sql, enrich_params),
+    ])
+    snapshots = _rows_to_dicts(batch_results[0])
+    flip_rs = batch_results[1]
+    enrich_rows = _rows_to_dicts(batch_results[2])
+
+    # Build flip lookup (most recent per ticker)
+    flip_lookup = {}
+    for row in flip_rs.rows:
+        ticker, flip_date_val, from_sig, to_sig = row
+        if ticker not in flip_lookup:
+            flip_lookup[ticker] = {
+                "flip_from": from_sig,
+                "flip_to": to_sig,
+                "flip_date": flip_date_val,
+            }
+
+    # Build enrichment lookup
+    enrich_lookup = {row["ticker"]: row for row in enrich_rows}
+
+    # Merge into snapshots
+    for row in snapshots:
+        flip = flip_lookup.get(row["ticker"])
+        if flip:
+            row["flip_from"] = flip["flip_from"]
+            row["flip_to"] = flip["flip_to"]
+            row["flip_date"] = flip["flip_date"]
+        else:
+            row["flip_from"] = None
+            row["flip_to"] = None
+            row["flip_date"] = None
+
+        enrich = enrich_lookup.get(row["ticker"])
+        if enrich:
+            row["moat"] = enrich.get("moat")
+            row["growth_driver"] = enrich.get("growth_driver")
+            row["fwd_pe"] = enrich.get("fwd_pe")
+            row["peer_pe_median"] = enrich.get("peer_pe_median")
+            row["fwd_pe_5y_median"] = enrich.get("fwd_pe_5y_median")
+            row["pb"] = enrich.get("pb")
+            row["fcf_yield"] = enrich.get("fcf_yield")
+            row["peg"] = enrich.get("peg")
+            cat_json = enrich.get("catalysts_json")
+            try:
+                row["catalysts"] = json.loads(cat_json) if cat_json else []
+            except (json.JSONDecodeError, TypeError):
+                row["catalysts"] = []
+            row["confidence_flag"] = enrich.get("confidence_flag")
+        else:
+            row["moat"] = None
+            row["growth_driver"] = None
+            row["fwd_pe"] = None
+            row["peer_pe_median"] = None
+            row["fwd_pe_5y_median"] = None
+            row["pb"] = None
+            row["fcf_yield"] = None
+            row["peg"] = None
+            row["catalysts"] = []
+            row["confidence_flag"] = None
 
     return snapshots
 

@@ -11,18 +11,22 @@
     { "src": "^/ticker$", "dest": "/api/ticker_index.py" },
     { "src": "^/signals$", "dest": "/api/signals_index.py" },
 
+    { "src": "^/api/signals/init$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily-with-flips$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/daily-digest$", "dest": "/api/api.py" },
     { "src": "^/api/signals/available-dates$", "dest": "/api/api.py" },
     { "src": "^/api/signals/strategy-ranking$", "dest": "/api/api.py" },
     { "src": "^/api/signals/company-names$", "dest": "/api/api.py" },
     { "src": "^/api/signals/inflections$", "dest": "/api/api.py" },
     { "src": "^/api/signals/progress$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/collect$", "dest": "/api/api.py" },
     { "src": "^/api/signals/summary$", "dest": "/api/api.py" },
     { "src": "^/api/signals/health$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily$", "dest": "/api/api.py" },
     { "src": "^/api/signals/ticker/(.+)$", "dest": "/api/api.py?ticker=$1" },
 
     { "src": "^/api/scanner/generate-report$", "dest": "/api/api.py" },
+    { "src": "^/api/scanner/chart/(.+)$", "dest": "/api/api.py?ticker=$1" },
     { "src": "^/api/scanner/report/(.+)$", "dest": "/api/api.py?id=$1" },
     { "src": "^/api/scanner/reports$", "dest": "/api/api.py" },
 

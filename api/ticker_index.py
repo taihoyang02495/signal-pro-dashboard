@@ -15,13 +15,16 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Signal Pro — Single Ticker</title>
-<script src="https://cdn.plot.ly/plotly-2.35.0.min.js"></script>
+<script src="https://cdn.plot.ly/plotly-2.35.0.min.js" defer></script>
 <style>
   :root {
     --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
     --fg: #e6edf3; --fg2: #8b949e; --accent: #58a6ff;
+    --buy: #3fb950; --sell: #f85149; --warning: #f0883e;
     --green: #3fb950; --red: #f85149; --yellow: #d29922;
-    --border: #30363d; --font-mono: 'SF Mono', 'Consolas', 'Monaco', monospace;
+    --border: #30363d; --border2: #2a3a5e;
+    --btn-primary: #238636; --btn-primary-hover: #2ea043;
+    --font-mono: 'SF Mono', 'Consolas', 'Monaco', monospace;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -30,16 +33,16 @@ PAGE_HTML = r"""<!DOCTYPE html>
   }
 
     .nav-bar {
-        background: #0d1117; border-bottom: 1px solid #2a3a5e;
+        background: var(--bg); border-bottom: 1px solid var(--border2);
         padding: 0 24px; display: flex; gap: 0;
     }
     .nav-link {
-        padding: 10px 20px; color: #8b949e; text-decoration: none;
+        padding: 10px 20px; color: var(--fg2); text-decoration: none;
         font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
         transition: all 0.2s;
     }
-    .nav-link:hover { color: #e0e0e0; }
-    .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+    .nav-link:hover { color: var(--fg); }
+    .nav-link.active { color: var(--accent); border-bottom-color: var(--accent); }
 
   /* ── Header ── */
   .header {
@@ -79,6 +82,15 @@ PAGE_HTML = r"""<!DOCTYPE html>
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   #loading-msg { color: var(--fg2); font-size: 16px; }
+
+  /* Chart-area lazy-load placeholder (DB-mode page → live backtest in background). */
+  .chart-loading {
+    text-align: center; padding: 60px 20px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  .chart-loading .spinner { width: 40px; height: 40px; border-width: 3px; }
+  .chart-loading .msg { color: var(--fg2); font-size: 15px; }
+  .chart-loading .sub { color: #666; font-size: 12px; max-width: 480px; }
 
   /* ── Content ── */
   .content { max-width: 1440px; margin: 0 auto; padding: 20px 24px; }
@@ -244,6 +256,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
   }
   th:first-child { text-align: left; }
   th:hover { color: var(--accent); }
+  th.sort-asc::after { content: ' \2191'; color: var(--accent); font-size: 10px; }
+  th.sort-desc::after { content: ' \2193'; color: var(--accent); font-size: 10px; }
   td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
   td:first-child { text-align: left; font-weight: 600; }
   tr:hover { background: var(--bg3); }
@@ -357,6 +371,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <select id="market" onchange="onMarketChange()" title="Market">
       <option value="US">US</option>
       <option value="KR">Korea</option>
+      <option value="TW">Taiwan</option>
     </select>
     <div id="suggest-wrap">
       <input id="ticker" type="text" placeholder="Ticker(s): NVDA  or  NVDA, MSFT, GOOGL" value="NVDA">
@@ -445,6 +460,22 @@ const PLOTLY_LAYOUT_BASE = {
 };
 const PLOTLY_CONFIG = { responsive: true, displaylogo: false,
   modeBarButtonsToRemove: ['lasso2d','select2d'] };
+// ── Plotly helper: use react() for efficient re-renders ──
+const _plotlyInited = new Set();
+function plotlyRender(el, traces, layout, config) {
+    var id = typeof el === 'string' ? el : el.id;
+    try {
+        if (id && _plotlyInited.has(id)) {
+            Plotly.react(el, traces, layout, config || PLOTLY_CONFIG);
+        } else {
+            Plotly.newPlot(el, traces, layout, config || PLOTLY_CONFIG);
+            if (id) _plotlyInited.add(id);
+        }
+    } catch(e) {
+        Plotly.newPlot(el, traces, layout, config || PLOTLY_CONFIG);
+        if (id) _plotlyInited.add(id);
+    }
+}
 const COLORS = ['#58a6ff','#3fb950','#f85149','#d29922','#bc8cff',
   '#f0883e','#a5d6ff','#7ee787','#ff7b72','#e3b341','#d2a8ff','#ffa657'];
 
@@ -503,12 +534,22 @@ const KR_TICKERS = [
 ];
 
 function getMarket() { return document.getElementById('market')?.value || 'US'; }
-function currencySymbol() { return getMarket() === 'KR' ? '₩' : '$'; }
+function currencySymbol() {
+  const m = getMarket();
+  if (m === 'KR') return '₩';
+  if (m === 'TW') return 'NT$';
+  return '$';
+}
 
 let currentData = null;
 let batchData = null;
 let currentTab = 'price_signals';
 let selectedStrategyIdx = 0;  // index into currentData.results; 0 = best
+// Race-guard for the DB-mode → live-backtest lazy-load. Each runAnalysis()
+// call increments this; loadChartsLive() checks the token before applying
+// late responses, so a user changing tickers mid-flight doesn't get the
+// previous ticker's chart data overwriting the current view.
+let _chartLoadToken = 0;
 
 function showLoading(msg) {
   document.getElementById('loading-msg').textContent = msg || 'Analyzing...';
@@ -521,13 +562,58 @@ function showError(msg) {
 }
 function hideError() { document.getElementById('error-msg').style.display = 'none'; }
 
+// ── Lazy-load charts (DB-mode page → live backtest in background) ──
+// Called from renderSingle() when the initial response was source='db'.
+// Fires a parallel /api/ticker/analyze with source='live' and replaces the
+// chart-area spinner with charts when the response arrives. The token guard
+// drops late responses if the user switched tickers mid-flight.
+async function loadChartsLive(ticker, years, market, token) {
+  const chartArea = document.getElementById('chart-area');
+  try {
+    const resp = await fetch('/api/ticker/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticker, years, market, source: 'live' }),
+    });
+    const liveData = await resp.json();
+    // Bail if user moved on (a later runAnalysis bumped the token).
+    if (token !== _chartLoadToken) return;
+    if (!resp.ok) throw new Error(liveData.error || 'Server error');
+    // Promote live data to currentData so chart-tab clicks use the equity curves.
+    currentData = liveData;
+    selectedStrategyIdx = 0;
+    renderChartTabs(liveData);
+    if (liveData.results && liveData.results[0]) {
+      renderTradeLog(liveData.results[0]);
+    }
+  } catch (e) {
+    if (token !== _chartLoadToken) return;
+    if (chartArea) {
+      // Graceful escape hatch — show error + the legacy manual button.
+      chartArea.innerHTML = '<div class="chart-loading">'
+        + '<p style="color:#f85149;margin:0;">Charts failed to load: ' + (e.message || 'unknown error') + '</p>'
+        + '<button onclick="window._analysisSource=\'live\';runAnalysis()" '
+        + 'style="padding:12px 32px;font-size:16px;background:#3b82f6;color:white;border:none;border-radius:8px;cursor:pointer;">'
+        + '📈 Retry Live Backtest</button>'
+        + '</div>';
+    }
+  }
+}
+
 // ── Run analysis ─────────────────────────────────────────────────────
 async function runAnalysis() {
   const raw = document.getElementById('ticker').value.trim();
   const years = parseFloat(document.getElementById('years').value) || 5;
   if (!raw) return;
 
+  // Bump the chart-load race token. Any in-flight loadChartsLive() from a
+  // prior ticker will detect the mismatch on response and bail out.
+  _chartLoadToken += 1;
+
   hideError();
+  // Clear stale DB quick-view bar
+  const qbar = document.getElementById('db-quick-bar');
+  if (qbar) { qbar.className = 'db-quick-bar'; qbar.innerHTML = ''; }
   document.getElementById('single-view').classList.add('hidden');
   document.getElementById('batch-view').classList.add('hidden');
 
@@ -613,8 +699,20 @@ async function runAnalysis() {
 // ── Format helpers ───────────────────────────────────────────────────
 const fmt = (v, d=1) => v == null ? '--' : v.toFixed(d);
 const fmtPct = (v, d=1) => v == null ? '--' : (v >= 0 ? '+' : '') + v.toFixed(d) + '%';
-const fmtDollar = (v) => v == null ? '--' : getMarket()==='KR' ? '₩'+Math.round(v).toLocaleString() : '$'+v.toLocaleString('en-US',{maximumFractionDigits:0});
-const fmtPrice = (v) => v == null ? '--' : getMarket()==='KR' ? '₩'+Math.round(v).toLocaleString() : '$'+v.toFixed(2);
+const fmtDollar = (v) => {
+  if (v == null) return '--';
+  const m = getMarket();
+  if (m === 'KR') return '₩' + Math.round(v).toLocaleString();
+  if (m === 'TW') return 'NT$' + Math.round(v).toLocaleString();
+  return '$' + v.toLocaleString('en-US', {maximumFractionDigits: 0});
+};
+const fmtPrice = (v) => {
+  if (v == null) return '--';
+  const m = getMarket();
+  if (m === 'KR') return '₩' + Math.round(v).toLocaleString();
+  if (m === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  return '$' + v.toFixed(2);
+};
 const cls = (v) => v == null ? '' : v >= 0 ? 'pos' : 'neg';
 
 // ── SINGLE TICKER RENDER ─────────────────────────────────────────────
@@ -660,18 +758,32 @@ function renderSingle(d) {
   document.getElementById('single-view').classList.remove('hidden');
 
   if (isDbSource) {
-    // DB mode: show "Run Live Backtest" button instead of charts
+    // DB mode: render cards/stats from cached daily snapshot instantly,
+    // and kick off a background live backtest to populate the chart area.
+    // The chart-area shows a spinner + status text until the live response
+    // arrives (~15-30s) and renderChartTabs replaces the placeholder.
     const chartArea = document.getElementById('chart-area');
     if (chartArea) {
-      chartArea.innerHTML = '<div style="text-align:center;padding:40px 20px;">'
-        + '<p style="color:#aaa;margin-bottom:16px;">Charts require live backtest data (equity curves, indicator time-series).</p>'
-        + '<button onclick="window._analysisSource=\'live\';runAnalysis()" '
-        + 'style="padding:12px 32px;font-size:16px;background:#3b82f6;color:white;border:none;border-radius:8px;cursor:pointer;">'
-        + '\ud83d\udcc8 Run Live Backtest for Charts</button></div>';
+      chartArea.innerHTML = '<div class="chart-loading">'
+        + '<div class="spinner"></div>'
+        + '<p class="msg">Loading charts\u2026 (~20s)</p>'
+        + '<p class="sub">Strategy results above are from the cached daily snapshot. Charts require a live backtest (equity curves + indicator time-series).</p>'
+        + '</div>';
     }
-    // Trade log from DB
+    // Trade log from DB renders immediately so the page still feels populated.
+    // It will be re-rendered with live trades when loadChartsLive() returns.
     if (d.best && d.best.trades && d.best.trades.length) {
       renderTradeLog(d.best);
+    }
+    // Snapshot the inputs at the moment we kick off the lazy-load. If the
+    // user changes ticker mid-flight, _chartLoadToken bumps in runAnalysis()
+    // and the in-flight response gets dropped on arrival.
+    const _t = _chartLoadToken;
+    const _ticker = (document.getElementById('ticker').value || '').trim().toUpperCase();
+    const _years = parseFloat(document.getElementById('years').value) || 5;
+    const _market = getMarket();
+    if (_ticker) {
+      loadChartsLive(_ticker, _years, _market, _t);
     }
   } else {
     // Live mode: render charts as normal
@@ -1022,13 +1134,24 @@ function sortTable(colIdx) {
   sortDir[colIdx] = !(sortDir[colIdx] || false);
   const dir = sortDir[colIdx] ? 1 : -1;
   rows.sort((a, b) => {
-    const aVal = a.cells[colIdx].textContent.replace(/[$₩,%+]/g, '');
-    const bVal = b.cells[colIdx].textContent.replace(/[$₩,%+]/g, '');
+    // Strip all non-numeric characters (currency symbols $/₩/NT$, commas, %, +).
+    // Keeps digits, decimal point, and minus sign so parseFloat works for
+    // negative numbers and decimals.
+    const aVal = a.cells[colIdx].textContent.trim().replace(/[^\d.\-]/g, '');
+    const bVal = b.cells[colIdx].textContent.trim().replace(/[^\d.\-]/g, '');
     const aNum = parseFloat(aVal), bNum = parseFloat(bVal);
-    if (!isNaN(aNum) && !isNaN(bNum)) return (aNum - bNum) * dir;
-    return aVal.localeCompare(bVal) * dir;
+    const aSpecial = aVal === '--' || aVal === 'inf' || aVal === '' || isNaN(aNum);
+    const bSpecial = bVal === '--' || bVal === 'inf' || bVal === '' || isNaN(bNum);
+    if (aSpecial && bSpecial) return 0;
+    if (aSpecial) return 1;
+    if (bSpecial) return -1;
+    return (aNum - bNum) * dir;
   });
   rows.forEach(r => tbody.appendChild(r));
+  table.querySelectorAll('th').forEach((th, i) => {
+    th.classList.remove('sort-asc', 'sort-desc');
+    if (i === colIdx) th.classList.add(sortDir[colIdx] ? 'sort-asc' : 'sort-desc');
+  });
 }
 
 // ── Chart Tabs ───────────────────────────────────────────────────────
@@ -1088,7 +1211,7 @@ function onStrategyChange() {
 
 function drawChart(tabId, d) {
   const el = document.getElementById('chart-area');
-  const layout = JSON.parse(JSON.stringify(PLOTLY_LAYOUT_BASE));
+  const layout = structuredClone(PLOTLY_LAYOUT_BASE);
 
   if (tabId === 'equity') {
     const traces = d.results.map((r, i) => ({
@@ -1104,7 +1227,7 @@ function drawChart(tabId, d) {
     layout.yaxis.title = 'Portfolio Value (' + currencySymbol() + ')';
     layout.xaxis.rangebreaks = [{ bounds: ["sat", "mon"] }];
     layout.height = 500;
-    Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+    plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 
   } else if (tabId === 'cagr') {
     const labels = d.results.map(r => r.label).concat('Buy & Hold');
@@ -1112,7 +1235,7 @@ function drawChart(tabId, d) {
     const colors = d.results.map((r, i) => COLORS[i % COLORS.length]).concat('#8b949e');
     layout.title = 'CAGR Comparison';
     layout.xaxis.title = 'CAGR (%)';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: labels, x: vals, type: 'bar', orientation: 'h',
       marker: { color: colors }, text: vals.map(v => (v >= 0 ? '+' : '') + v.toFixed(1) + '%'),
       textposition: 'outside', textfont: { size: 10 },
@@ -1127,12 +1250,12 @@ function drawChart(tabId, d) {
     layout.title = 'Risk-Return Map'; layout.xaxis.title = 'Max DD (%) → closer to 0 is better';
     layout.yaxis.title = 'Sharpe Ratio'; layout.showlegend = false;
     layout.height = 500;
-    Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+    plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 
   } else if (tabId === 'scores') {
     const sorted = [...d.results].sort((a, b) => a.score - b.score);
     layout.title = 'Composite Score Ranking'; layout.xaxis.title = 'Score';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: sorted.map(r => r.label), x: sorted.map(r => r.score), type: 'bar',
       orientation: 'h', marker: { color: sorted.map((r, i) => COLORS[i % COLORS.length]) },
       text: sorted.map(r => r.score != null ? r.score.toFixed(1) : '--'),
@@ -1142,7 +1265,7 @@ function drawChart(tabId, d) {
   } else if (tabId === 'winrate') {
     const sorted = [...d.results].sort((a, b) => a.win_rate - b.win_rate);
     layout.title = 'Win Rate'; layout.xaxis.title = 'Win Rate (%)';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: sorted.map(r => r.label), x: sorted.map(r => r.win_rate), type: 'bar',
       orientation: 'h', marker: { color: sorted.map((r, i) => COLORS[i % COLORS.length]) },
       text: sorted.map(r => r.win_rate != null ? r.win_rate.toFixed(1) + '%' : '--'),
@@ -1487,7 +1610,7 @@ function drawPriceSignals(d, el) {
 
   // ── Layout ──
   const layout = {
-    ...JSON.parse(JSON.stringify(PLOTLY_LAYOUT_BASE)),
+    ...structuredClone(PLOTLY_LAYOUT_BASE),
     margin: { t: 90, r: 20, b: 40, l: 60 },
     title: { text: `${d.ticker} — Price + Trading Signals (${strat.label})`, font: { size: 14, color: '#e6edf3' }, y: 0.99, x: 0.5, xanchor: 'center', pad: { t: 0 } },
     yaxis: {
@@ -1506,7 +1629,7 @@ function drawPriceSignals(d, el) {
     legend: { orientation: 'h', y: 1.02, x: 0.5, xanchor: 'center', font: { size: 10, color: '#8b949e' }, bgcolor: 'rgba(0,0,0,0)' },
   };
 
-  Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+  plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 }
 
 function drawIndicatorChart(d, el) {
@@ -1578,7 +1701,7 @@ function drawIndicatorChart(d, el) {
   }
 
   const layout = {
-    ...JSON.parse(JSON.stringify(PLOTLY_LAYOUT_BASE)),
+    ...structuredClone(PLOTLY_LAYOUT_BASE),
     height: 1200, title: `${d.ticker} — All Indicators + Trade Signals`,
     grid: { rows: 8, columns: 1, subplots: [['xy'],['xy2'],['xy3'],['xy4'],['xy5'],['xy6'],['xy7'],['xy8']], roworder: 'top to bottom' },
     xaxis: { gridcolor: '#21262d', linecolor: '#30363d', rangeslider: { visible: false }, rangebreaks: [{ bounds: ["sat", "mon"] }] },
@@ -1612,7 +1735,7 @@ function drawIndicatorChart(d, el) {
       { type: 'line', xref: 'paper', yref: 'y8', x0: 0, x1: 1, y0: 20, y1: 20, line: { color: '#3fb950', dash: 'dash', width: 0.8 } },
     ],
   };
-  Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+  plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 }
 
 function drawBestDrillDown(d, el) {
@@ -1645,13 +1768,13 @@ function drawBestDrillDown(d, el) {
     }
   }
 
-  const layout = { ...JSON.parse(JSON.stringify(PLOTLY_LAYOUT_BASE)),
+  const layout = { ...structuredClone(PLOTLY_LAYOUT_BASE),
     title: `${d.ticker} — ${b.label} Equity + Trades`,
     yaxis: { ...PLOTLY_LAYOUT_BASE.yaxis, title: 'Portfolio Value (' + currencySymbol() + ')' },
     height: 500,
   };
   layout.xaxis.rangebreaks = [{ bounds: ["sat", "mon"] }];
-  Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+  plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 }
 
 function renderTradeLog(best) {
@@ -1741,13 +1864,13 @@ function switchBatchTab(tabId) {
 
 function drawBatchChart(tabId, results) {
   const el = document.getElementById('batch-chart-area');
-  const layout = JSON.parse(JSON.stringify(PLOTLY_LAYOUT_BASE));
+  const layout = structuredClone(PLOTLY_LAYOUT_BASE);
 
   if (tabId === 'b_cagr') {
     const tickers = results.map(r => r.ticker);
     layout.title = 'Best Strategy vs Buy & Hold CAGR';
     layout.barmode = 'group';
-    Plotly.newPlot(el, [
+    plotlyRender(el, [
       { y: tickers, x: results.map(r => r.best.cagr), name: 'Best Strategy',
         type: 'bar', orientation: 'h', marker: { color: '#58a6ff' } },
       { y: tickers, x: results.map(r => r.bh.cagr), name: 'Buy & Hold',
@@ -1766,11 +1889,11 @@ function drawBatchChart(tabId, results) {
     layout.xaxis.rangebreaks = [{ bounds: ["sat", "mon"] }];
     layout.shapes = [{ type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: 100, y1: 100,
       line: { color: '#8b949e', dash: 'dash', width: 0.8 } }];
-    Plotly.newPlot(el, traces, layout, PLOTLY_CONFIG);
+    plotlyRender(el, traces, layout, PLOTLY_CONFIG);
 
   } else if (tabId === 'b_sharpe') {
     layout.title = 'Sharpe Ratio'; layout.xaxis.title = 'Sharpe';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: results.map(r => r.ticker), x: results.map(r => r.best.sharpe),
       type: 'bar', orientation: 'h',
       marker: { color: results.map((r, i) => COLORS[i % COLORS.length]) },
@@ -1779,7 +1902,7 @@ function drawBatchChart(tabId, results) {
 
   } else if (tabId === 'b_dd') {
     layout.title = 'Max Drawdown'; layout.xaxis.title = 'Max DD (%)';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: results.map(r => r.ticker), x: results.map(r => r.best.max_dd),
       type: 'bar', orientation: 'h',
       marker: { color: results.map((r, i) => COLORS[i % COLORS.length]) },
@@ -1795,7 +1918,7 @@ function drawBatchChart(tabId, results) {
     results.forEach(r => { freq[r.best.label] = (freq[r.best.label] || 0) + 1; });
     const sorted = Object.entries(freq).sort((a, b) => b[1] - a[1]);
     layout.title = 'Strategy Frequency (wins)'; layout.xaxis.title = '# Tickers';
-    Plotly.newPlot(el, [{
+    plotlyRender(el, [{
       y: sorted.map(s => s[0]), x: sorted.map(s => s[1]),
       type: 'bar', orientation: 'h',
       marker: { color: sorted.map((s, i) => COLORS[i % COLORS.length]) },

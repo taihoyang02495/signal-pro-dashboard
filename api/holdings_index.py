@@ -16,22 +16,30 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Signal Pro — Holdings</title>
     <style>
+        :root {
+            --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
+            --fg: #e6edf3; --fg2: #8b949e;
+            --border: #30363d; --border2: #2a3a5e;
+            --accent: #58a6ff;
+            --buy: #3fb950; --sell: #f85149; --warning: #f0883e;
+            --btn-primary: #238636; --btn-primary-hover: #2ea043;
+        }
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
-            background: #0d1117; color: #e0e0e0;
+            background: var(--bg); color: var(--fg);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
         }
         .nav-bar {
-            background: #0d1117; border-bottom: 1px solid #2a3a5e;
+            background: var(--bg); border-bottom: 1px solid var(--border2);
             padding: 0 24px; display: flex; gap: 0;
         }
         .nav-link {
-            padding: 10px 20px; color: #8b949e; text-decoration: none;
+            padding: 10px 20px; color: var(--fg2); text-decoration: none;
             font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
             transition: all 0.2s;
         }
-        .nav-link:hover { color: #e0e0e0; }
-        .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
+        .nav-link:hover { color: var(--fg); }
+        .nav-link.active { color: var(--accent); border-bottom-color: var(--accent); }
 
         .toolbar {
             background: #161b22; border-bottom: 1px solid #2a3a5e;
@@ -42,11 +50,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .toolbar-right { display: flex; align-items: center; gap: 16px; }
         .scan-time { color: #888; font-size: 12px; }
         .btn {
-            background: #238636; color: #fff; border: none; padding: 8px 20px;
+            background: var(--btn-primary); color: #fff; border: none; padding: 8px 16px;
             border-radius: 6px; font-size: 13px; font-weight: 600;
             cursor: pointer; transition: background 0.2s;
         }
-        .btn:hover { background: #2ea043; }
+        .btn:hover { background: var(--btn-primary-hover); }
         .btn:disabled { background: #21262d; color: #666; cursor: not-allowed; }
         .btn-outline { background: transparent; border: 1px solid #2a3a5e; color: #aaa; }
         .btn-outline:hover { border-color: #58a6ff; color: #58a6ff; }
@@ -134,8 +142,10 @@ PAGE_HTML = r"""<!DOCTYPE html>
             font-weight: bold; padding: 2px 8px; border: 1px solid;
             border-radius: 4px; font-size: 12px;
         }
-        .signal-buy { color: #00e676; border-color: #00e676; }
-        .signal-sell { color: #ff1744; border-color: #ff1744; }
+        .signal-buy { color: var(--buy); border-color: var(--buy); }
+        .signal-sell { color: var(--sell); border-color: var(--sell); }
+        .score-cell { position: relative; min-width: 48px; }
+        .score-bar { height: 3px; border-radius: 2px; margin-top: 3px; }
 
         /* Full status table */
         .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -144,11 +154,35 @@ PAGE_HTML = r"""<!DOCTYPE html>
             font-size: 12px; text-transform: uppercase; cursor: pointer;
             position: sticky; top: 0; z-index: 10;
         }
-        .data-table th:hover { color: #e0e0e0; }
+        .data-table th:hover { color: var(--fg); }
+        .data-table th.sort-asc::after { content: ' \2191'; color: var(--accent); font-size: 11px; }
+        .data-table th.sort-desc::after { content: ' \2193'; color: var(--accent); font-size: 11px; }
         .data-table td { border-top: 1px solid #1a2a44; padding: 8px 12px; }
         .data-table tr:hover { background: #161b22; }
         .data-table tr.inflection-row { background: #1e2d4a !important; }
+        /* Toast notifications */
+        #toast-container {
+            position: fixed; bottom: 24px; right: 24px; z-index: 9999;
+            display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+        }
+        .toast {
+            background: var(--bg2); border: 1px solid var(--border2); border-radius: 8px;
+            padding: 12px 16px; font-size: 13px; color: var(--fg);
+            min-width: 280px; max-width: 420px;
+            opacity: 0; transform: translateX(20px);
+            transition: all 0.25s ease; pointer-events: auto;
+            display: flex; align-items: flex-start; gap: 10px;
+        }
+        .toast.show { opacity: 1; transform: translateX(0); }
+        .toast.toast-error { border-color: var(--sell); }
+        .toast.toast-warn { border-color: var(--warning); }
+        .toast.toast-ok { border-color: var(--buy); }
+        .toast-icon { font-size: 15px; flex-shrink: 0; }
+        .toast-body { flex: 1; line-height: 1.4; }
+        .toast-close { cursor: pointer; color: var(--fg2); opacity: 0.6; margin-left: 8px; }
+        .toast-close:hover { opacity: 1; }
     </style>
+    <script src="https://cdn.plot.ly/plotly-2.35.0.min.js" defer></script>
 </head>
 <body>
 <div class="nav-bar">
@@ -199,7 +233,14 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
     <!-- Report section -->
     <div class="report-section" id="report-section">
-        <div class="stat-cards" id="stat-cards"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+            <button class="btn btn-sm btn-outline" id="new-analysis-btn" onclick="resetToInput()" style="display:none;">&#8592; New Analysis</button>
+            <span class="scan-time" id="scan-time"></span>
+        </div>
+        <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap;margin-bottom:24px;">
+            <div class="stat-cards" id="stat-cards" style="flex:1;min-width:300px;"></div>
+            <div id="donut-chart" style="width:180px;height:180px;flex-shrink:0;"></div>
+        </div>
 
         <h2 class="section-title" id="inflection-title" style="display:none;">Signal Changes</h2>
         <div id="inflection-cards"></div>
@@ -214,6 +255,25 @@ PAGE_HTML = r"""<!DOCTYPE html>
     </div>
 
 <script>
+// ── Toast notification system ──
+(function() {
+    var c = document.createElement('div');
+    c.id = 'toast-container';
+    document.body.appendChild(c);
+})();
+function showToast(msg, type, duration) {
+    type = type || 'info'; duration = duration !== undefined ? duration : 4000;
+    var icons = { error: '\u2717', warn: '\u26A0', ok: '\u2713', info: '\u2139' };
+    var t = document.createElement('div');
+    t.className = 'toast toast-' + type;
+    t.innerHTML = '<span class="toast-icon">' + (icons[type]||'\u2139') + '</span>'
+        + '<span class="toast-body">' + msg + '</span>'
+        + '<span class="toast-close" onclick="this.parentElement.remove()">\u2715</span>';
+    document.getElementById('toast-container').appendChild(t);
+    requestAnimationFrame(function() { t.classList.add('show'); });
+    if (duration > 0) setTimeout(function() { t.classList.remove('show'); setTimeout(function(){t.remove();}, 300); }, duration);
+    return t;
+}
 const PRESETS = {
     mag7: 'AAPL, NVDA, MSFT, GOOGL, AMZN, META, TSLA',
     faang: 'AAPL, AMZN, GOOGL, META, NFLX, NVDA, MSFT, TSLA, AVGO, AMD',
@@ -245,7 +305,7 @@ function setPreset(key) {
 function saveTickers() {
     const val = document.getElementById('ticker-input').value;
     localStorage.setItem('signalpro_holdings', val);
-    alert('Saved to browser storage');
+    showToast('Saved to browser storage', 'ok');
 }
 
 function loadSaved() {
@@ -254,7 +314,7 @@ function loadSaved() {
         document.getElementById('ticker-input').value = saved;
         updateCount();
     } else {
-        alert('No saved tickers found');
+        showToast('No saved tickers found', 'warn');
     }
 }
 
@@ -274,7 +334,7 @@ function clearTickers() {
 
 async function analyzeTickers() {
     const tickers = parseTickers();
-    if (tickers.length === 0) { alert('Enter at least one ticker'); return; }
+    if (tickers.length === 0) { showToast('Enter at least one ticker', 'warn'); return; }
 
     document.getElementById('input-state').style.display = 'none';
     document.getElementById('progress-section').classList.add('visible');
@@ -285,7 +345,7 @@ async function analyzeTickers() {
         lastResults = data;
         renderReport(data);
     } catch(e) {
-        alert('Analysis failed: ' + e.message);
+        showToast('Analysis failed: ' + e.message, 'error');
         document.getElementById('input-state').style.display = '';
         document.getElementById('progress-section').classList.remove('visible');
     }
@@ -294,6 +354,7 @@ async function analyzeTickers() {
 function fmtPrice(v, market) {
     if (v === null || v === undefined) return '\u2014';
     if (market === 'KR') return '\u20A9' + Math.round(v).toLocaleString();
+    if (market === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
     return '$' + Number(v).toFixed(2);
 }
 
@@ -302,10 +363,28 @@ function fmtNum(v, dec) {
     return Number(v).toFixed(dec === undefined ? 1 : dec);
 }
 
+function scoreBar(v) {
+    if (v === null || v === undefined) return '<td class="score-cell">\u2014</td>';
+    var n = Number(v), pct = Math.min(n / 10 * 100, 100);
+    var color = n >= 5 ? 'var(--buy)' : n >= 2 ? 'var(--warning)' : 'var(--sell)';
+    return '<td class="score-cell">' + n.toFixed(1)
+        + '<div class="score-bar" style="width:' + pct + '%;background:' + color + ';"></div></td>';
+}
+
+function resetToInput() {
+    document.getElementById('report-section').classList.remove('visible');
+    document.getElementById('input-state').style.display = '';
+    document.getElementById('new-analysis-btn').style.display = 'none';
+    document.getElementById('scan-time').textContent = '';
+    if (typeof Plotly !== 'undefined') Plotly.purge('donut-chart');
+    lastResults = null;
+}
+
 function renderReport(data) {
     document.getElementById('progress-section').classList.remove('visible');
     const report = document.getElementById('report-section');
     report.classList.add('visible');
+    document.getElementById('new-analysis-btn').style.display = '';
     document.getElementById('scan-time').textContent = 'Ref: ' + data.ref_date;
 
     const results = data.results || [];
@@ -317,13 +396,35 @@ function renderReport(data) {
     // Stat cards
     document.getElementById('stat-cards').innerHTML = [
         {v: results.length, l: 'Total Holdings'},
-        {v: buys, l: 'BUY Signals', c: '#00e676'},
-        {v: sells, l: 'SELL Signals', c: '#ff1744'},
+        {v: buys, l: 'BUY Signals', c: '#3fb950'},
+        {v: sells, l: 'SELL Signals', c: '#f85149'},
         {v: inflections.length, l: 'Signal Changes', c: '#f0883e'},
         {v: data.failed?.length || 0, l: 'Not in DB'},
     ].map(s => '<div class="stat-card"><div class="value"'
         + (s.c ? ' style="color:'+s.c+'"' : '') + '>'
         + s.v + '</div><div class="label">' + s.l + '</div></div>').join('');
+
+    // Portfolio donut chart
+    if (typeof Plotly !== 'undefined' && (buys + sells) > 0) {
+        Plotly.react('donut-chart', [{
+            values: [buys, sells],
+            labels: ['BUY', 'SELL'],
+            type: 'pie', hole: 0.6,
+            marker: { colors: ['#3fb950', '#f85149'] },
+            textinfo: 'label+value',
+            textfont: { color: '#e6edf3', size: 11 },
+            hoverinfo: 'label+percent+value',
+            sort: false
+        }], {
+            margin: { t: 0, b: 0, l: 0, r: 0 },
+            paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+            showlegend: false,
+            annotations: [{
+                text: '<b>' + results.length + '</b>',
+                showarrow: false, font: { size: 20, color: '#e6edf3' }
+            }]
+        }, { displayModeBar: false, staticPlot: true });
+    }
 
     // Inflection cards
     const cardsEl = document.getElementById('inflection-cards');
@@ -334,8 +435,8 @@ function renderReport(data) {
             const sigCls = r.flip_to === 'BUY' ? 'signal-buy' : 'signal-sell';
             const arrow = r.flip_from + ' \u2192 ' + r.flip_to;
             const chart = charts[r.ticker]
-                ? '<img src="data:image/png;base64,' + charts[r.ticker]
-                  + '" class="inflection-chart"/>' : '';
+                ? '<img data-src="data:image/png;base64,' + charts[r.ticker]
+                  + '" class="inflection-chart lazy-chart" style="background:var(--bg3);min-height:200px;"/>' : '';
             return '<div class="inflection-card">'
                 + '<div class="inflection-header">'
                 + '<h3><a href="/ticker?t=' + r.ticker + '">' + r.ticker + '</a>'
@@ -348,6 +449,21 @@ function renderReport(data) {
                 + '<span class="signal-badge ' + sigCls + '">' + arrow + '</span></div>'
                 + chart + '</div>';
         }).join('');
+        // Lazy-load chart images as they scroll into view
+        const lazyImgs = cardsEl.querySelectorAll('img.lazy-chart[data-src]');
+        if (lazyImgs.length) {
+            const obs = new IntersectionObserver(function(entries) {
+                entries.forEach(function(e) {
+                    if (e.isIntersecting) {
+                        e.target.src = e.target.getAttribute('data-src');
+                        e.target.removeAttribute('data-src');
+                        e.target.classList.remove('lazy-chart');
+                        obs.unobserve(e.target);
+                    }
+                });
+            }, { rootMargin: '200px' });
+            lazyImgs.forEach(function(img) { obs.observe(img); });
+        }
     } else {
         titleEl.style.display = 'none';
         cardsEl.innerHTML = '';
@@ -358,18 +474,17 @@ function renderReport(data) {
 }
 
 function renderTable(results) {
-    document.getElementById('table-head').innerHTML = '<tr>'
-        + '<th onclick="sortTable(\'ticker\')">Ticker</th>'
-        + '<th onclick="sortTable(\'company_name\')">Company</th>'
-        + '<th onclick="sortTable(\'signal\')">Signal</th>'
-        + '<th>Change</th>'
-        + '<th onclick="sortTable(\'close\')">Price</th>'
-        + '<th onclick="sortTable(\'score\')">Score</th>'
-        + '<th onclick="sortTable(\'cagr\')">CAGR%</th>'
-        + '<th onclick="sortTable(\'sharpe\')">Sharpe</th>'
-        + '<th onclick="sortTable(\'rsi\')">RSI</th>'
-        + '<th onclick="sortTable(\'adx\')">ADX</th>'
-        + '<th onclick="sortTable(\'ema_state\')">EMA</th></tr>';
+    const cols = [
+        {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:'signal',l:'Signal'},
+        {k:null,l:'Change'},{k:'close',l:'Price'},{k:'score',l:'Score'},
+        {k:'cagr',l:'CAGR%'},{k:'sharpe',l:'Sharpe'},{k:'rsi',l:'RSI'},
+        {k:'adx',l:'ADX'},{k:'ema_state',l:'EMA'}
+    ];
+    document.getElementById('table-head').innerHTML = '<tr>' + cols.map(c => {
+        if (!c.k) return '<th>' + c.l + '</th>';
+        const cls = sortCol === c.k ? (sortAsc ? 'sort-asc' : 'sort-desc') : '';
+        return '<th class="' + cls + '" onclick="sortTable(\'' + c.k + '\')">' + c.l + '</th>';
+    }).join('') + '</tr>';
 
     const sorted = [...results].sort((a,b) => {
         let va = a[sortCol], vb = b[sortCol];
@@ -395,7 +510,7 @@ function renderTable(results) {
             + '<td><span class="signal-badge ' + sigCls + '">' + (r.signal||'\u2014') + '</span></td>'
             + changeCell
             + '<td>' + fmtPrice(r.close, r.market) + '</td>'
-            + '<td>' + fmtNum(r.score) + '</td>'
+            + scoreBar(r.score)
             + '<td>' + fmtNum(r.cagr) + '%</td>'
             + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
             + '<td>' + fmtNum(r.rsi) + '</td>'

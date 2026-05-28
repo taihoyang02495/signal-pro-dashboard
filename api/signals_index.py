@@ -15,11 +15,19 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Signal Pro — Signals DB</title>
-    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.35.0.min.js" defer></script>
     <style>
+        :root {
+            --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
+            --fg: #e6edf3; --fg2: #8b949e;
+            --border: #30363d; --border2: #2a3a5e;
+            --accent: #58a6ff;
+            --buy: #3fb950; --sell: #f85149; --warning: #f0883e;
+            --btn-primary: #238636; --btn-primary-hover: #2ea043;
+        }
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
-            background: #0d1117; color: #e0e0e0;
+            background: var(--bg); color: var(--fg);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
         }
         .toolbar {
@@ -88,6 +96,13 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .status-dot.ok { background: #238636; }
         @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
+        /* Freshness indicators */
+        .freshness { font-size: 12px; display: inline-flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+        .freshness-tag { padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 11px; }
+        .freshness-green { background: rgba(35,134,54,0.2); color: #3fb950; border: 1px solid #238636; }
+        .freshness-yellow { background: rgba(240,136,62,0.15); color: #f0883e; border: 1px solid #f0883e; }
+        .freshness-red { background: rgba(248,81,73,0.15); color: #f85149; border: 1px solid #f85149; }
+
         /* Content views */
         .view-content { padding: 16px 24px; display: none; }
         .view-content.active { display: block; }
@@ -99,15 +114,19 @@ PAGE_HTML = r"""<!DOCTYPE html>
             text-align: left; border-bottom: 1px solid #2a3a5e;
             cursor: pointer; white-space: nowrap; position: sticky; top: 0;
         }
-        .data-table th:hover { color: #58a6ff; }
+        .data-table th:hover { color: var(--accent); }
+        .data-table th.sort-asc::after { content: ' \2191'; color: var(--accent); font-size: 11px; }
+        .data-table th.sort-desc::after { content: ' \2193'; color: var(--accent); font-size: 11px; }
         .data-table td { padding: 6px 10px; border-bottom: 1px solid #1a2a44; white-space: nowrap; }
         .data-table tr:hover { background: #161b22; }
         .signal-badge {
             font-weight: bold; padding: 2px 8px; border-radius: 4px;
             font-size: 11px; display: inline-block;
         }
-        .signal-buy { color: #00e676; border: 1px solid #00e676; }
-        .signal-sell { color: #ff1744; border: 1px solid #ff1744; }
+        .signal-buy { color: var(--buy); border: 1px solid var(--buy); }
+        .signal-sell { color: var(--sell); border: 1px solid var(--sell); }
+        .score-cell { position: relative; min-width: 48px; }
+        .score-bar { height: 3px; border-radius: 2px; margin-top: 3px; }
 
         /* Timeline grid */
         .timeline-container { overflow-x: auto; }
@@ -119,8 +138,8 @@ PAGE_HTML = r"""<!DOCTYPE html>
             width: 22px; height: 22px; border-radius: 3px; display: inline-block;
             margin: 1px;
         }
-        .cell-buy { background: #00e676; }
-        .cell-sell { background: #ff1744; }
+        .cell-buy { background: var(--buy); }
+        .cell-sell { background: var(--sell); }
         .cell-empty { background: #21262d; }
         .cell-flip { box-shadow: 0 0 0 2px #f0883e; }
 
@@ -142,6 +161,15 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .detail-stat .lbl { font-size: 11px; color: #888; }
         #detail-chart { width: 100%; height: 400px; margin-bottom: 16px; }
         .detail-section-title { font-size: 14px; font-weight: 600; color: #8b949e; margin: 16px 0 8px; }
+
+        /* Inline spinner */
+        .spinner-inline {
+            display: inline-block; width: 16px; height: 16px;
+            border: 2px solid var(--border2); border-top-color: var(--accent);
+            border-radius: 50%; animation: spin 0.7s linear infinite;
+            vertical-align: middle; margin-right: 6px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
 
         /* Empty state */
         .empty-msg { text-align: center; padding: 80px 24px; color: #666; }
@@ -214,26 +242,45 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .health-card .hc-detail { font-size: 11px; color: #666; margin-top: 3px; }
         .health-ok { color: #238636; }
         .health-warn { color: #f0883e; }
-        .health-err { color: #ff1744; }
+        .health-err { color: var(--sell); }
         .cov-bar-bg { background: #21262d; border-radius: 4px; height: 5px; overflow: hidden; margin-top: 4px; }
         .cov-bar { height: 100%; border-radius: 4px; transition: width 0.5s; }
         .cov-bar.high { background: #238636; }
         .cov-bar.med { background: #f0883e; }
-        .cov-bar.low { background: #ff1744; }
+        .cov-bar.low { background: var(--sell); }
+        .nav-bar {
+            background: var(--bg); border-bottom: 1px solid var(--border2);
+            padding: 0 24px; display: flex; gap: 0;
+        }
+        .nav-link {
+            padding: 10px 20px; color: var(--fg2); text-decoration: none;
+            font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
+            transition: all 0.2s;
+        }
+        .nav-link:hover { color: var(--fg); }
+        .nav-link.active { color: var(--accent); border-bottom-color: var(--accent); }
+        /* Toast notifications */
+        #toast-container {
+            position: fixed; bottom: 24px; right: 24px; z-index: 9999;
+            display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+        }
+        .toast {
+            background: var(--bg2); border: 1px solid var(--border2); border-radius: 8px;
+            padding: 12px 16px; font-size: 13px; color: var(--fg);
+            min-width: 280px; max-width: 420px;
+            opacity: 0; transform: translateX(20px);
+            transition: all 0.25s ease; pointer-events: auto;
+            display: flex; align-items: flex-start; gap: 10px;
+        }
+        .toast.show { opacity: 1; transform: translateX(0); }
+        .toast.toast-error { border-color: var(--sell); }
+        .toast.toast-warn { border-color: var(--warning); }
+        .toast.toast-ok { border-color: var(--buy); }
+        .toast-icon { font-size: 15px; flex-shrink: 0; }
+        .toast-body { flex: 1; line-height: 1.4; }
+        .toast-close { cursor: pointer; color: var(--fg2); opacity: 0.6; margin-left: 8px; }
+        .toast-close:hover { opacity: 1; }
     </style>
-<style>
-    .nav-bar {
-        background: #0d1117; border-bottom: 1px solid #2a3a5e;
-        padding: 0 24px; display: flex; gap: 0;
-    }
-    .nav-link {
-        padding: 10px 20px; color: #8b949e; text-decoration: none;
-        font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent;
-        transition: all 0.2s;
-    }
-    .nav-link:hover { color: #e0e0e0; }
-    .nav-link.active { color: #58a6ff; border-bottom-color: #58a6ff; }
-</style>
 </head>
 <body>
 <div class="nav-bar"><a href="/" class="nav-link active">Signals DB</a><a href="/dashboard" class="nav-link">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/ticker" class="nav-link">Single Ticker</a></div>
@@ -241,8 +288,13 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="toolbar">
     <h1>SIGNALS DB</h1>
     <div class="toolbar-right">
-        <span style="color:#666;font-size:12px;">Collection runs automatically</span>
-        <button class="btn btn-outline" id="collect-btn" onclick="alert('Collection runs automatically via GitHub Actions. Trigger it from the Actions tab.')" style="cursor:help;">Collection: Auto</button>
+        <select id="collect-market" style="background:#21262d;color:#e0e0e0;border:1px solid #2a3a5e;padding:6px 10px;border-radius:6px;font-size:12px;">
+            <option value="ALL">All Markets</option>
+            <option value="US">US Only</option>
+            <option value="KR">KR Only</option>
+            <option value="TW">TW Only</option>
+        </select>
+        <button class="btn" id="collect-btn" onclick="startCollect()">Collect Now</button>
     </div>
 </div>
 
@@ -307,6 +359,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
             <option value="ALL">All</option>
             <option value="US">US</option>
             <option value="KR">KR</option>
+            <option value="TW">TW</option>
         </select>
     </label>
     <label>Date
@@ -337,6 +390,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <!-- TABLE VIEW -->
 <div class="view-content active" id="view-table">
     <div class="row-count" id="table-count"></div>
+    <div id="rsi-histogram" style="height:120px;margin-bottom:12px;"></div>
     <div style="overflow-x:auto;">
         <table class="data-table" id="main-table">
             <thead id="table-head"></thead>
@@ -367,6 +421,34 @@ PAGE_HTML = r"""<!DOCTYPE html>
 </div>
 
 <script>
+// ── Toast notification system ──
+(function() {
+    const c = document.createElement('div');
+    c.id = 'toast-container';
+    document.body.appendChild(c);
+})();
+function showToast(msg, type, duration) {
+    type = type || 'info'; duration = duration !== undefined ? duration : 4000;
+    var icons = { error: '✗', warn: '⚠', ok: '✓', info: 'ℹ' };
+    var t = document.createElement('div');
+    t.className = 'toast toast-' + type;
+    t.innerHTML = '<span class="toast-icon">' + (icons[type]||'ℹ') + '</span>'
+        + '<span class="toast-body">' + msg + '</span>'
+        + '<span class="toast-close" onclick="this.parentElement.remove()">✕</span>';
+    document.getElementById('toast-container').appendChild(t);
+    requestAnimationFrame(function() { t.classList.add('show'); });
+    if (duration > 0) setTimeout(function() { t.classList.remove('show'); setTimeout(function(){t.remove();}, 300); }, duration);
+    return t;
+}
+function confirmToast(msg) {
+    return new Promise(function(resolve) {
+        var t = showToast(msg + '<br><div style="margin-top:10px;display:flex;gap:8px;">'
+            + '<button onclick="this.closest(\'.toast\')._resolve(true)" style="background:var(--btn-primary);color:#fff;border:none;padding:4px 12px;border-radius:4px;cursor:pointer;">Yes</button>'
+            + '<button onclick="this.closest(\'.toast\')._resolve(false)" style="background:var(--bg3);border:1px solid var(--border2);color:var(--fg2);padding:4px 12px;border-radius:4px;cursor:pointer;">No</button>'
+            + '</div>', 'warn', 0);
+        t._resolve = function(v) { t.remove(); resolve(v); };
+    });
+}
 // ── State ──
 let allData = [];
 let sortCol = 'score';
@@ -381,17 +463,36 @@ let flipsMode = true;
 
 // ── Init ──
 (async function init() {
-    // Load company names
-    try {
-        const res = await fetch('/api/signals/company-names');
-        companyNames = await res.json();
-    } catch(e) {}
+    // Restore filter state from URL params
+    const savedDate = restoreFilterState();
+    flipsMode = document.getElementById('f-flips').checked;
 
-    await loadAvailableDates();
-    await refreshSummary();
+    // Phase 1: single call returns summary + dates + company names (1 HTTP request)
+    try {
+        const market = document.getElementById('f-market').value;
+        const res = await fetch('/api/signals/init?market=' + market);
+        const data = await res.json();
+        companyNames = data.company_names || {};
+        availableDates = data.available_dates || [];
+        populateDateDropdown();
+        // Restore saved date if it exists in the dropdown
+        if (savedDate) {
+            const sel = document.getElementById('f-date');
+            for (let i = 0; i < sel.options.length; i++) {
+                if (sel.options[i].value === savedDate) { sel.selectedIndex = i; break; }
+            }
+        }
+        if (data.summary) { applySummary(data.summary); }
+    } catch(e) {
+        document.getElementById('status-text').textContent = 'Error loading data';
+    }
+    // Phase 2: refreshData depends on dates being loaded
     await refreshData();
+    // Phase 3: health is independent, fire and forget
     refreshHealth();
-    setInterval(refreshHealth, 60000);
+    setInterval(function() {
+        if (document.visibilityState === 'visible') refreshHealth();
+    }, 60000);
 })();
 
 function fmt(d) {
@@ -401,6 +502,7 @@ function fmt(d) {
 function fmtPrice(v, market) {
     if (v === null || v === undefined) return '\u2014';
     if (market === 'KR') return '\u20A9' + Math.round(v).toLocaleString();
+    if (market === 'TW') return 'NT$' + Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
     return '$' + Number(v).toFixed(2);
 }
 
@@ -409,9 +511,17 @@ function fmtNum(v, dec) {
     return Number(v).toFixed(dec === undefined ? 1 : dec);
 }
 
+function scoreBar(v) {
+    if (v === null || v === undefined) return '<td class="score-cell">\u2014</td>';
+    var n = Number(v), pct = Math.min(n / 10 * 100, 100);
+    var color = n >= 5 ? 'var(--buy)' : n >= 2 ? 'var(--warning)' : 'var(--sell)';
+    return '<td class="score-cell">' + n.toFixed(1)
+        + '<div class="score-bar" style="width:' + pct + '%;background:' + color + ';"></div></td>';
+}
+
 function fmtMcap(v, market) {
     if (v === null || v === undefined) return '\u2014';
-    var cur = (market === 'KR') ? '\u20a9' : '$';
+    var cur = (market === 'KR') ? '\u20a9' : (market === 'TW') ? 'NT$' : '$';
     if (Math.abs(v) >= 1e12) return cur + (v / 1e12).toFixed(1) + 'T';
     if (Math.abs(v) >= 1e9)  return cur + (v / 1e9).toFixed(1) + 'B';
     if (Math.abs(v) >= 1e6)  return cur + (v / 1e6).toFixed(1) + 'M';
@@ -419,27 +529,31 @@ function fmtMcap(v, market) {
 }
 
 function dayName(dateStr) {
-    const d = new Date(dateStr + 'T00:00:00');
-    return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-HK', {
+        weekday: 'short', timeZone: 'Asia/Hong_Kong'
+    });
 }
 
 // ── Date dropdown ──
+function populateDateDropdown() {
+    const sel = document.getElementById('f-date');
+    sel.innerHTML = availableDates.map((d, i) => {
+        const label = d + ' (' + dayName(d) + ')';
+        return '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + label + '</option>';
+    }).join('');
+    if (availableDates.length === 0) {
+        sel.innerHTML = '<option value="">No data available</option>';
+    }
+}
+
 async function loadAvailableDates() {
     const market = document.getElementById('f-market').value;
     try {
         const res = await fetch('/api/signals/available-dates?market=' + market);
         availableDates = await res.json();
     } catch(e) { availableDates = []; }
-
-    const sel = document.getElementById('f-date');
-    sel.innerHTML = availableDates.map((d, i) => {
-        const label = d + ' (' + dayName(d) + ')';
-        return '<option value="' + d + '"' + (i === 0 ? ' selected' : '') + '>' + label + '</option>';
-    }).join('');
-
-    if (availableDates.length === 0) {
-        sel.innerHTML = '<option value="">No data available</option>';
-    }
+    populateDateDropdown();
 }
 
 function onMarketChange() {
@@ -465,10 +579,12 @@ function onManualDate() {
         }
     }
     if (!found) {
-        // Add as temporary option and select it
+        // Remove any previously-added custom options
+        sel.querySelectorAll('option.custom-date').forEach(function(o) { o.remove(); });
         const opt = document.createElement('option');
         opt.value = manualVal;
         opt.textContent = manualVal + ' (' + dayName(manualVal) + ') *';
+        opt.className = 'custom-date';
         sel.insertBefore(opt, sel.firstChild);
         sel.selectedIndex = 0;
     }
@@ -490,12 +606,21 @@ async function refreshData() {
 
     if (!refDate) { fullData = []; allData = []; renderTable(); renderTimeline(); return; }
 
+    // Show loading state
+    document.getElementById('table-body').innerHTML =
+        '<tr><td colspan="14" style="text-align:center;padding:32px;color:var(--fg2);">'
+        + '<div class="spinner-inline"></div> Loading data...</td></tr>';
+    document.getElementById('table-count').textContent = '';
+
     // Always fetch unified endpoint: all tickers for selected date + flip info
     try {
         const params = new URLSearchParams({ref_date: refDate, market});
         const res = await fetch('/api/signals/daily-with-flips?' + params);
         fullData = await res.json();
-    } catch(e) { fullData = []; }
+    } catch(e) {
+        fullData = [];
+        showToast('Failed to load data', 'error');
+    }
 
     // Apply client-side filters
     allData = [...fullData];
@@ -512,45 +637,117 @@ async function refreshData() {
 
     renderTable();
     renderTimeline();
+    pushFilterState();
+}
+
+// ── URL state persistence ──
+function pushFilterState() {
+    const market = document.getElementById('f-market').value;
+    const date = getSelectedDate();
+    const signal = document.getElementById('f-signal').value;
+    const flips = document.getElementById('f-flips').checked ? '1' : '0';
+    const params = new URLSearchParams();
+    if (market !== 'ALL') params.set('market', market);
+    if (date) params.set('date', date);
+    if (signal) params.set('signal', signal);
+    if (flips === '0') params.set('flips', '0');
+    const url = window.location.pathname + (params.toString() ? '?' + params : '');
+    history.replaceState(null, '', url);
+}
+
+function restoreFilterState() {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('market')) document.getElementById('f-market').value = p.get('market');
+    if (p.get('signal')) document.getElementById('f-signal').value = p.get('signal');
+    if (p.has('flips') && p.get('flips') === '0') document.getElementById('f-flips').checked = false;
+    return p.get('date');
 }
 
 // ── Summary / Status ──
 let lastSummary = null;
 
+function daysBetween(dateStr1, dateStr2) {
+    const d1 = new Date(dateStr1 + 'T00:00:00');
+    const d2 = new Date(dateStr2 + 'T00:00:00');
+    return Math.round((d2 - d1) / (1000 * 60 * 60 * 24));
+}
+
+function formatDateShort(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00');
+    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    return months[d.getMonth()] + ' ' + d.getDate();
+}
+
+function formatTime(isoStr) {
+    if (!isoStr) return '';
+    try {
+        // Treat stored timestamps as UTC (append Z if no timezone info present)
+        const ts = isoStr.includes('Z') || isoStr.includes('+') ? isoStr : isoStr.replace(' ', 'T') + 'Z';
+        return new Date(ts).toLocaleTimeString('en-HK', {
+            hour: '2-digit', minute: '2-digit',
+            timeZone: 'Asia/Hong_Kong'
+        }) + ' HKT';
+    }
+    catch(e) { return ''; }
+}
+
+function applySummary(s) {
+    lastSummary = s;
+    const dot = document.getElementById('status-dot');
+    const txt = document.getElementById('status-text');
+
+    if (s.collecting) {
+        dot.className = 'status-dot running';
+        let markets = [];
+        if (s.collecting_us) markets.push('US');
+        if (s.collecting_kr) markets.push('KR');
+        if (s.collecting_tw) markets.push('TW');
+        txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Collecting...';
+        startProgressPolling();
+    } else {
+        dot.className = 'status-dot ok';
+        const today = new Date().toISOString().split('T')[0];
+
+        if (s.latest_data_dates && (s.latest_data_dates.US || s.latest_data_dates.KR || s.latest_data_dates.TW)) {
+            let parts = [];
+            for (const mkt of ['US', 'KR', 'TW']) {
+                const d = s.latest_data_dates[mkt];
+                const count = (s.ticker_counts || {})[mkt] || 0;
+                if (!d) { parts.push(mkt + ': <span class="freshness-tag freshness-red">No data</span>'); continue; }
+
+                const age = daysBetween(d, today);
+                let cls = 'freshness-green', label = 'Today';
+                if (age === 1) { cls = 'freshness-yellow'; label = '1d ago'; }
+                else if (age >= 2) { cls = 'freshness-red'; label = age + 'd ago'; }
+
+                parts.push(mkt + ': <span class="freshness-tag ' + cls + '">'
+                    + formatDateShort(d) + ' (' + label + ')</span> ' + count + ' tickers');
+            }
+
+            let timeInfo = '';
+            const lastUs = s.last_collection_us;
+            if (lastUs && lastUs.run_date) {
+                const runTime = lastUs.finished_at ? ' at ' + formatTime(lastUs.finished_at) : '';
+                timeInfo += ' | Collected: ' + formatDateShort(lastUs.run_date) + runTime;
+            }
+
+            txt.innerHTML = '<span class="freshness">' + parts.join(' | ') + timeInfo + '</span>';
+        } else {
+            dot.className = 'status-dot idle';
+            txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
+        }
+        document.getElementById('collect-btn').disabled = false;
+        document.getElementById('collect-btn').textContent = 'Collect Now';
+    }
+}
+
 async function refreshSummary() {
     try {
         const res = await fetch('/api/signals/summary');
         const s = await res.json();
-        lastSummary = s;
-        const dot = document.getElementById('status-dot');
-        const txt = document.getElementById('status-text');
-
-        if (s.collecting) {
-            dot.className = 'status-dot running';
-            let markets = [];
-            if (s.collecting_us) markets.push('US');
-            if (s.collecting_kr) markets.push('KR');
-            txt.textContent = 'Collection in progress (' + (markets.join(' + ') || '...') + ')...';
-            document.getElementById('collect-btn').disabled = true;
-            document.getElementById('collect-btn').textContent = 'Collecting...';
-            startProgressPolling();
-        } else {
-            dot.className = 'status-dot ok';
-            const us = s.last_collection_us;
-            const kr = s.last_collection_kr;
-            if (us || kr) {
-                let parts = [];
-                if (us) parts.push('US ' + us.run_date + ' (' + (us.tickers_processed||0) + '/' + (us.inflections_found||0) + ' flips)');
-                if (kr) parts.push('KR ' + kr.run_date + ' (' + (kr.tickers_processed||0) + '/' + (kr.inflections_found||0) + ' flips)');
-                txt.textContent = 'Last: ' + parts.join(' | ')
-                    + ' | ' + (s.ticker_counts.US || 0) + ' US, ' + (s.ticker_counts.KR || 0) + ' KR';
-            } else {
-                dot.className = 'status-dot idle';
-                txt.textContent = 'No data yet \u2014 click "Collect Now" to start';
-            }
-            document.getElementById('collect-btn').disabled = false;
-            document.getElementById('collect-btn').textContent = 'Collect Now';
-        }
+        applySummary(s);
     } catch(e) {
         document.getElementById('status-text').textContent = 'Error loading summary';
     }
@@ -582,32 +779,57 @@ async function startCollect() {
                 msg = parts.join(' and ') + ' already collected today. Collect all markets again?';
             }
         }
-        if (msg && !confirm(msg)) return;
+        if (msg && !(await confirmToast(msg))) return;
     }
 
     try {
+        document.getElementById('collect-btn').disabled = true;
+        document.getElementById('collect-btn').textContent = 'Triggering...';
+
         const res = await fetch('/api/signals/collect', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({market: market}),
         });
         const data = await res.json();
+
         if (res.status === 409) {
-            alert(data.error || 'Collection already in progress');
+            showToast(data.error || 'Collection already in progress', 'error');
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
             return;
         }
-        document.getElementById('collect-btn').disabled = true;
-        document.getElementById('collect-btn').textContent = 'Collecting...';
-        document.getElementById('status-dot').className = 'status-dot running';
-        document.getElementById('status-text').textContent = 'Collection started (' + (data.markets || [market]).join(' + ') + ')...';
 
-        // Show immediate progress bar(s) before first poll returns data
+        if (data.already_collected) {
+            showToast('Data is already fresh: ' + (data.message || 'No collection needed'), 'ok');
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        if (data.error) {
+            showToast('Error: ' + data.error, 'error');
+            document.getElementById('collect-btn').disabled = false;
+            document.getElementById('collect-btn').textContent = 'Collect Now';
+            return;
+        }
+
+        // Success: collection triggered via GitHub Actions
+        document.getElementById('collect-btn').textContent = 'Triggered...';
+        document.getElementById('status-dot').className = 'status-dot running';
+        document.getElementById('status-text').textContent =
+            'Collection triggered (' + (data.markets || [market]).join(' + ') + '). '
+            + 'Progress appears once workflow starts (~30-60s)...';
+
         const startedMarkets = data.markets || [market];
         showImmediateProgress(startedMarkets);
-        // Grace period: don't let early polls kill progress before subprocess starts
         collectStartedAt = Date.now();
         startProgressPolling();
-    } catch(e) { alert('Failed to start collection'); }
+    } catch(e) {
+        showToast('Failed to trigger collection: ' + (e.message || e), 'error');
+        document.getElementById('collect-btn').disabled = false;
+        document.getElementById('collect-btn').textContent = 'Collect Now';
+    }
 }
 
 function showImmediateProgress(markets) {
@@ -645,8 +867,8 @@ async function pollProgress() {
         if (!data.any_collecting) {
             // Grace period: subprocess may not have acquired lock yet
             const elapsed = Date.now() - collectStartedAt;
-            if (collectStartedAt > 0 && elapsed < 15000) {
-                // Still within grace period — keep polling, don't hide
+            if (collectStartedAt > 0 && elapsed < 120000) {
+                // 2-min grace: GitHub Actions needs ~60s to cold-start
                 return;
             }
             collectStartedAt = 0;
@@ -742,23 +964,18 @@ function switchView(view) {
 
 // ── TABLE VIEW ──
 function renderTableHead() {
+    const cols = [
+        {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:'signal',l:'Signal'},
+        {k:'flip_to',l:'Change'},{k:'close_price',l:'Price'},{k:'market_cap',l:'Mkt Cap'},
+        {k:'best_strategy',l:'Strategy'},{k:'score',l:'Score'},{k:'cagr',l:'CAGR%'},
+        {k:'sharpe',l:'Sharpe'},{k:'current_signal_days',l:'Duration'},
+        {k:'rsi',l:'RSI'},{k:'adx',l:'ADX'},{k:'ema_state',l:'EMA'}
+    ];
     const thead = document.getElementById('table-head');
-    thead.innerHTML = '<tr>'
-        + '<th data-col="ticker" onclick="sortTable(\'ticker\')">Ticker</th>'
-        + '<th data-col="company_name" onclick="sortTable(\'company_name\')">Company</th>'
-        + '<th data-col="signal" onclick="sortTable(\'signal\')">Signal</th>'
-        + '<th data-col="flip_to" onclick="sortTable(\'flip_to\')">Change</th>'
-        + '<th data-col="close_price" onclick="sortTable(\'close_price\')">Price</th>'
-        + '<th data-col="market_cap" onclick="sortTable(\'market_cap\')">Mkt Cap</th>'
-        + '<th data-col="best_strategy" onclick="sortTable(\'best_strategy\')">Strategy</th>'
-        + '<th data-col="score" onclick="sortTable(\'score\')">Score</th>'
-        + '<th data-col="cagr" onclick="sortTable(\'cagr\')">CAGR%</th>'
-        + '<th data-col="sharpe" onclick="sortTable(\'sharpe\')">Sharpe</th>'
-        + '<th data-col="current_signal_days" onclick="sortTable(\'current_signal_days\')">Duration</th>'
-        + '<th data-col="rsi" onclick="sortTable(\'rsi\')">RSI</th>'
-        + '<th data-col="adx" onclick="sortTable(\'adx\')">ADX</th>'
-        + '<th data-col="ema_state" onclick="sortTable(\'ema_state\')">EMA</th>'
-        + '</tr>';
+    thead.innerHTML = '<tr>' + cols.map(c => {
+        const cls = sortCol === c.k ? (sortAsc ? 'sort-asc' : 'sort-desc') : '';
+        return '<th class="' + cls + '" onclick="sortTable(\'' + c.k + '\')">' + c.l + '</th>';
+    }).join('') + '</tr>';
 }
 
 function renderTable() {
@@ -782,7 +999,7 @@ function renderTable() {
     tbody.innerHTML = sorted.map(r => {
         const cn = r.company_name || companyNames[r.ticker] || '';
         // Signal column: current signal on selected date
-        const sigCls = r.signal === 'BUY' ? 'signal-buy' : 'signal-sell';
+        const sigCls = (r.signal || '').startsWith('BUY') ? 'signal-buy' : 'signal-sell';
         const sigCell = '<td><span class="signal-badge ' + sigCls + '">' + r.signal + '</span></td>';
         // Change column: flip info if flipped within 10 days
         let changeCell;
@@ -804,7 +1021,7 @@ function renderTable() {
             + '<td>' + fmtPrice(r.close_price, r.market) + '</td>'
             + '<td style="text-align:right;">' + fmtMcap(r.market_cap, r.market) + '</td>'
             + '<td style="color:#888;">' + ((r.best_strategy||'').replace(/^S\d+\s*/,'')) + '</td>'
-            + '<td>' + fmtNum(r.score) + '</td>'
+            + scoreBar(r.score)
             + '<td>' + fmtNum(r.cagr) + '%</td>'
             + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
             + '<td>' + (r.current_signal_days != null ? r.current_signal_days + 'd' : '\u2014') + '</td>'
@@ -813,6 +1030,33 @@ function renderTable() {
             + '<td style="color:#888;">' + (r.ema_state||'\u2014') + '</td>'
             + '</tr>';
     }).join('');
+
+    // RSI distribution histogram
+    var rsiVals = sorted.map(r => r.rsi).filter(v => v != null && !isNaN(v));
+    if (typeof Plotly !== 'undefined' && rsiVals.length > 5) {
+        Plotly.react('rsi-histogram', [{
+            x: rsiVals, type: 'histogram',
+            xbins: { start: 0, end: 100, size: 5 },
+            marker: { color: 'rgba(88,166,255,0.5)', line: { color: 'rgba(88,166,255,0.8)', width: 1 } },
+            hovertemplate: 'RSI %{x}: %{y} tickers<extra></extra>'
+        }], {
+            margin: { t: 8, b: 28, l: 32, r: 8 },
+            paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
+            xaxis: { range: [0, 100], dtick: 20, color: '#8b949e', gridcolor: '#21262d', title: { text: 'RSI', font: { size: 10 } } },
+            yaxis: { color: '#8b949e', gridcolor: '#21262d' },
+            shapes: [
+                { type: 'line', x0: 30, x1: 30, y0: 0, y1: 1, yref: 'paper', line: { color: '#3fb950', width: 1, dash: 'dot' } },
+                { type: 'line', x0: 70, x1: 70, y0: 0, y1: 1, yref: 'paper', line: { color: '#f85149', width: 1, dash: 'dot' } }
+            ],
+            annotations: [
+                { x: 30, y: 1, yref: 'paper', text: 'Oversold', showarrow: false, font: { size: 9, color: '#3fb950' }, yanchor: 'bottom' },
+                { x: 70, y: 1, yref: 'paper', text: 'Overbought', showarrow: false, font: { size: 9, color: '#f85149' }, yanchor: 'bottom' }
+            ]
+        }, { displayModeBar: false });
+        document.getElementById('rsi-histogram').style.display = '';
+    } else {
+        document.getElementById('rsi-histogram').style.display = 'none';
+    }
 }
 
 function sortTable(col) {
@@ -859,9 +1103,13 @@ function renderTimeline() {
     document.getElementById('timeline-count').textContent =
         tickers.length + ' tickers with flips \u00D7 ' + dates.length + ' days';
 
-    // Build lookup: ticker+flip_date -> flip_to
+    // Build lookup: ticker+flip_date -> {flip, score}
     const flipLookup = {};
-    flipped.forEach(r => { flipLookup[r.ticker+'|'+r.flip_date] = r.flip_to; });
+    var maxScore = 1;
+    flipped.forEach(r => {
+        flipLookup[r.ticker+'|'+r.flip_date] = { flip: r.flip_to, score: r.score || 0 };
+        if ((r.score || 0) > maxScore) maxScore = r.score;
+    });
 
     let html = '<table class="timeline-grid"><thead><tr><th class="ticker-cell">Ticker</th>';
     dates.forEach(d => { html += '<th>'+d.slice(5)+'</th>'; });
@@ -870,12 +1118,15 @@ function renderTimeline() {
     tickers.forEach(t => {
         html += '<tr><td class="ticker-cell" onclick="showTickerDetail(\''+t+'\')" style="cursor:pointer;">'+t+'</td>';
         dates.forEach(d => {
-            const flip = flipLookup[t+'|'+d];
-            let cls = 'cell-empty';
-            if (flip === 'BUY') cls = 'cell-buy cell-flip';
-            else if (flip === 'SELL') cls = 'cell-sell cell-flip';
-            const title = flip ? (t+' '+d+' flip to '+flip) : '';
-            html += '<td><div class="timeline-cell '+cls+'" title="'+title+'"></div></td>';
+            const entry = flipLookup[t+'|'+d];
+            let cls = 'cell-empty', opacity = '';
+            if (entry) {
+                cls = entry.flip === 'BUY' ? 'cell-buy cell-flip' : 'cell-sell cell-flip';
+                var op = 0.35 + 0.65 * (entry.score / maxScore);
+                opacity = ' style="opacity:' + op.toFixed(2) + ';"';
+            }
+            const title = entry ? (t+' '+d+' flip to '+entry.flip+' (score '+entry.score.toFixed(1)+')') : '';
+            html += '<td><div class="timeline-cell '+cls+'"'+opacity+' title="'+title+'"></div></td>';
         });
         html += '</tr>';
     });
@@ -1049,7 +1300,7 @@ function renderHealth(h) {
         dot.className = 'status-dot ok';
         summary.textContent = '— All systems nominal';
     } else if (totalGaps > 10 || failedToday > 10) {
-        dot.className = 'status-dot'; dot.style.background = '#ff1744';
+        dot.className = 'status-dot'; dot.style.background = '#f85149';
         summary.textContent = '— Issues detected';
     } else {
         dot.className = 'status-dot running';
