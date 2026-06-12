@@ -47,8 +47,10 @@ HORIZONS = [1, 5, 10, 20]
 
 # Round-trip friction per market, applied as a haircut to BUY-flip gross
 # returns ("could you actually have monetized this signal"). Commission
-# 0.1%/side everywhere; KR adds 0.23% sell transaction tax, TW adds 0.30%.
-ROUND_TRIP_COST = {"US": 0.0020, "KR": 0.0043, "TW": 0.0050}
+# 0.1%/side everywhere; KR adds 0.20% sell-side tax (2026 rates: KOSPI
+# 0.05% STT + 0.15% special tax, KOSDAQ 0.20% — uniform 0.20% from
+# 2026-01-01), TW adds 0.30% STT on sells.
+ROUND_TRIP_COST = {"US": 0.0020, "KR": 0.0040, "TW": 0.0050}
 
 # Market proxy for index-relative returns (same currency as the stocks,
 # avoids ETF tracking + FX noise).
