@@ -1,0 +1,268 @@
+"""
+Study A2 — historical replay of the current champion-selection mechanism.
+
+Champion selection is a pure function of price history, so we can reconstruct
+what the system *would have* emitted on any past day: truncate each ticker's
+OHLCV at a cursor date, run the unmodified production engine
+(lib.signal_pro.process_ticker, 3-year window, lean mode), and record the
+champion + signal state + all-12 per-strategy scores and in-position states.
+
+Two modes:
+  validate  — acceptance test. Daily cursors over the live collection window
+              for a sample of tickers; output is compared against
+              daily_snapshots in the local Signal Pro Batch DB. The replay's
+              3-year extension is only trusted if this agreement is high.
+  extend    — weekly cursors over the last ~2 years for the full local
+              universe. Powers the OOS-predictiveness, ensemble-comparison,
+              and A3 strategy-correlation analyses.
+
+Checkpointing: one CSV per ticker under research/data/replay/<mode>/ —
+re-running skips finished tickers, so the long extend run is resumable.
+
+Usage:
+  python3 research/audit/replay_champion.py --mode validate
+  python3 research/audit/replay_champion.py --mode extend [--workers 6]
+  python3 research/audit/replay_champion.py --mode validate --analyze
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+import warnings
+
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore")
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, REPO)
+
+DB_PATH = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
+REPLAY_DIR = os.path.join(REPO, "research", "data", "replay")
+PRICE_DIR = os.path.join(REPO, "research", "data", "prices_replay")
+RESULTS = os.path.join(REPO, "research", "results")
+
+WINDOW_YEARS = 3          # production backtest window (collect_signals.py --years default)
+CASH = 100_000            # engine initial_cash; selection is scale-invariant
+VALIDATE_START = "2026-02-02"   # live window with dense local snapshots
+EXTEND_START = "2024-06-14"     # ~2 years of weekly cursors
+CURSOR_STEP_EXTEND = 5          # every 5th trading day
+VALIDATE_SAMPLE = 24            # tickers (stratified US/KR, flip-heavy)
+
+
+# ── data access ─────────────────────────────────────────────────────────────
+
+def universe_from_db() -> pd.DataFrame:
+    con = sqlite3.connect(DB_PATH)
+    df = pd.read_sql_query(
+        """SELECT ticker, market, COUNT(*) AS days,
+                  SUM(CASE WHEN date >= '2026-02-02' THEN 1 ELSE 0 END) AS live_days
+           FROM daily_snapshots GROUP BY ticker, market""", con)
+    con.close()
+    return df
+
+
+def validation_sample() -> list[str]:
+    """Flip-heavy tickers, stratified across markets, incl. known cases."""
+    con = sqlite3.connect(DB_PATH)
+    f = pd.read_sql_query(
+        """SELECT ticker, market, COUNT(*) AS n FROM inflection_events
+           GROUP BY ticker, market ORDER BY n DESC""", con)
+    con.close()
+    pick = []
+    for m in ("US", "KR"):
+        pick += f[f.market == m].head(VALIDATE_SAMPLE // 2)["ticker"].tolist()
+    for known in ("DELL", "036930.KQ"):  # verified against cloud digests in A1
+        if known not in pick:
+            pick.append(known)
+    return pick
+
+
+def load_prices(ticker: str) -> pd.DataFrame | None:
+    """Full OHLCV from cache or yfinance (start early enough for the first
+    cursor's 3-year window)."""
+    import yfinance as yf
+
+    os.makedirs(PRICE_DIR, exist_ok=True)
+    path = os.path.join(PRICE_DIR, f"{ticker}.csv")
+    if os.path.exists(path):
+        df = pd.read_csv(path, index_col=0, parse_dates=True)
+        return df if len(df) else None
+    df = yf.download(ticker, start="2021-01-01", auto_adjust=True,
+                     progress=False, multi_level_index=False)
+    if df is None or not len(df):
+        return None
+    df.to_csv(path)
+    return pd.read_csv(path, index_col=0, parse_dates=True)  # round-trip = deterministic
+
+
+# ── replay core ─────────────────────────────────────────────────────────────
+
+def in_position_from_trades(trades) -> bool:
+    """Engine's own position-state convention (signal_pro process_ticker)."""
+    if trades is None or not len(trades):
+        return False
+    last = trades.iloc[-1]
+    if last["action"] == "BUY":
+        return True
+    if "final" in str(last["action"]):
+        return bool(len(trades[trades["action"] == "BUY"]))
+    return False
+
+
+def replay_ticker(ticker: str, market: str, cursors_from: str,
+                  step: int, out_dir: str) -> int:
+    """All cursors for one ticker → one checkpoint CSV. Returns row count."""
+    from lib.signal_pro import process_ticker
+
+    out_path = os.path.join(out_dir, f"{ticker}.csv")
+    if os.path.exists(out_path):
+        return -1  # checkpointed
+
+    px = load_prices(ticker)
+    if px is None or len(px) < 700:
+        pd.DataFrame().to_csv(out_path)  # tombstone: insufficient data
+        return 0
+
+    idx = px.index.normalize()
+    first = idx.searchsorted(pd.Timestamp(cursors_from))
+    rows = []
+    for pos in range(first, len(idx), step):
+        cursor = idx[pos]
+        lo = cursor - pd.DateOffset(years=WINDOW_YEARS)
+        window = px[(px.index > lo) & (px.index <= cursor)]
+        if len(window) < 260:
+            continue
+        try:
+            res = process_ticker(ticker, CASH, None, None, None,
+                                 verbose=False, generate_charts=False,
+                                 df=window.copy(), lean=True)
+        except Exception:
+            continue
+        row = {
+            "ticker": ticker, "market": market,
+            "date": cursor.date().isoformat(),
+            "champion": res["best"]["label"],
+            "champion_score": res["best"]["score"],
+            "signal_str": res["signal"],
+            # binary state per the digest convention: in position → BUY side
+            "state": "BUY" if in_position_from_trades(res["best"]["trades"])
+                     else "SELL",
+        }
+        for r in res["results"]:
+            lab = r["label"].split()[0]  # "S1".."S12"
+            row[f"{lab}_score"] = r["score"]
+            row[f"{lab}_pos"] = int(in_position_from_trades(r["trades"]))
+        rows.append(row)
+
+    pd.DataFrame(rows).to_csv(out_path, index=False)
+    return len(rows)
+
+
+def _worker(args):
+    t, m, cursors_from, step, out_dir = args
+    try:
+        n = replay_ticker(t, m, cursors_from, step, out_dir)
+        return (t, n, None)
+    except Exception as e:  # never kill the pool
+        return (t, 0, str(e)[:120])
+
+
+# ── validation analysis ─────────────────────────────────────────────────────
+
+def analyze_validation() -> str:
+    """Compare validate-mode replay vs the actually-recorded daily_snapshots."""
+    out_dir = os.path.join(REPLAY_DIR, "validate")
+    parts = []
+    for f in os.listdir(out_dir):
+        if f.endswith(".csv"):
+            df = pd.read_csv(os.path.join(out_dir, f))
+            if len(df):
+                parts.append(df)
+    rep = pd.concat(parts, ignore_index=True)
+
+    con = sqlite3.connect(DB_PATH)
+    tickers = "','".join(rep["ticker"].unique())
+    snap = pd.read_sql_query(
+        f"""SELECT date, ticker, best_strategy, signal,
+                   current_signal_type FROM daily_snapshots
+            WHERE ticker IN ('{tickers}') AND date >= '{VALIDATE_START}'""", con)
+    con.close()
+
+    m = rep.merge(snap, on=["ticker", "date"], how="inner",
+                  suffixes=("_replay", "_live"))
+    if not len(m):
+        return "NO OVERLAP — check date alignment"
+
+    champ_agree = (m["champion"] == m["best_strategy"]).mean()
+    # live 'signal' is BUY/SELL/HOLD(...); map to binary state like the digest
+    live_state = np.where(
+        m["signal"].str.contains("BUY")
+        | (m["signal"].str.contains("HOLD") & (m["current_signal_type"] == "BUY")),
+        "BUY", "SELL")
+    state_agree = (m["state"] == live_state).mean()
+
+    lines = [
+        "# A2 validation — replay vs live daily_snapshots",
+        f"- overlapping (ticker, day) observations: {len(m)}",
+        f"- champion agreement: {champ_agree:.1%}",
+        f"- binary signal-state agreement: {state_agree:.1%}",
+        "",
+        "Per-ticker state agreement (lowest 8):",
+    ]
+    per = (m.assign(ok=(m["state"] == live_state))
+             .groupby("ticker")["ok"].mean().sort_values())
+    for t, v in per.head(8).items():
+        lines.append(f"  - {t}: {v:.1%}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["validate", "extend"], required=True)
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--analyze", action="store_true",
+                    help="validate mode: compare existing output vs live DB")
+    args = ap.parse_args()
+
+    out_dir = os.path.join(REPLAY_DIR, args.mode)
+    os.makedirs(out_dir, exist_ok=True)
+
+    if args.analyze:
+        report = analyze_validation()
+        print(report)
+        with open(os.path.join(RESULTS, "a2_validation.md"), "w") as fh:
+            fh.write(report + "\n")
+        return 0
+
+    uni = universe_from_db()
+    if args.mode == "validate":
+        sample = validation_sample()
+        uni = uni[uni.ticker.isin(sample)]
+        cursors_from, step = VALIDATE_START, 1
+    else:
+        uni = uni[uni.days >= 60]  # skip barely-covered tickers
+        cursors_from, step = EXTEND_START, CURSOR_STEP_EXTEND
+
+    jobs = [(r.ticker, r.market, cursors_from, step, out_dir)
+            for r in uni.itertuples()]
+    print(f"mode={args.mode}: {len(jobs)} tickers, cursors from {cursors_from} "
+          f"step {step}, workers={args.workers}")
+
+    from multiprocessing import Pool
+    done = 0
+    with Pool(args.workers) as pool:
+        for t, n, err in pool.imap_unordered(_worker, jobs):
+            done += 1
+            tag = "skip(ckpt)" if n == -1 else (f"ERR {err}" if err else f"{n} cursors")
+            print(f"[{done}/{len(jobs)}] {t}: {tag}", flush=True)
+    print("done.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
