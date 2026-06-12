@@ -1,0 +1,135 @@
+name: Screening Watchdog
+
+# Catch-up for DROPPED GitHub Actions cron fires (distinct from DELAY, which
+# the Mac fetcher's T1-T5 retry windows already absorb). GitHub schedules are
+# best-effort: fires at congested times are occasionally dropped outright —
+# the KR 2026-05-26 fire vanished from run history entirely and needed manual
+# workflow_dispatch recovery. This watchdog runs after each market's collector
+# window has fully closed (worst observed drift included), checks the bridge
+# repo for the expected digest file, and re-dispatches the collector if it is
+# missing.
+#
+# Safety: dispatch WITHOUT force. If the original run was merely delayed and
+# both end up running, the second is a no-op (Bug-6 skip-gate → 0-flip render
+# → the PR #5 overwrite guard refuses to clobber a >0-flip digest, and a
+# same-content re-render produces no git diff → no commit). Market-holiday
+# fires walk back to an already-collected session and no-op the same way.
+#
+# Fire times (UTC → HKT), off-minute like the collectors:
+#   11:53 UTC Mon-Fri = 19:53 HKT — checks TW + KR. Collectors fire 07:23 /
+#     07:41 UTC; worst observed landing drift ~4h → landed by ~11:45 UTC.
+#     A redispatch lands ~12:15 UTC = 20:15 HKT, still inside the Mac
+#     fetcher T3-T5 windows (20:30-21:35 HKT).
+#   23:53 UTC Mon-Fri = 07:53 HKT next morning — checks US. Collector fires
+#     21:07 UTC; drift ~1.5h → landed by ~22:45 UTC. A redispatch lands
+#     ~00:15 UTC = 08:15 HKT, inside the US fetcher T4-T5 windows
+#     (08:30 / 09:00 HKT).
+#
+# The watchdog's own cron can in principle also be dropped, but it is
+# off-minute at a quiet slot, and a simultaneous drop of both the collector
+# and its watchdog is far less likely than either alone. Manual fallback
+# unchanged: gh workflow run collect-<m>.yml.
+on:
+  schedule:
+    - cron: '53 11 * * 1-5'
+    - cron: '53 23 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      markets:
+        description: 'Space-separated markets to check (US TW KR). Empty = auto-select by time of day.'
+        type: string
+        default: ''
+
+# github.token needs actions:write to create workflow_dispatch events on the
+# collect-*.yml workflows in this repo.
+permissions:
+  actions: write
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install exchange_calendars
+        run: pip install --quiet exchange_calendars
+
+      - name: Clone bridge repo (read-only check)
+        env:
+          INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$INVESTMENTS_HANDOFF_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" \
+            git clone --depth=1 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+
+      - name: Check expected digests and re-dispatch missing collectors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKETS_INPUT: ${{ inputs.markets }}
+        run: |
+          set -euo pipefail
+
+          # Resolve each market's expected session date (most recent session
+          # on that market's calendar as of "now" in its home timezone — same
+          # walk-back semantics as lib.digest_renderer.resolve_*_trading_day,
+          # standalone here so the watchdog needs no repo checkout / Turso).
+          python3 - <<'EOF' > /tmp/check.txt
+          import datetime as dt
+          import os
+          import zoneinfo
+
+          import exchange_calendars as xcals
+
+          CFG = {
+              'US': ('XNYS', 'America/New_York', 'screening_{d}.md'),
+              'TW': ('XTAI', 'Asia/Taipei',      'screening_tw_{d}.md'),
+              'KR': ('XKRX', 'Asia/Seoul',       'screening_kr_{d}.md'),
+          }
+
+          markets = os.environ.get('MARKETS_INPUT', '').split()
+          if not markets:
+              # 23:53 UTC fire → US window; 11:53 UTC fire → TW+KR window.
+              utc_hour = dt.datetime.now(dt.timezone.utc).hour
+              markets = ['US'] if utc_hour >= 20 else ['TW', 'KR']
+
+          # Expected session = most recent session whose CLOSE is at least
+          # 2h in the past. The close-passed guard matters only for manual
+          # workflow_dispatch at odd hours: without it, a mid-session check
+          # would expect a digest that can't exist yet and trigger a
+          # mid-session collect (intraday price as "close" — the documented
+          # collector caveat). At the scheduled 11:53/23:53 UTC fires, every
+          # relevant close is already 3.5h+ past, so this is a no-op there.
+          now = dt.datetime.now(dt.timezone.utc)
+          for m in markets:
+              cal_name, tz, pattern = CFG[m]
+              cal = xcals.get_calendar(cal_name)
+              d = dt.datetime.now(zoneinfo.ZoneInfo(tz)).date()
+              while not (
+                  cal.is_session(d.isoformat())
+                  and cal.session_close(d.isoformat())
+                      <= now - dt.timedelta(hours=2)
+              ):
+                  d -= dt.timedelta(days=1)
+              path = f"/tmp/handoff/screening/{pattern.format(d=d.isoformat())}"
+              status = 'OK' if os.path.exists(path) else 'MISSING'
+              print(f"{m} {d.isoformat()} {status}")
+          EOF
+
+          cat /tmp/check.txt
+          while read -r market date status; do
+            if [ "$status" = "MISSING" ]; then
+              wf="collect-$(echo "$market" | tr '[:upper:]' '[:lower:]').yml"
+              echo "::warning::${market} digest for ${date} missing from bridge — re-dispatching ${wf}"
+              gh workflow run "$wf" -R "$GITHUB_REPOSITORY"
+              echo "${market}: re-dispatched ${wf}" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "${market}: digest for ${date} present — no action" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < /tmp/check.txt

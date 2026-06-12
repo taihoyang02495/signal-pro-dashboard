@@ -17,7 +17,10 @@ name: Collect TW Signals
 # to specify a past day.
 on:
   schedule:
-    - cron: '0 7 * * 1-5'
+    # 07:23 not 07:00 — GitHub drops/delays fires at congested :00/:30 marks.
+    # Off-minute reduces drop probability; watchdog.yml catches drops.
+    # Still well after TWSE close (05:30 UTC). Changed 2026-06-12.
+    - cron: '23 7 * * 1-5'
   workflow_dispatch:
     inputs:
       force:

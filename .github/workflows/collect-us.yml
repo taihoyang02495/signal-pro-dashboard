@@ -29,7 +29,10 @@ name: Collect US Signals
 # EDT). To get a specific past day, use --ref-date override.
 on:
   schedule:
-    - cron: '0 21 * * 1-5'
+    # 21:07 not 21:00 — GitHub drops/delays fires at congested :00/:30 marks
+    # (per GitHub docs recommendation). Off-minute reduces drop probability;
+    # watchdog.yml catches any fire that drops anyway. Changed 2026-06-12.
+    - cron: '7 21 * * 1-5'
   workflow_dispatch:
     inputs:
       force:

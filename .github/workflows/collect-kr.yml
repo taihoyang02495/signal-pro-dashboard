@@ -10,7 +10,11 @@ name: Collect KR Signals
 # Upgraded from collect-only to full Path I' on 2026-05-01 (TW expansion cycle).
 on:
   schedule:
-    - cron: '30 7 * * 1-5'
+    # 07:41 not 07:30 — 07:30 UTC was GitHub's most-congested slot and the
+    # KR fire was DROPPED outright on 2026-05-26. Off-minute reduces drop
+    # probability; watchdog.yml catches drops. Still well after KRX close
+    # (06:30 UTC). Changed 2026-06-12.
+    - cron: '41 7 * * 1-5'
   workflow_dispatch:
     inputs:
       force:
