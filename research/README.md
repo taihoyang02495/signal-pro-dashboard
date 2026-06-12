@@ -23,3 +23,15 @@ gitignored and regenerable.
 
 Reads the local Signal Pro Batch SQLite (US+KR flips since 2026-01-12) —
 no cloud credentials needed. TW requires a read-only Turso token (pending).
+
+## Engine reconciliation (Phase 2 prerequisite — resolved 2026-06-12)
+
+`/Users/taehoyang/ClaudeTY/signal_pro.py` (root, used by the local Signal Pro
+Batch CLI) vs `lib/signal_pro.py` (repo, runs in production Actions): the
+334-line diff is **purely infrastructural** (root: sys.path shadow fix + ta
+auto-install; lib: numba acceleration + pure-python fallback). `score()` is
+byte-identical and all 32 strategy buy/sell logic lines are identical —
+**no functional divergence**. `lib/signal_pro.py` is canonical for all
+research and future v2 work; the root copy legitimately remains as the Batch
+CLI's vendored engine. Re-verify with the comparison snippet in git history
+(commit message of this change) whenever either copy is edited.
