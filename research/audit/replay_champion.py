@@ -50,6 +50,7 @@ WINDOW_YEARS = 3          # production backtest window (collect_signals.py --yea
 CASH = 100_000            # engine initial_cash; selection is scale-invariant
 VALIDATE_START = "2026-02-02"   # live window with dense local snapshots
 EXTEND_START = "2024-06-14"     # ~2 years of weekly cursors
+DAILY_START = "2025-06-12"      # ~1 year of daily cursors (B3 persistence tuning)
 CURSOR_STEP_EXTEND = 5          # every 5th trading day
 VALIDATE_SAMPLE = 24            # tickers (stratified US/KR, flip-heavy)
 
@@ -223,7 +224,7 @@ def analyze_validation() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["validate", "extend"], required=True)
+    ap.add_argument("--mode", choices=["validate", "extend", "daily"], required=True)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--analyze", action="store_true",
                     help="validate mode: compare existing output vs live DB")
@@ -244,6 +245,9 @@ def main() -> int:
         sample = validation_sample()
         uni = uni[uni.ticker.isin(sample)]
         cursors_from, step = VALIDATE_START, 1
+    elif args.mode == "daily":
+        uni = uni[uni.days >= 60]
+        cursors_from, step = DAILY_START, 1
     else:
         uni = uni[uni.days >= 60]  # skip barely-covered tickers
         cursors_from, step = EXTEND_START, CURSOR_STEP_EXTEND
