@@ -204,10 +204,10 @@ def summarize(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
 
     lines.append(f"# Live flip audit — generated {date.today().isoformat()}")
     lines.append("")
-    lines.append(f"Source: local Signal Pro Batch SQLite ({DB_PATH})")
+    mkts = ", ".join(sorted(df["market"].unique()))
     lines.append(f"Window: {df['date'].min()} → {df['date'].max()} | "
                  f"{len(df)} flips ({len(buys)} BUY, {len(sells)} SELL) | "
-                 "markets: US + KR (TW cloud-only, out of scope this run)")
+                 f"markets: {mkts}")
     lines.append("")
     lines.append("Hit definition — BUY: forward return > 0; SELL: forward return < 0 "
                  "('saved loss'). `net` deducts round-trip friction "
@@ -326,13 +326,26 @@ def main() -> int:
     ap.add_argument("--db", default=DB_PATH)
     ap.add_argument("--no-fetch", action="store_true",
                     help="use only cached prices (deterministic rerun)")
+    ap.add_argument("--flips-csv", default=None,
+                    help="CSV source for flips (e.g. Turso dump) instead of sqlite")
+    ap.add_argument("--snaps-csv", default=None,
+                    help="CSV source for snapshots, paired with --flips-csv")
+    ap.add_argument("--label", default="",
+                    help="suffix for output filenames (e.g. 'tw')")
     args = ap.parse_args()
 
     os.makedirs(AUDIT_OUT, exist_ok=True)
     os.makedirs(RESULTS, exist_ok=True)
 
-    print("loading flips + snapshots from local DB…")
-    flips, snaps = load_flips(args.db)
+    if args.flips_csv:
+        print(f"loading flips + snapshots from CSVs ({args.flips_csv})…")
+        flips = pd.read_csv(args.flips_csv)
+        snaps = (pd.read_csv(args.snaps_csv) if args.snaps_csv
+                 else pd.DataFrame(columns=["date", "ticker", "market",
+                                            "best_strategy"]))
+    else:
+        print("loading flips + snapshots from local DB…")
+        flips, snaps = load_flips(args.db)
     print(f"  {len(flips)} flips, {len(snaps)} snapshot rows")
 
     start = (pd.Timestamp(flips["date"].min()) - pd.Timedelta(days=10)).date().isoformat()
@@ -343,12 +356,14 @@ def main() -> int:
 
     print("computing forward returns / whipsaw / attribution…")
     df = enrich_flips(flips, snaps, prices)
-    df.to_csv(os.path.join(AUDIT_OUT, "flips_enriched.csv"), index=False)
+    suffix = f"_{args.label}" if args.label else ""
+    df.to_csv(os.path.join(AUDIT_OUT, f"flips_enriched{suffix}.csv"), index=False)
 
     summary, report = summarize(df)
     stamp = date.today().isoformat()
-    summary.to_csv(os.path.join(RESULTS, f"live_audit_{stamp}_summary.csv"), index=False)
-    report_path = os.path.join(RESULTS, f"live_audit_{stamp}.md")
+    summary.to_csv(os.path.join(RESULTS, f"live_audit_{stamp}{suffix}_summary.csv"),
+                   index=False)
+    report_path = os.path.join(RESULTS, f"live_audit_{stamp}{suffix}.md")
     with open(report_path, "w") as fh:
         fh.write(report + "\n")
     print(f"\nwrote {report_path}")
