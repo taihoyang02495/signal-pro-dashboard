@@ -1,0 +1,25 @@
+# research/ — Signal Pro Screening Improvement Program
+
+Research-first program to fix selection bias, measure real signal edge, and
+calibrate the digest score. Plan + decision docs live in
+`INVESTMENTS/specs/signal-pro-program/` (Chat/Cowork-visible); code and
+results live here. Nothing in this directory is deployed; `data/` is
+gitignored and regenerable.
+
+| Study | Code | Output | Status |
+|---|---|---|---|
+| A1 — live flip forward-return audit | `audit/forward_returns_audit.py` | `results/live_audit_<date>.md` + summary CSV | ✅ 2026-06-12 (US+KR, 1,046 flips) |
+| A2 — historical mechanism replay (2-3y) | `audit/replay_champion.py` | TBD | pending |
+| A3 — strategy correlation map | `notebooks/strategy_correlation.*` | TBD | pending |
+| 1b — method briefs | `methods/` | mirrored to specs | pending |
+| 1c — decision document (Gate 1) | — | specs `03-decision-document.md` | pending |
+
+## Reproducing A1
+
+```bash
+/usr/bin/python3 research/audit/forward_returns_audit.py            # full (downloads prices)
+/usr/bin/python3 research/audit/forward_returns_audit.py --no-fetch # cache-only, byte-deterministic
+```
+
+Reads the local Signal Pro Batch SQLite (US+KR flips since 2026-01-12) —
+no cloud credentials needed. TW requires a read-only Turso token (pending).
