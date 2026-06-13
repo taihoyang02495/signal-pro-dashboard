@@ -293,6 +293,40 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .sr-weak { color: var(--sell); border: 1px solid var(--sell); }
         .sr-neutral { color: #8b949e; border: 1px solid #30363d; }
         .sr-thin { color: #666; border: 1px solid #30363d; }
+        /* Return matrix (specs 11) — median/mean index-relative α @5/10/20d.
+           Number = alpha vs index (benchmark); colour = vs market-avg flip. */
+        .ret-pp { color: var(--buy); font-weight: 700; }
+        .ret-p  { color: var(--buy); }
+        .ret-z  { color: #8b949e; }
+        .ret-n  { color: var(--sell); }
+        .ret-nn { color: var(--sell); font-weight: 700; }
+        .ret-dim { opacity: 0.5; }
+        .ret-chip { font-size: 10px; padding: 0 5px; margin-left: 4px; border-radius: 4px;
+                    border: 1px solid #30363d; white-space: nowrap; }
+        .ret-thinchip { font-size: 10px; padding: 0 5px; margin-left: 4px; border-radius: 4px;
+                        border: 1px solid #30363d; color: #666; white-space: nowrap; }
+        /* dedicated Return matrix view */
+        .rm-wrap { padding: 4px 0 24px; }
+        .rm-controls { display: flex; gap: 16px; align-items: center; margin: 4px 0 14px; font-size: 12px; color: #8b949e; }
+        .rm-toggle { display: flex; gap: 0; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }
+        .rm-toggle button { background: #0d1117; color: #8b949e; border: none; padding: 4px 12px; cursor: pointer; font-size: 12px; }
+        .rm-toggle button.active { background: #1f6feb; color: #fff; }
+        .rm-mkt { font-size: 13px; color: #e6edf3; font-weight: 700; margin: 18px 0 6px; }
+        .rm-table { border-collapse: collapse; font-size: 12px; width: 100%; max-width: 920px; }
+        .rm-table th { color: #666; font-weight: 400; padding: 5px 9px; border-bottom: 1px solid #21262d; text-align: right; white-space: nowrap; }
+        .rm-table th.rm-lbl { text-align: left; }
+        .rm-table td { padding: 5px 9px; text-align: right; white-space: nowrap; }
+        .rm-table td.rm-lbl { text-align: left; color: #c9d1d9; }
+        .rm-table tr.rm-fam td { border-top: 1px solid #21262d; font-weight: 600; color: #e6edf3; }
+        .rm-table tr.rm-strat td.rm-lbl { color: #8b949e; padding-left: 22px; }
+        .rm-table tr.rm-avg td { color: #8b949e; font-style: italic; border-bottom: 1px solid #30363d; }
+        .rm-cell.ret-pp { background: rgba(63,185,80,0.26); }
+        .rm-cell.ret-p  { background: rgba(63,185,80,0.13); }
+        .rm-cell.ret-n  { background: rgba(248,81,73,0.13); }
+        .rm-cell.ret-nn { background: rgba(248,81,73,0.26); }
+        .rm-20d { opacity: 0.55; }
+        .rm-sep { border-left: 1px solid #21262d; }
+        .rm-note { font-size: 11px; color: #666; margin: 8px 0 0; max-width: 920px; }
         .nav-bar {
             background: var(--bg); border-bottom: 1px solid var(--border2);
             padding: 0 24px; display: flex; gap: 0;
@@ -455,6 +489,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="view-tabs">
     <div class="view-tab active" data-view="table" onclick="switchView('table')">Table</div>
     <div class="view-tab" data-view="timeline" onclick="switchView('timeline')">Timeline</div>
+    <div class="view-tab" data-view="returns" onclick="switchView('returns')">Return matrix</div>
     <div class="view-tab" data-view="detail" onclick="switchView('detail')">Detail</div>
 </div>
 
@@ -474,6 +509,11 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="view-content" id="view-timeline">
     <div class="row-count" id="timeline-count"></div>
     <div class="timeline-container" id="timeline-container"></div>
+</div>
+
+<!-- RETURN MATRIX VIEW (specs 11) -->
+<div class="view-content" id="view-returns">
+    <div class="rm-wrap" id="rm-wrap"></div>
 </div>
 
 <!-- DETAIL VIEW -->
@@ -788,31 +828,161 @@ function rowBadge(hit, base, n){
     if (hit <= base - 0.05) return '<span class="sr-badge sr-weak">weak</span>';
     return '<span class="sr-badge sr-neutral">neutral</span>';
 }
+// ── Return matrix helpers (specs 11) ──
+// model = {horizons, market_avg:{n,median:{5d,10d,20d},mean:{...}}, family:{}, strategy:{}}
+function retModel(market){ var d=perfByMarket[market]||{}; var cm=d.confidence_model;
+    return (cm && cm.returns && cm.returns.market_avg) ? cm.returns : null; }
+function retCell(market, level, key){ var rm=retModel(market); if(!rm) return null;
+    var c=(rm[level]||{})[key]; return c||null; }
+function retStat(cell, stat, hz){ return (cell && cell[stat]) ? cell[stat][hz] : null; }
+// Δ vs the market-average flip for that stat+horizon (drives colour only).
+function retDelta(market, cell, stat, hz){ var rm=retModel(market);
+    if(!rm||!cell) return null; var v=retStat(cell,stat,hz), a=retStat(rm.market_avg,stat,hz);
+    return (v==null||a==null) ? null : v-a; }
+function retColor(delta){ if(delta==null) return 'ret-z';
+    if(delta>=0.03) return 'ret-pp'; if(delta>=0.01) return 'ret-p';
+    if(delta<=-0.03) return 'ret-nn'; if(delta<=-0.01) return 'ret-n'; return 'ret-z'; }
+// thin-n guard: <10 suppress, 10–30 dim (low precision), ≥30 full.
+function retGuard(n){ return (n==null||n<10) ? 'suppress' : (n<30 ? 'dim' : 'full'); }
+function retPct(x, dp){ if(x==null) return '—'; var p=x*100; return (p>=0?'+':'')+p.toFixed(dp==null?1:dp)+'%'; }
+// a colour-coded alpha number (value vs index; colour vs market). null/thin handled.
+function retNum(market, cell, stat, hz){
+    var v=retStat(cell, stat, hz);
+    if(v==null) return '<span class="ret-z">—</span>';
+    return '<span class="'+retColor(retDelta(market,cell,stat,hz))+'">'+retPct(v)+'</span>';
+}
+// compact per-row chip: champion FAMILY's 10d median α (value vs index, colour
+// vs market). Family (not strategy) — higher n, survives the guard more often.
+// Returns '' when no return model yet (graceful pre-activation fallback).
+function retRowChip(market, family){
+    if(!retModel(market)) return '';
+    var rc = retCell(market, 'family', family);
+    var v = rc ? retStat(rc, 'median', '10d') : null;
+    if(!rc || v==null || retGuard(rc.n)==='suppress')
+        return '<span class="ret-thinchip" title="champion-family return too thin (n<10)">— 10d</span>';
+    var g = retGuard(rc.n), dim = (g==='dim') ? ' ret-dim' : '';
+    var avg = retStat(retModel(market).market_avg, 'median', '10d');
+    var tip = 'champion family ' + family + ' — 10d α vs index: median ' + retPct(v)
+            + ' / mean ' + retPct(retStat(rc,'mean','10d')) + ' (n=' + rc.n
+            + (g==='dim' ? ', low precision' : '') + '; market avg ' + retPct(avg) + ')';
+    return '<span class="ret-chip ' + retColor(retDelta(market,rc,'median','10d')) + dim + '" title="' + tip + '">' + retPct(v) + ' 10d</span>';
+}
+// two reliability-panel cells (median α 10d, mean α 10d) with the thin-n guard.
+function retPanelCells(market, level, key){
+    var rc = retCell(market, level, key);
+    if(!rc) return '<td><span class="ret-z">—</span></td><td><span class="ret-z">—</span></td>';
+    var g = retGuard(rc.n);
+    if(g==='suppress')
+        return '<td title="n=' + rc.n + ', too thin to report"><span class="ret-z">—</span></td>'
+             + '<td><span class="ret-z">—</span></td>';
+    var dim = (g==='dim') ? ' ret-dim' : '';
+    var tip = 'median ' + retPct(retStat(rc,'median','10d')) + ' / mean ' + retPct(retStat(rc,'mean','10d'))
+            + ' (10d α vs index, n=' + rc.n + (g==='dim' ? ', low precision' : '') + ')';
+    return '<td class="' + dim + '" title="' + tip + '">' + retNum(market,rc,'median','10d') + '</td>'
+         + '<td class="' + dim + '">' + retNum(market,rc,'mean','10d') + '</td>';
+}
+
 function renderStrategyReliability(){
     var markets = ['US','TW','KR'].filter(function(m){ return perfByMarket[m] && perfByMarket[m].confidence_model && perfByMarket[m].confidence_model.strategy; });
     if (!markets.length){ document.getElementById('sr-panel').style.display='none'; return; }
     document.getElementById('sr-panel').style.display = '';
-    var html = '<div class="sr-note">Each cell is the strategy/family\'s raw trailing hit-rate vs index (10d) with its sample size. ' +
-        'Strong/weak is vs the market average. The per-flip Confidence column shrinks thin strategies toward family → market, so it differs slightly.</div>';
+    var hasRet = markets.some(function(m){ return retModel(m); });
+    var html = '<div class="sr-note">Hit = strategy/family trailing hit-rate vs index (10d), strong/weak vs market avg. ' +
+        (hasRet ? '<b>median α / mean α</b> = typical &amp; average 10d return vs the index (the benchmark); ' +
+            'colour green/red = out/under-performs the market’s average flip; <span class="ret-z">—</span> = n&lt;10 (too thin), dimmed = n&lt;30 (low precision). ' : '') +
+        'The per-flip Confidence column shrinks thin strategies toward family → market.</div>';
     markets.forEach(function(m){
         var cm = perfByMarket[m].confidence_model, base = cm.market_base;
-        html += '<div class="sr-mkt">' + m + ' — market avg ' + Math.round(base*100) + '% (n=' + (cm.n_buy||0) + ')</div>';
-        html += '<table class="sr-table"><tr><th>Family / Strategy</th><th>Confidence</th><th>n</th><th>signal</th></tr>';
+        var ra = retModel(m);
+        var avgTxt = ra ? ' · α(10d) median ' + retPct(retStat(ra.market_avg,'median','10d')) + ' / mean ' + retPct(retStat(ra.market_avg,'mean','10d')) : '';
+        html += '<div class="sr-mkt">' + m + ' — market avg ' + Math.round(base*100) + '% (n=' + (cm.n_buy||0) + ')' + avgTxt + '</div>';
+        var retHead = hasRet ? '<th>median α 10d</th><th>mean α 10d</th>' : '';
+        html += '<table class="sr-table"><tr><th>Family / Strategy</th><th>Hit</th><th>n</th><th>signal</th>' + retHead + '</tr>';
         // strategies grouped by family
         var byFam = {};
         for (var sn in (cm.strategy||{})){ var f = STRAT_FAMILY[sn]||'multi'; (byFam[f] = byFam[f]||[]).push(sn); }
         var famOrder = Object.keys(cm.family||{}).sort(function(a,b){ return (cm.family[b][0]||0) - (cm.family[a][0]||0); });
         famOrder.forEach(function(f){
             var fc = cm.family[f];
-            html += '<tr class="sr-fam"><td><b>' + f + '</b></td><td>' + srPct(fc) + '</td><td>' + fc[1] + '</td><td>' + srBadge(fc[0], base, fc[1]) + '</td></tr>';
+            var fret = hasRet ? retPanelCells(m, 'family', f) : '';
+            html += '<tr class="sr-fam"><td><b>' + f + '</b></td><td>' + srPct(fc) + '</td><td>' + fc[1] + '</td><td>' + srBadge(fc[0], base, fc[1]) + '</td>' + fret + '</tr>';
             (byFam[f]||[]).sort(function(a,b){ return (cm.strategy[b][0]||0) - (cm.strategy[a][0]||0); }).forEach(function(sn){
                 var sc = cm.strategy[sn];
-                html += '<tr class="sr-strat"><td style="padding-left:20px;">' + sn + ' ' + (STRAT_NAME[sn]||'') + '</td><td>' + srPct(sc) + '</td><td>' + sc[1] + '</td><td>' + srBadge(sc[0], base, sc[1]) + '</td></tr>';
+                var sret = hasRet ? retPanelCells(m, 'strategy', sn) : '';
+                html += '<tr class="sr-strat"><td style="padding-left:20px;">' + sn + ' ' + (STRAT_NAME[sn]||'') + '</td><td>' + srPct(sc) + '</td><td>' + sc[1] + '</td><td>' + srBadge(sc[0], base, sc[1]) + '</td>' + sret + '</tr>';
             });
         });
         html += '</table>';
     });
     document.getElementById('sr-body').innerHTML = html;
+}
+
+// ── Dedicated Return matrix view (specs 11): strategy×horizon α grid ──
+var rmGran = 'family';   // 'family' | 'strategy'
+function setRmGran(g){ rmGran = g; renderReturnMatrix(); }
+function rmRow(market, label, cell, hit, rowCls){
+    var isAvg = (rowCls === 'rm-avg');
+    var n = cell ? cell.n : null;
+    var g = isAvg ? 'full' : retGuard(n);
+    var hitTxt = (hit != null) ? Math.round(hit*100) + '%' : '—';
+    function mc(stat, hz, extraCls){
+        var base = extraCls ? extraCls : '';
+        if (!isAvg && g === 'suppress') return '<td class="' + base + '"><span class="ret-z">—</span></td>';
+        var v = retStat(cell, stat, hz);
+        if (v == null) return '<td class="' + base + '"><span class="ret-z">—</span></td>';
+        if (isAvg) return '<td class="' + base + '"><span class="ret-z">' + retPct(v) + '</span></td>';
+        var dim = (g === 'dim') ? ' ret-dim' : '';
+        return '<td class="rm-cell ' + retColor(retDelta(market, cell, stat, hz)) + (base ? ' ' + base : '') + dim + '">' + retPct(v) + '</td>';
+    }
+    var nTxt = isAvg ? (cell.n || '') : (g === 'suppress' ? '<span title="too thin (n<10)">' + n + '</span>' : (g === 'dim' ? '<span title="low precision (n<30)">' + n + '</span>' : n));
+    return '<tr class="' + rowCls + '">'
+        + '<td class="rm-lbl">' + label + '</td><td>' + nTxt + '</td><td>' + hitTxt + '</td>'
+        + mc('median','5d','rm-sep') + mc('median','10d') + mc('median','20d','rm-20d')
+        + mc('mean','5d','rm-sep') + mc('mean','10d') + mc('mean','20d','rm-20d')
+        + '</tr>';
+}
+function renderReturnMatrix(){
+    var wrap = document.getElementById('rm-wrap');
+    if (!wrap) return;
+    var markets = ['US','TW','KR'].filter(function(m){ return retModel(m); });
+    if (!markets.length){ wrap.innerHTML = '<div class="rm-note">No return data yet — the matrix populates after the weekly audit writes it.</div>'; return; }
+    var byMed10 = function(a, b, obj){ return (retStat(obj[b],'median','10d') == null ? -9 : retStat(obj[b],'median','10d')) - (retStat(obj[a],'median','10d') == null ? -9 : retStat(obj[a],'median','10d')); };
+    var html = '<div class="rm-controls"><span>Granularity:</span>'
+        + '<div class="rm-toggle">'
+        + '<button class="' + (rmGran==='family'?'active':'') + '" onclick="setRmGran(\'family\')">Family</button>'
+        + '<button class="' + (rmGran==='strategy'?'active':'') + '" onclick="setRmGran(\'strategy\')">Strategy</button>'
+        + '</div></div>';
+    markets.forEach(function(m){
+        var rm = retModel(m), cm = perfByMarket[m].confidence_model;
+        html += '<div class="rm-mkt">' + m + '</div>';
+        html += '<table class="rm-table"><thead><tr>'
+            + '<th class="rm-lbl">' + (rmGran==='family'?'Family':'Strategy') + '</th><th>n</th><th>hit 10d</th>'
+            + '<th class="rm-sep">med 5d</th><th>med 10d</th><th class="rm-20d">med 20d</th>'
+            + '<th class="rm-sep">mean 5d</th><th>mean 10d</th><th class="rm-20d">mean 20d</th>'
+            + '</tr></thead><tbody>';
+        html += rmRow(m, 'market avg', rm.market_avg, cm.market_base, 'rm-avg');
+        var famOrder = Object.keys(rm.family||{}).sort(function(a,b){ return byMed10(a,b,rm.family); });
+        if (rmGran === 'family'){
+            famOrder.forEach(function(f){ html += rmRow(m, f, rm.family[f], (cm.family[f]||[])[0], 'rm-fam'); });
+        } else {
+            var byFam = {};
+            for (var sn in (rm.strategy||{})){ var fm = STRAT_FAMILY[sn]||'multi'; (byFam[fm] = byFam[fm]||[]).push(sn); }
+            famOrder.forEach(function(f){
+                html += rmRow(m, f, rm.family[f], (cm.family[f]||[])[0], 'rm-fam');
+                (byFam[f]||[]).sort(function(a,b){ return byMed10(a,b,rm.strategy); }).forEach(function(sn){
+                    html += rmRow(m, sn + ' ' + (STRAT_NAME[sn]||''), rm.strategy[sn], (cm.strategy[sn]||[])[0], 'rm-strat');
+                });
+            });
+        }
+        html += '</tbody></table>';
+    });
+    html += '<div class="rm-note">Numbers are <b>median / mean forward return vs the market index</b> (the benchmark), at 5 / 10 / 20 trading days. '
+        + 'Cell <b>colour</b> = out/under-performance vs that market’s <b>average flip</b> at the same horizon (green beats the market, red lags). '
+        + 'Median is the honest centre; the mean block exposes fat-tail cells (mean ≫ median = rare big winners). '
+        + '<span class="ret-z">—</span> = n&lt;10 (too thin); dimmed = n&lt;30 (wide CI, overlapping windows). '
+        + '20d is noise-dominated (pooled p≈0.96), market-dependent (US builds, KR fades) — read lightly. '
+        + 'This is a <b>context layer, not an optimizer</b>: only ~4/26 cells are statistically distinguishable from their market average.</div>';
+    wrap.innerHTML = html;
 }
 
 function renderSignalPerf() {
@@ -835,6 +1005,7 @@ function renderSignalPerf() {
     document.getElementById('perf-panel').style.display = '';
     document.getElementById('perf-legend').style.display = '';
     renderStrategyReliability();
+    renderReturnMatrix();
 
     // Regime pill (use US as the headline market; falls back to any available)
     const rg = (perfByMarket.US || perfByMarket.KR || perfByMarket.TW || {}).regime;
@@ -1254,7 +1425,8 @@ function renderTable() {
                 if (cc.fHit != null) {
                     sub += '<div class="conf-sub">'
                         + '<span class="cf-k">' + cc.fam + '</span> ' + Math.round(cc.fHit*100) + '% '
-                        + '<span class="cf-n">n' + cc.nf + '/' + tot + '</span> ' + rowBadge(cc.fHit, cc.base, cc.nf) + '</div>';
+                        + '<span class="cf-n">n' + cc.nf + '/' + tot + '</span> ' + rowBadge(cc.fHit, cc.base, cc.nf)
+                        + retRowChip(mkt, cc.fam) + '</div>';
                 }
                 confCell = '<td class="conf-cell"><span class="conf-head ' + confClass(cc.v) + '">' + Math.round(cc.v * 100) + '%</span>' + sub + '</td>';
             } else {
