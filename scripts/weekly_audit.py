@@ -1,0 +1,206 @@
+"""
+weekly_audit.py — Phase 5 continuous monitor (signal-pro-program, 2026-06-12).
+
+The program's lasting deliverable: the system ran 5 months without knowing
+its own hit rate; this makes that impossible going forward. Every weekend it
+measures the trailing window of LIVE flips per market and:
+
+  1. writes one `signal_audit` row per market (trailing BUY hit rates
+     gross/index-relative, SELL saved-loss, whipsaw, regime) — read by the
+     digest renderer for the B5 confidence line and the B12 bearish
+     exception;
+  2. renders a scorecard markdown (stdout / --out) that the workflow commits
+     to the bridge repo under audit/.
+
+Method mirrors research/audit/forward_returns_audit.py (Study A1) — same
+definitions, so weekly numbers are comparable to the frozen Phase-1 baseline
+(US 59.1% / KR 40.1% / TW 59.6% BUY rel-hit @10d).
+
+Usage:
+  python scripts/weekly_audit.py [--window-days 90] [--out /tmp/scorecard.md]
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from lib.selection import INDEX_PROXY, regime  # noqa: E402
+from lib.turso_db import execute, init_db, insert_signal_audit  # noqa: E402
+
+log = logging.getLogger("weekly_audit")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+BASELINE = {  # frozen Phase-1 table of record (decision doc §1)
+    "US": 0.591, "KR": 0.401, "TW": 0.596,
+}
+
+
+def fetch_flips(market: str, since: str):
+    r = execute(
+        "SELECT date, ticker, from_signal, to_signal FROM inflection_events "
+        "WHERE market = ? AND date >= ? ORDER BY ticker, date",
+        [market, since])
+    return [dict(zip(["date", "ticker", "from_signal", "to_signal"], row))
+            for row in r.rows]
+
+
+def bulk_closes(symbols: list, start: str):
+    import pandas as pd
+    import yfinance as yf
+
+    out = {}
+    for i in range(0, len(symbols), 60):
+        chunk = symbols[i:i + 60]
+        data = yf.download(chunk, start=start, auto_adjust=True,
+                           progress=False, group_by="ticker")
+        for s in chunk:
+            try:
+                # yfinance column shape varies with chunk size AND version:
+                # try the per-ticker MultiIndex first, then flat columns.
+                try:
+                    series = data[s]["Close"]
+                except Exception:
+                    series = data["Close"]
+                out[s] = series.dropna()
+            except Exception:
+                pass
+    return out
+
+
+def fwd10(closes, d: str):
+    """10-trading-day forward return from date d (None if not matured)."""
+    import pandas as pd
+
+    if closes is None or not len(closes):
+        return None
+    idx = closes.index.normalize()
+    ts = pd.Timestamp(d)
+    pos = idx.searchsorted(ts)
+    if pos >= len(idx) or (idx[pos] - ts).days > 7 or pos + 10 >= len(closes):
+        return None
+    return float(closes.iloc[pos + 10] / closes.iloc[pos] - 1.0)
+
+
+def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None":
+    since = (date.today() - timedelta(days=window_days + 20)).isoformat()
+    flips = fetch_flips(market, since)
+    if not flips:
+        return None
+    tickers = sorted({f["ticker"] for f in flips})
+    start = (date.today() - timedelta(days=window_days + 60)).isoformat()
+    closes = bulk_closes(tickers, start)
+    # index fetched separately with ≥200 trading days so regime() (200-bar
+    # SMA) has enough history; forward returns only need the recent part
+    idx_start = (date.today() - timedelta(days=420)).isoformat()
+    idx = bulk_closes([INDEX_PROXY[market]], idx_start).get(INDEX_PROXY[market])
+
+    buy_rel, buy_abs, sell_abs = [], [], []
+    rev3 = 0
+    by_ticker: dict = {}
+    for f in flips:
+        by_ticker.setdefault(f["ticker"], []).append(f)
+    for t, fl in by_ticker.items():
+        for i, f in enumerate(fl):
+            fr = fwd10(closes.get(t), f["date"])
+            ir = fwd10(idx, f["date"])
+            if f["to_signal"] == "BUY":
+                if fr is not None:
+                    buy_abs.append(fr)
+                    if ir is not None:
+                        buy_rel.append(fr - ir)
+            elif f["to_signal"] == "SELL" and fr is not None:
+                sell_abs.append(fr)
+            # whipsaw: opposite flip within ~3 trading days (calendar ≤5)
+            if i + 1 < len(fl) and fl[i + 1]["to_signal"] == f["from_signal"]:
+                d0 = date.fromisoformat(f["date"])
+                d1 = date.fromisoformat(fl[i + 1]["date"])
+                if (d1 - d0).days <= 5:
+                    rev3 += 1
+
+    if not buy_abs and not sell_abs:
+        return None
+    rg = regime([float(v) for v in idx.values]) if idx is not None else None
+    return dict(
+        audit_date=audit_date, market=market, window_days=window_days,
+        n_buy=len(buy_abs),
+        buy_hit_10d=(sum(1 for x in buy_abs if x > 0) / len(buy_abs)) if buy_abs else None,
+        buy_rel_hit_10d=(sum(1 for x in buy_rel if x > 0) / len(buy_rel)) if buy_rel else None,
+        buy_rel_mean_10d=(sum(buy_rel) / len(buy_rel)) if buy_rel else None,
+        n_sell=len(sell_abs),
+        sell_saved_10d=(sum(1 for x in sell_abs if x < 0) / len(sell_abs)) if sell_abs else None,
+        whipsaw_3d=rev3 / len(flips) if flips else None,
+        regime=rg,
+    )
+
+
+def render_scorecard(rows: list, audit_date: str, window_days: int) -> str:
+    L = [f"# Signal performance scorecard — {audit_date}", "",
+         f"_Trailing {window_days} days of live flips, 10-trading-day forward "
+         "returns, index-relative where marked. Baseline = Phase-1 program "
+         "audit (2026-06-12). Generated by scripts/weekly_audit.py._", "",
+         "| Market | BUY rel-hit @10d | vs baseline | mean rel | n BUY | "
+         "SELL saved | whipsaw ≤3d | regime |",
+         "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r is None:
+            continue
+        bl = BASELINE.get(r["market"])
+        rel = r.get("buy_rel_hit_10d")
+        delta = f"{(rel - bl):+.1%}" if (rel is not None and bl) else "—"
+        cells = [
+            r["market"],
+            f"{rel:.1%}" if rel is not None else "—",
+            delta,
+            f"{r['buy_rel_mean_10d']:+.2%}" if r.get("buy_rel_mean_10d") is not None else "—",
+            str(r.get("n_buy", 0)),
+            f"{r['sell_saved_10d']:.1%}" if r.get("sell_saved_10d") is not None else "—",
+            f"{r['whipsaw_3d']:.1%}" if r.get("whipsaw_3d") is not None else "—",
+            r.get("regime") or "—",
+        ]
+        L.append("| " + " | ".join(cells) + " |")
+    L += ["",
+          "Reading guide: BUY rel-hit ≥ baseline = screening still adding "
+          "value vs its measured past; whipsaw spike = noise regime; "
+          "regime=bear flips the B12 SELL exception in the digest."]
+    return "\n".join(L)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--window-days", type=int, default=90)
+    ap.add_argument("--out", default=None, help="write scorecard md here")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="compute + print, write nothing to Turso")
+    args = ap.parse_args()
+
+    audit_date = date.today().isoformat()
+    if not args.dry_run:
+        init_db()  # idempotent — ensures signal_audit exists
+    rows = []
+    for m in ("US", "KR", "TW"):
+        try:
+            r = audit_market(m, args.window_days, audit_date)
+            rows.append(r)
+            if r and not args.dry_run:
+                insert_signal_audit(r)
+            log.info(f"[{m}] {r}")
+        except Exception as e:  # one market failing must not kill the others
+            log.warning(f"[{m}] audit failed: {e}")
+            rows.append(None)
+
+    card = render_scorecard(rows, audit_date, args.window_days)
+    if args.out:
+        with open(args.out, "w") as fh:
+            fh.write(card + "\n")
+    print(card)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

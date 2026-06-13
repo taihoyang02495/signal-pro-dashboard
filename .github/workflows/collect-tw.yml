@@ -217,3 +217,15 @@ jobs:
               exit 1
             fi
           done
+
+      # v2 shadow emission (signal-pro-program narrowed Phase 3, 2026-06-12):
+      # classifies the trailing window's flips under the v2 emission rules
+      # (B3-KR persistence N=2, B4 rs_20d metadata) into shadow_inflections
+      # for the >=6-week shadow A/B before any Gate-3 cutover. Failure-
+      # isolated: continue-on-error + runs after collection and the bridge
+      # step, so it can never affect the v1 digest. See
+      # INVESTMENTS/specs/signal-pro-program/ for the program record.
+      - name: v2 shadow emission pass
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/shadow_emit.py --market TW

@@ -251,14 +251,33 @@ def render_research_block(row: dict) -> str:
     return "\n".join(lines)
 
 
-def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
+def render_digest(rows: Iterable[dict], ref_date: str, market: str,
+                  extras: "dict | None" = None) -> str:
     """Render the full digest (frontmatter + body) for the given snapshot rows.
 
     `rows` is the output of lib.turso_db.query_snapshots_with_research — a
     list of merged daily_snapshots+enriched_snapshots+inflection_events
     rows. This function filters for flips on `ref_date` and renders only
     those (matches the screening_v2 "1-business-day window" semantics).
+
+    `extras` (optional, signal-pro-program v2 display fields, 2026-06-12 —
+    all keys optional; the digest renders identically minus the new lines
+    when absent, so a failed extras fetch can never break the digest):
+        signal_audit: dict from lib.turso_db.query_latest_signal_audit —
+            drives the B5 trailing-hit-rate confidence line and the B12
+            regime exception.
+        shadow_rs: {ticker: rs_20d} from lib.turso_db.query_shadow_rs —
+            B4 relative-strength metadata per flip.
+
+    B12 (approved 2026-06-12): SELL flips are labeled "momentum cooling
+    (informational)" — measured saved-loss 24-49% means they do not predict
+    declines — and no longer make a digest `actionable` on their own unless
+    the market regime is bearish (index < 200dma per signal_audit).
     """
+    extras = extras or {}
+    sig_audit = extras.get("signal_audit") or {}
+    shadow_rs = extras.get("shadow_rs") or {}
+
     flips = [
         r for r in rows
         if r.get("flip_date") == ref_date and r.get("flip_from") is not None
@@ -268,20 +287,32 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
     ok = sum(1 for r in flips if r.get("confidence_flag") == "RESEARCH_OK")
     partial = sum(1 for r in flips if r.get("confidence_flag") == "RESEARCH_PARTIAL")
     unavail = len(flips) - ok - partial
-    actionable = len(flips) > 0
+    n_buy = sum(1 for r in flips if r.get("flip_to") == "BUY")
+    n_sell = len(flips) - n_buy
+    bear = (sig_audit.get("regime") == "bear")
+    # B12 actionability: BUY flips always actionable; SELL flips only in a
+    # bear regime. Falls back to legacy any-flip semantics only in the
+    # impossible case of flips that are neither BUY nor SELL.
+    actionable = (n_buy > 0) or (n_sell > 0 and bear)
     generated_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # ── YAML frontmatter ──
+    # ── YAML frontmatter (new keys are ADDITIVE — consumers grep existing
+    #    keys positionally-independently) ──
+    conf = sig_audit.get("buy_rel_hit_10d")
     frontmatter = (
         "---\n"
         f"ref_date: {ref_date}\n"
         f"market: {market}\n"
         f"flip_count: {len(flips)}\n"
+        f"buy_flip_count: {n_buy}\n"
+        f"sell_flip_count: {n_sell}\n"
         f"ok_count: {ok}\n"
         f"partial_count: {partial}\n"
         f"unavailable_count: {unavail}\n"
         f"actionable: {'true' if actionable else 'false'}\n"
-        f"generated_at: {generated_at}\n"
+        + (f"trailing_buy_rel_hit_10d: {conf:.3f}\n" if conf is not None else "")
+        + (f"regime: {sig_audit['regime']}\n" if sig_audit.get("regime") else "")
+        + f"generated_at: {generated_at}\n"
         "---\n\n"
     )
 
@@ -294,11 +325,27 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
         )
         return frontmatter + body
 
+    # B5 confidence line: trailing live hit rates from the weekly audit —
+    # the calibration granularity the data supports (per-flip confidence
+    # failed validation; see specs/signal-pro-program/05-phase4-verdict.md).
+    conf_line = ""
+    if sig_audit.get("buy_rel_hit_10d") is not None:
+        conf_line = (
+            f"_Signal confidence (trailing {sig_audit.get('window_days', 90)}d "
+            f"live, vs index): BUY hit {sig_audit['buy_rel_hit_10d']:.0%} "
+            f"(n={sig_audit.get('n_buy', '?')}) · SELL saved-loss "
+            + (f"{sig_audit['sell_saved_10d']:.0%}"
+               if sig_audit.get("sell_saved_10d") is not None else "—")
+            + f" · regime: {sig_audit.get('regime') or '—'}_\n\n"
+        )
+
     header = (
         f"# Daily Screening — {ref_date}\n\n"
         f"_Generated {generated_at} by signal-pro-dashboard · "
         f"market: {market} · flip window: 1 business day_\n\n"
-        f"**{len(flips)} {market} flip(s)** on {ref_date}, sorted by score desc.\n\n"
+        f"**{len(flips)} {market} flip(s)** on {ref_date} "
+        f"({n_buy} BUY · {n_sell} momentum-cooling), sorted by score desc.\n\n"
+        + conf_line +
         f"_Research coverage: {ok}/{len(flips)} OK · "
         f"{partial}/{len(flips)} partial · "
         f"{unavail}/{len(flips)} unavailable "
@@ -327,6 +374,15 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str) -> str:
     for r in flips:
         ticker = r["ticker"]
         flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
-        blocks.append(f"\n#### {ticker} — {flip}\n\n{render_research_block(r)}")
+        # B12: SELL flips are momentum-exhaustion exits, not decline
+        # predictors (measured saved-loss 24-49%) — label them as such.
+        cooling = (" — momentum cooling (informational)"
+                   if r.get("flip_to") == "SELL" else "")
+        # B4: relative-strength metadata where the shadow pass computed it.
+        rs = shadow_rs.get(ticker)
+        rs_line = (f"\n- *RS vs index (20d)*: {rs:+.1%}"
+                   if isinstance(rs, (int, float)) else "")
+        blocks.append(f"\n#### {ticker} — {flip}{cooling}\n\n"
+                      f"{render_research_block(r)}{rs_line}")
     body = header + "\n".join(table_lines) + "\n" + "\n".join(blocks) + "\n"
     return frontmatter + body

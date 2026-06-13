@@ -448,6 +448,50 @@ def init_db():
                 PRIMARY KEY (ticker, ref_date)
             )
         """, None),
+        # ── v2 shadow emission (signal-pro-program narrowed Phase 3,
+        #    2026-06-12; see INVESTMENTS/specs/signal-pro-program/) ──
+        # One row per detected flip with the v2 emission decision. Written
+        # by scripts/shadow_emit.py AFTER collection (failure-isolated).
+        # status: passthrough (no persistence rule for market) | pending
+        # (confirmation window not elapsed) | confirmed (survived N closes,
+        # emission at emission_date) | suppressed (reversed in window).
+        ("""
+            CREATE TABLE IF NOT EXISTS shadow_inflections (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                flip_date      TEXT NOT NULL,
+                ticker         TEXT NOT NULL,
+                market         TEXT NOT NULL,
+                from_signal    TEXT,
+                to_signal      TEXT,
+                status         TEXT NOT NULL,
+                emission_date  TEXT,
+                confirm_n      INTEGER DEFAULT 0,
+                rs_20d         REAL,
+                created_at     TEXT NOT NULL,
+                UNIQUE(flip_date, ticker, from_signal, to_signal)
+            )
+        """, None),
+        # ── weekly signal-performance audit (Phase 5 monitor; written by
+        #    scripts/weekly_audit.py; read by the digest for the trailing
+        #    hit-rate confidence line + B12 regime exception) ──
+        ("""
+            CREATE TABLE IF NOT EXISTS signal_audit (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                audit_date       TEXT NOT NULL,
+                market           TEXT NOT NULL,
+                window_days      INTEGER,
+                n_buy            INTEGER,
+                buy_hit_10d      REAL,
+                buy_rel_hit_10d  REAL,
+                buy_rel_mean_10d REAL,
+                n_sell           INTEGER,
+                sell_saved_10d   REAL,
+                whipsaw_3d       REAL,
+                regime           TEXT,
+                created_at       TEXT NOT NULL,
+                UNIQUE(audit_date, market)
+            )
+        """, None),
         # ── Indexes ──
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -467,8 +511,76 @@ def init_db():
         ("CREATE INDEX IF NOT EXISTS idx_infl_date ON inflection_events(date)", None),
         # screening_v3: index for the daily-digest endpoint join (ref_date filter)
         ("CREATE INDEX IF NOT EXISTS idx_enriched_ref_date ON enriched_snapshots(ref_date)", None),
+        # v2 shadow + weekly audit lookups
+        ("CREATE INDEX IF NOT EXISTS idx_shadow_market_date ON shadow_inflections(market, flip_date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_sigaudit_market_date ON signal_audit(market, audit_date)", None),
     ]
     execute_batch(stmts)
+
+
+# ── v2 shadow / weekly-audit helpers (narrowed Phase 3, 2026-06-12) ─────────
+
+def upsert_shadow_inflections(rows):
+    """INSERT OR REPLACE shadow emission decisions (status may evolve
+    pending → confirmed/suppressed across daily runs)."""
+    if not rows:
+        return
+    sql = ("INSERT OR REPLACE INTO shadow_inflections "
+           "(flip_date, ticker, market, from_signal, to_signal, status, "
+           "emission_date, confirm_n, rs_20d, created_at) "
+           "VALUES (?,?,?,?,?,?,?,?,?,?)")
+    stmts = []
+    now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    for r in rows:
+        stmts.append((sql, [
+            _sanitize(r["flip_date"]), _sanitize(r["ticker"]),
+            _sanitize(r["market"]), _sanitize(r.get("from_signal")),
+            _sanitize(r.get("to_signal")), _sanitize(r["status"]),
+            _sanitize(r.get("emission_date")),
+            _sanitize(r.get("confirm_n", 0)), _sanitize(r.get("rs_20d")), now,
+        ]))
+    execute_batch(stmts)
+
+
+def insert_signal_audit(row):
+    """One trailing-window performance row per (audit_date, market)."""
+    sql = ("INSERT OR REPLACE INTO signal_audit "
+           "(audit_date, market, window_days, n_buy, buy_hit_10d, "
+           "buy_rel_hit_10d, buy_rel_mean_10d, n_sell, sell_saved_10d, "
+           "whipsaw_3d, regime, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    execute(sql, [
+        _sanitize(row["audit_date"]), _sanitize(row["market"]),
+        _sanitize(row.get("window_days")), _sanitize(row.get("n_buy")),
+        _sanitize(row.get("buy_hit_10d")), _sanitize(row.get("buy_rel_hit_10d")),
+        _sanitize(row.get("buy_rel_mean_10d")), _sanitize(row.get("n_sell")),
+        _sanitize(row.get("sell_saved_10d")), _sanitize(row.get("whipsaw_3d")),
+        _sanitize(row.get("regime")),
+        datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    ])
+
+
+def query_latest_signal_audit(market):
+    """Most recent signal_audit row for a market as a dict, or None."""
+    r = execute(
+        "SELECT audit_date, market, window_days, n_buy, buy_hit_10d, "
+        "buy_rel_hit_10d, buy_rel_mean_10d, n_sell, sell_saved_10d, "
+        "whipsaw_3d, regime FROM signal_audit WHERE market = ? "
+        "ORDER BY audit_date DESC LIMIT 1", [market])
+    if not r.rows:
+        return None
+    cols = ["audit_date", "market", "window_days", "n_buy", "buy_hit_10d",
+            "buy_rel_hit_10d", "buy_rel_mean_10d", "n_sell",
+            "sell_saved_10d", "whipsaw_3d", "regime"]
+    return dict(zip(cols, r.rows[0]))
+
+
+def query_shadow_rs(ref_date, market):
+    """{ticker: rs_20d} for flips on ref_date (digest metadata join)."""
+    r = execute(
+        "SELECT ticker, rs_20d FROM shadow_inflections "
+        "WHERE market = ? AND flip_date = ? AND rs_20d IS NOT NULL",
+        [market, ref_date])
+    return {row[0]: row[1] for row in r.rows}
 
 
 # ── Statement builders (for deferred batch execution) ────────────────────

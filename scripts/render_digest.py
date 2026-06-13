@@ -97,7 +97,19 @@ def main() -> int:
         logger.error(f"Turso query failed: {e}")
         return 1
 
-    digest = render_digest(rows, ref_date=ref_date, market=market)
+    # v2 display extras (signal-pro-program, 2026-06-12): trailing hit-rate
+    # confidence (B5), regime for the B12 SELL exception, per-flip RS
+    # metadata (B4). Failure-isolated — a missing/erroring extras fetch
+    # renders the legacy digest, never an empty one.
+    extras = {}
+    try:
+        from lib.turso_db import query_latest_signal_audit, query_shadow_rs
+        extras["signal_audit"] = query_latest_signal_audit(market)
+        extras["shadow_rs"] = query_shadow_rs(ref_date, market)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"v2 extras unavailable (rendering legacy digest): {e}")
+
+    digest = render_digest(rows, ref_date=ref_date, market=market, extras=extras)
 
     if args.out:
         Path(args.out).write_text(digest, encoding="utf-8")
