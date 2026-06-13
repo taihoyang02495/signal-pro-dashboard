@@ -325,8 +325,9 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .rm-cell.ret-n  { background: rgba(248,81,73,0.13); }
         .rm-cell.ret-nn { background: rgba(248,81,73,0.26); }
         .rm-20d { opacity: 0.55; }
-        .rm-sep { border-left: 1px solid #21262d; }
-        .rm-note { font-size: 11px; color: #666; margin: 8px 0 0; max-width: 920px; }
+        .rm-sep { border-left: 1px solid #30363d; }
+        .rm-grp { text-align: center; font-size: 10px; letter-spacing: 0.04em; color: #8b949e; font-weight: 600; padding-bottom: 2px; }
+        .rm-note { font-size: 11px; color: #666; margin: 8px 0 0; max-width: 920px; line-height: 1.55; }
         .nav-bar {
             background: var(--bg); border-bottom: 1px solid var(--border2);
             padding: 0 24px; display: flex; gap: 0;
@@ -489,7 +490,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="view-tabs">
     <div class="view-tab active" data-view="table" onclick="switchView('table')">Table</div>
     <div class="view-tab" data-view="timeline" onclick="switchView('timeline')">Timeline</div>
-    <div class="view-tab" data-view="returns" onclick="switchView('returns')">Return matrix</div>
+    <div class="view-tab" data-view="returns" onclick="switchView('returns')">Signal matrix</div>
     <div class="view-tab" data-view="detail" onclick="switchView('detail')">Detail</div>
 </div>
 
@@ -851,6 +852,36 @@ function retNum(market, cell, stat, hz){
     if(v==null) return '<span class="ret-z">—</span>';
     return '<span class="'+retColor(retDelta(market,cell,stat,hz))+'">'+retPct(v)+'</span>';
 }
+// ── Confidence (hit) matrix helpers (specs 12) ──
+// Hit-rate per horizon lives in the same returns leaf: cell.hit{5d,10d,20d},
+// cell.nh{...} (per-horizon matured n). Colour = vs market×horizon avg hit, but
+// hit deltas are in pp so the scale is wider than returns (±15pp / ±5pp).
+function retHit(cell, hz){ return (cell && cell.hit) ? cell.hit[hz] : null; }
+function retNH(cell, hz){ return (cell && cell.nh && cell.nh[hz]!=null) ? cell.nh[hz] : (cell ? cell.n : null); }
+function retHitDelta(market, cell, hz){ var rm=retModel(market);
+    if(!rm||!cell) return null; var v=retHit(cell,hz), a=retHit(rm.market_avg,hz);
+    return (v==null||a==null) ? null : v-a; }
+function retColorHit(delta){ if(delta==null) return 'ret-z';
+    if(delta>=0.15) return 'ret-pp'; if(delta>=0.05) return 'ret-p';
+    if(delta<=-0.15) return 'ret-nn'; if(delta<=-0.05) return 'ret-n'; return 'ret-z'; }
+function retGuardH(cell, hz){ return retGuard(retNH(cell, hz)); }
+function hitPct(x){ return (x==null) ? '—' : Math.round(x*100)+'%'; }
+// per-row hover: champion family's hit at 5/10/20d (empty if no model).
+function hitTip(market, family){
+    var rc = retCell(market, 'family', family);
+    if(!rc || !rc.hit) return '';
+    return ' · hit 5/10/20d ' + hitPct(retHit(rc,'5d')) + '/' + hitPct(retHit(rc,'10d')) + '/' + hitPct(retHit(rc,'20d'));
+}
+// colour-coded hit number (value = raw hit %, colour vs market×horizon avg hit),
+// guarded per-horizon (n at that horizon). For the matrix / panel hit cells.
+function hitNum(market, cell, hz){
+    if(!cell || retGuardH(cell,hz)==='suppress'){ var v0=retHit(cell,hz);
+        return (cell&&v0!=null&&retGuardH(cell,hz)==='suppress') ? '<span class="ret-z" title="n<10, too thin">—</span>' : '<span class="ret-z">—</span>'; }
+    var v=retHit(cell,hz);
+    if(v==null) return '<span class="ret-z">—</span>';
+    var dim=(retGuardH(cell,hz)==='dim')?' ret-dim':'';
+    return '<span class="'+retColorHit(retHitDelta(market,cell,hz))+dim+'">'+hitPct(v)+'</span>';
+}
 // compact per-row chip: champion FAMILY's 10d median α (value vs index, colour
 // vs market). Family (not strategy) — higher n, survives the guard more often.
 // Returns '' when no return model yet (graceful pre-activation fallback).
@@ -881,35 +912,49 @@ function retPanelCells(market, level, key){
     return '<td class="' + dim + '" title="' + tip + '">' + retNum(market,rc,'median','10d') + '</td>'
          + '<td class="' + dim + '">' + retNum(market,rc,'mean','10d') + '</td>';
 }
+// three reliability-panel hit cells (5/10/20d), coloured vs market×horizon avg hit.
+function hitPanelCells(market, level, key){
+    var rc = retCell(market, level, key);
+    return '<td class="rm-sep">' + hitNum(market,rc,'5d') + '</td>'
+         + '<td>' + hitNum(market,rc,'10d') + '</td>'
+         + '<td class="ret-dim">' + hitNum(market,rc,'20d') + '</td>';
+}
 
 function renderStrategyReliability(){
     var markets = ['US','TW','KR'].filter(function(m){ return perfByMarket[m] && perfByMarket[m].confidence_model && perfByMarket[m].confidence_model.strategy; });
     if (!markets.length){ document.getElementById('sr-panel').style.display='none'; return; }
     document.getElementById('sr-panel').style.display = '';
     var hasRet = markets.some(function(m){ return retModel(m); });
-    var html = '<div class="sr-note">Hit = strategy/family trailing hit-rate vs index (10d), strong/weak vs market avg. ' +
-        (hasRet ? '<b>median α / mean α</b> = typical &amp; average 10d return vs the index (the benchmark); ' +
-            'colour green/red = out/under-performs the market’s average flip; <span class="ret-z">—</span> = n&lt;10 (too thin), dimmed = n&lt;30 (low precision). ' : '') +
+    var html = '<div class="sr-note">' +
+        (hasRet ? '<b>Hit 5/10/20d</b> = strategy/family hit-rate (P beats index) at each horizon; <b>10d is the validated headline</b> (peak discrimination). ' +
+            'Colour green/red = out/under-hits the market’s average flip at that horizon. <b>median α / mean α</b> = typical &amp; average 10d return vs index. ' +
+            '<span class="ret-z">—</span> = n&lt;10 (too thin), dimmed = n&lt;30 or the 20d column. ' :
+            'Hit = strategy/family trailing hit-rate vs index (10d); strong/weak vs market avg. ') +
         'The per-flip Confidence column shrinks thin strategies toward family → market.</div>';
     markets.forEach(function(m){
         var cm = perfByMarket[m].confidence_model, base = cm.market_base;
         var ra = retModel(m);
-        var avgTxt = ra ? ' · α(10d) median ' + retPct(retStat(ra.market_avg,'median','10d')) + ' / mean ' + retPct(retStat(ra.market_avg,'mean','10d')) : '';
-        html += '<div class="sr-mkt">' + m + ' — market avg ' + Math.round(base*100) + '% (n=' + (cm.n_buy||0) + ')' + avgTxt + '</div>';
-        var retHead = hasRet ? '<th>median α 10d</th><th>mean α 10d</th>' : '';
-        html += '<table class="sr-table"><tr><th>Family / Strategy</th><th>Hit</th><th>n</th><th>signal</th>' + retHead + '</tr>';
+        var hitAvg = ra ? ' avg hit ' + hitPct(retHit(ra.market_avg,'5d')) + '/' + hitPct(retHit(ra.market_avg,'10d')) + '/' + hitPct(retHit(ra.market_avg,'20d')) + ' (5/10/20d)'
+                        : ' market avg ' + Math.round(base*100) + '%';
+        var avgTxt = ra ? ' · α(10d) med ' + retPct(retStat(ra.market_avg,'median','10d')) + ' / mean ' + retPct(retStat(ra.market_avg,'mean','10d')) : '';
+        html += '<div class="sr-mkt">' + m + ' —' + hitAvg + ', n=' + (cm.n_buy||0) + avgTxt + '</div>';
+        var hitHead = hasRet ? '<th class="rm-sep">Hit 5d</th><th>Hit 10d</th><th class="ret-dim">Hit 20d</th>' : '<th>Hit</th>';
+        var retHead = hasRet ? '<th class="rm-sep">med α 10d</th><th>mean α 10d</th>' : '';
+        html += '<table class="sr-table"><tr><th>Family / Strategy</th>' + hitHead + '<th>n</th><th>signal</th>' + retHead + '</tr>';
         // strategies grouped by family
         var byFam = {};
         for (var sn in (cm.strategy||{})){ var f = STRAT_FAMILY[sn]||'multi'; (byFam[f] = byFam[f]||[]).push(sn); }
         var famOrder = Object.keys(cm.family||{}).sort(function(a,b){ return (cm.family[b][0]||0) - (cm.family[a][0]||0); });
         famOrder.forEach(function(f){
             var fc = cm.family[f];
+            var fhit = hasRet ? hitPanelCells(m, 'family', f) : ('<td>' + srPct(fc) + '</td>');
             var fret = hasRet ? retPanelCells(m, 'family', f) : '';
-            html += '<tr class="sr-fam"><td><b>' + f + '</b></td><td>' + srPct(fc) + '</td><td>' + fc[1] + '</td><td>' + srBadge(fc[0], base, fc[1]) + '</td>' + fret + '</tr>';
+            html += '<tr class="sr-fam"><td><b>' + f + '</b></td>' + fhit + '<td>' + fc[1] + '</td><td>' + srBadge(fc[0], base, fc[1]) + '</td>' + fret + '</tr>';
             (byFam[f]||[]).sort(function(a,b){ return (cm.strategy[b][0]||0) - (cm.strategy[a][0]||0); }).forEach(function(sn){
                 var sc = cm.strategy[sn];
+                var shit = hasRet ? hitPanelCells(m, 'strategy', sn) : ('<td>' + srPct(sc) + '</td>');
                 var sret = hasRet ? retPanelCells(m, 'strategy', sn) : '';
-                html += '<tr class="sr-strat"><td style="padding-left:20px;">' + sn + ' ' + (STRAT_NAME[sn]||'') + '</td><td>' + srPct(sc) + '</td><td>' + sc[1] + '</td><td>' + srBadge(sc[0], base, sc[1]) + '</td>' + sret + '</tr>';
+                html += '<tr class="sr-strat"><td style="padding-left:20px;">' + sn + ' ' + (STRAT_NAME[sn]||'') + '</td>' + shit + '<td>' + sc[1] + '</td><td>' + srBadge(sc[0], base, sc[1]) + '</td>' + sret + '</tr>';
             });
         });
         html += '</table>';
@@ -917,71 +962,79 @@ function renderStrategyReliability(){
     document.getElementById('sr-body').innerHTML = html;
 }
 
-// ── Dedicated Return matrix view (specs 11): strategy×horizon α grid ──
+// ── Dedicated Signal matrix view (specs 11+12): hit + return × horizon grid ──
 var rmGran = 'family';   // 'family' | 'strategy'
 function setRmGran(g){ rmGran = g; renderReturnMatrix(); }
-function rmRow(market, label, cell, hit, rowCls){
+function rmRow(market, label, cell, rowCls){
     var isAvg = (rowCls === 'rm-avg');
-    var n = cell ? cell.n : null;
-    var g = isAvg ? 'full' : retGuard(n);
-    var hitTxt = (hit != null) ? Math.round(hit*100) + '%' : '—';
-    function mc(stat, hz, extraCls){
-        var base = extraCls ? extraCls : '';
-        if (!isAvg && g === 'suppress') return '<td class="' + base + '"><span class="ret-z">—</span></td>';
-        var v = retStat(cell, stat, hz);
-        if (v == null) return '<td class="' + base + '"><span class="ret-z">—</span></td>';
-        if (isAvg) return '<td class="' + base + '"><span class="ret-z">' + retPct(v) + '</span></td>';
-        var dim = (g === 'dim') ? ' ret-dim' : '';
-        return '<td class="rm-cell ' + retColor(retDelta(market, cell, stat, hz)) + (base ? ' ' + base : '') + dim + '">' + retPct(v) + '</td>';
+    var n10 = cell ? cell.n : null;
+    // hit cell — value = raw hit %, colour vs market×horizon avg hit, per-horizon guard
+    function hitc(hz, extraCls){
+        var base = extraCls || '';
+        var v = retHit(cell, hz);
+        if (isAvg) return '<td class="' + base + '"><span class="ret-z">' + (v==null?'—':hitPct(v)) + '</span></td>';
+        if (v==null || retGuardH(cell,hz)==='suppress') return '<td class="' + base + '"><span class="ret-z">—</span></td>';
+        var dim = (retGuardH(cell,hz)==='dim') ? ' ret-dim' : '';
+        return '<td class="rm-cell ' + retColorHit(retHitDelta(market,cell,hz)) + (base?' '+base:'') + dim + '">' + hitPct(v) + '</td>';
     }
-    var nTxt = isAvg ? (cell.n || '') : (g === 'suppress' ? '<span title="too thin (n<10)">' + n + '</span>' : (g === 'dim' ? '<span title="low precision (n<30)">' + n + '</span>' : n));
+    // median-α cell — value vs index, colour vs market×horizon avg median, per-horizon guard
+    function medc(hz, extraCls){
+        var base = extraCls || '';
+        var v = retStat(cell, 'median', hz);
+        if (isAvg) return '<td class="' + base + '"><span class="ret-z">' + (v==null?'—':retPct(v)) + '</span></td>';
+        if (v==null || retGuardH(cell,hz)==='suppress') return '<td class="' + base + '"><span class="ret-z">—</span></td>';
+        var dim = (retGuardH(cell,hz)==='dim') ? ' ret-dim' : '';
+        return '<td class="rm-cell ' + retColor(retDelta(market,cell,'median',hz)) + (base?' '+base:'') + dim + '">' + retPct(v) + '</td>';
+    }
+    var nTxt = isAvg ? (n10||'') : (retGuard(n10)==='suppress' ? '<span title="too thin (n<10)">'+n10+'</span>' : (retGuard(n10)==='dim' ? '<span title="low precision (n<30)">'+n10+'</span>' : n10));
     return '<tr class="' + rowCls + '">'
-        + '<td class="rm-lbl">' + label + '</td><td>' + nTxt + '</td><td>' + hitTxt + '</td>'
-        + mc('median','5d','rm-sep') + mc('median','10d') + mc('median','20d','rm-20d')
-        + mc('mean','5d','rm-sep') + mc('mean','10d') + mc('mean','20d','rm-20d')
+        + '<td class="rm-lbl">' + label + '</td><td>' + nTxt + '</td>'
+        + hitc('5d','rm-sep') + hitc('10d') + hitc('20d','rm-20d')
+        + medc('5d','rm-sep') + medc('10d') + medc('20d','rm-20d')
         + '</tr>';
 }
 function renderReturnMatrix(){
     var wrap = document.getElementById('rm-wrap');
     if (!wrap) return;
     var markets = ['US','TW','KR'].filter(function(m){ return retModel(m); });
-    if (!markets.length){ wrap.innerHTML = '<div class="rm-note">No return data yet — the matrix populates after the weekly audit writes it.</div>'; return; }
-    var byMed10 = function(a, b, obj){ return (retStat(obj[b],'median','10d') == null ? -9 : retStat(obj[b],'median','10d')) - (retStat(obj[a],'median','10d') == null ? -9 : retStat(obj[a],'median','10d')); };
+    if (!markets.length){ wrap.innerHTML = '<div class="rm-note">No signal-matrix data yet — it populates after the weekly audit writes it.</div>'; return; }
+    var byHit10 = function(a, b, obj){ var hb=retHit(obj[b],'10d'), ha=retHit(obj[a],'10d'); return (hb==null?-9:hb)-(ha==null?-9:ha); };
     var html = '<div class="rm-controls"><span>Granularity:</span>'
         + '<div class="rm-toggle">'
         + '<button class="' + (rmGran==='family'?'active':'') + '" onclick="setRmGran(\'family\')">Family</button>'
         + '<button class="' + (rmGran==='strategy'?'active':'') + '" onclick="setRmGran(\'strategy\')">Strategy</button>'
         + '</div></div>';
     markets.forEach(function(m){
-        var rm = retModel(m), cm = perfByMarket[m].confidence_model;
+        var rm = retModel(m);
         html += '<div class="rm-mkt">' + m + '</div>';
-        html += '<table class="rm-table"><thead><tr>'
-            + '<th class="rm-lbl">' + (rmGran==='family'?'Family':'Strategy') + '</th><th>n</th><th>hit 10d</th>'
+        html += '<table class="rm-table"><thead>'
+            + '<tr><th></th><th></th><th class="rm-sep rm-grp" colspan="3">CONFIDENCE — hit-rate vs index</th><th class="rm-sep rm-grp" colspan="3">RETURN — median α vs index</th></tr>'
+            + '<tr><th class="rm-lbl">' + (rmGran==='family'?'Family':'Strategy') + '</th><th>n</th>'
+            + '<th class="rm-sep">hit 5d</th><th>hit 10d</th><th class="rm-20d">hit 20d</th>'
             + '<th class="rm-sep">med 5d</th><th>med 10d</th><th class="rm-20d">med 20d</th>'
-            + '<th class="rm-sep">mean 5d</th><th>mean 10d</th><th class="rm-20d">mean 20d</th>'
             + '</tr></thead><tbody>';
-        html += rmRow(m, 'market avg', rm.market_avg, cm.market_base, 'rm-avg');
-        var famOrder = Object.keys(rm.family||{}).sort(function(a,b){ return byMed10(a,b,rm.family); });
+        html += rmRow(m, 'market avg', rm.market_avg, 'rm-avg');
+        var famOrder = Object.keys(rm.family||{}).sort(function(a,b){ return byHit10(a,b,rm.family); });
         if (rmGran === 'family'){
-            famOrder.forEach(function(f){ html += rmRow(m, f, rm.family[f], (cm.family[f]||[])[0], 'rm-fam'); });
+            famOrder.forEach(function(f){ html += rmRow(m, f, rm.family[f], 'rm-fam'); });
         } else {
             var byFam = {};
             for (var sn in (rm.strategy||{})){ var fm = STRAT_FAMILY[sn]||'multi'; (byFam[fm] = byFam[fm]||[]).push(sn); }
             famOrder.forEach(function(f){
-                html += rmRow(m, f, rm.family[f], (cm.family[f]||[])[0], 'rm-fam');
-                (byFam[f]||[]).sort(function(a,b){ return byMed10(a,b,rm.strategy); }).forEach(function(sn){
-                    html += rmRow(m, sn + ' ' + (STRAT_NAME[sn]||''), rm.strategy[sn], (cm.strategy[sn]||[])[0], 'rm-strat');
+                html += rmRow(m, f, rm.family[f], 'rm-fam');
+                (byFam[f]||[]).sort(function(a,b){ return byHit10(a,b,rm.strategy); }).forEach(function(sn){
+                    html += rmRow(m, sn + ' ' + (STRAT_NAME[sn]||''), rm.strategy[sn], 'rm-strat');
                 });
             });
         }
         html += '</tbody></table>';
     });
-    html += '<div class="rm-note">Numbers are <b>median / mean forward return vs the market index</b> (the benchmark), at 5 / 10 / 20 trading days. '
-        + 'Cell <b>colour</b> = out/under-performance vs that market’s <b>average flip</b> at the same horizon (green beats the market, red lags). '
-        + 'Median is the honest centre; the mean block exposes fat-tail cells (mean ≫ median = rare big winners). '
-        + '<span class="ret-z">—</span> = n&lt;10 (too thin); dimmed = n&lt;30 (wide CI, overlapping windows). '
-        + '20d is noise-dominated (pooled p≈0.96), market-dependent (US builds, KR fades) — read lightly. '
-        + 'This is a <b>context layer, not an optimizer</b>: only ~4/26 cells are statistically distinguishable from their market average.</div>';
+    html += '<div class="rm-note"><b>Left block (Confidence)</b> = hit-rate, P(flip beats its index) at 5/10/20d; <b>right block (Return)</b> = median forward α vs index. '
+        + 'Cell <b>colour</b> = out/under-performance vs that market’s <b>average flip</b> at the same horizon (each block vs its own baseline). '
+        + '<span class="ret-z">—</span> = n&lt;10 (too thin); dimmed = n&lt;30 (wide CI). n shrinks 5d→20d (recent flips not yet matured at 20d). '
+        + 'Validated: <b>10d is the peak hit-discrimination horizon</b> (LOO-AUC 0.56); 20d return is noise-dominated (p≈0.96). '
+        + 'Where hit (left) and return (right) agree green, the call is robust; where they split (low hit / high return = fat tail), the split is the signal. '
+        + 'A <b>context layer, not an optimizer</b> — only hit discriminates out-of-fold; return is magnitude context.</div>';
     wrap.innerHTML = html;
 }
 
@@ -1423,7 +1476,7 @@ function renderTable() {
                         + '<span class="cf-n">n' + cc.ns + '/' + tot + '</span> ' + rowBadge(cc.sHit, cc.base, cc.ns) + '</div>';
                 }
                 if (cc.fHit != null) {
-                    sub += '<div class="conf-sub">'
+                    sub += '<div class="conf-sub" title="' + cc.fam + ' family' + hitTip(mkt, cc.fam) + '">'
                         + '<span class="cf-k">' + cc.fam + '</span> ' + Math.round(cc.fHit*100) + '% '
                         + '<span class="cf-n">n' + cc.nf + '/' + tot + '</span> ' + rowBadge(cc.fHit, cc.base, cc.nf)
                         + retRowChip(mkt, cc.fam) + '</div>';
