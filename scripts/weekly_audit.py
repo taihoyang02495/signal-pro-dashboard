@@ -118,6 +118,7 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     buy_rel, buy_abs, sell_abs = [], [], []
     sup_buy_rel, kept_buy_rel = [], []          # persistence-learning buckets
     fam_rel: dict = {}                          # composite-confidence: family → [rel]
+    strat_rel: dict = {}                         # composite-confidence: strategy → [rel]
     rs_hi_rel, rs_lo_rel = [], []               # composite-confidence: RS sign
     rev3 = 0
     by_ticker: dict = {}
@@ -140,6 +141,9 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
                         (sup_buy_rel if suppressible else kept_buy_rel).append(rel)
                         fam = family_of(f.get("best_strategy"))
                         fam_rel.setdefault(fam, []).append(rel)
+                        strat = str(f.get("best_strategy") or "").split(" ")[0]
+                        if strat:
+                            strat_rel.setdefault(strat, []).append(rel)
                         sgn = rs_sign(closes.get(t), f["date"])
                         if sgn == 1:
                             rs_hi_rel.append(rel)
@@ -158,6 +162,7 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         return (sum(1 for x in xs if x > 0) / len(xs)) if xs else None
 
     family_json = json.dumps({fam: [hitrate(v), len(v)] for fam, v in fam_rel.items()})
+    strategy_json = json.dumps({s: [hitrate(v), len(v)] for s, v in strat_rel.items()})
     return dict(
         audit_date=audit_date, market=market, window_days=window_days,
         n_buy=len(buy_abs),
@@ -174,6 +179,7 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         pl_kept_buy_hit=hitrate(kept_buy_rel), pl_kept_n=len(kept_buy_rel),
         # composite-confidence model (specs 10)
         market_base=hitrate(buy_rel), family_json=family_json,
+        strategy_json=strategy_json,
         rs_hi_hit=hitrate(rs_hi_rel), rs_lo_hit=hitrate(rs_lo_rel),
     )
 

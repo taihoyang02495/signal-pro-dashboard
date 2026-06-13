@@ -168,10 +168,15 @@ def signals_signal_performance():
                     fam = _json.loads(c.get("family_json") or "{}")
                 except Exception:
                     fam = {}
+                try:
+                    strat = _json.loads(c.get("strategy_json") or "{}")
+                except Exception:
+                    strat = {}
                 markets[m]["confidence_model"] = {
                     "market_base": c.get("market_base"),
                     "n_buy": c.get("n_buy"),
-                    "family": fam,  # {family: [hit, n]}
+                    "family": fam,      # {family: [hit, n]}
+                    "strategy": strat,  # {S-num: [hit, n]}
                     "rs_hi_hit": c.get("rs_hi_hit"),
                     "rs_lo_hit": c.get("rs_lo_hit"),
                 }
