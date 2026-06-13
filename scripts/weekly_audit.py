@@ -198,15 +198,24 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     def _avg(xs):
         return _r(sum(xs) / len(xs)) if xs else None
 
+    def _hit(xs):
+        # hit-rate = fraction beating the index at that horizon (specs 12)
+        return _r(sum(1 for x in xs if x > 0) / len(xs)) if xs else None
+
     def _ret_cell(byh: dict) -> dict:
-        # n is the 10d (headline) sample; median/mean reported per horizon
+        # n = 10d (headline) sample; per-horizon hit/n + median/mean (n shrinks
+        # with horizon as recent flips aren't matured at 20d — kept honest).
         return {"n": len(byh.get(10, [])),
+                "nh": {f"{h}d": len(byh.get(h, [])) for h in RET_HORIZONS},
+                "hit": {f"{h}d": _hit(byh.get(h, [])) for h in RET_HORIZONS},
                 "median": {f"{h}d": _med(byh.get(h, [])) for h in RET_HORIZONS},
                 "mean": {f"{h}d": _avg(byh.get(h, [])) for h in RET_HORIZONS}}
 
     return_json = json.dumps({
         "horizons": [f"{h}d" for h in RET_HORIZONS],
         "market_avg": {"n": len(ret_mkt[10]),
+                       "nh": {f"{h}d": len(ret_mkt[h]) for h in RET_HORIZONS},
+                       "hit": {f"{h}d": _hit(ret_mkt[h]) for h in RET_HORIZONS},
                        "median": {f"{h}d": _med(ret_mkt[h]) for h in RET_HORIZONS},
                        "mean": {f"{h}d": _avg(ret_mkt[h]) for h in RET_HORIZONS}},
         "family": {fam: _ret_cell(byh) for fam, byh in ret_fam.items()},
