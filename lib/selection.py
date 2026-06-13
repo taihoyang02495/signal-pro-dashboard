@@ -29,17 +29,17 @@ from __future__ import annotations
 # (research/results/p3_daily_stack.md): KR=2 hits the ≤13% whipsaw target.
 # US/TW = 0 (passthrough): their live whipsaw doesn't justify entry latency.
 #
-# LIVE STATUS (2026-06-13, specs 07/08): this hard-drop is ARMED, NOT FIRED.
-# The verification showed it COSTS precision in a bull regime (suppressed
-# fast-reversal flips are currently winners) and only helps in a down-regime.
-# So today's live digest does NOT drop KR flips — persistence value is
-# delivered via the digest reversal callout (lib.turso_db.
-# query_recent_reversed_flips) instead. scripts/weekly_audit.py's
-# persistence-learning tracker watches the suppressed-vs-kept hit rate; when
-# it flips (kept > suppressed, i.e. regime turns), the tracker prints
-# "cutover INDICATED" and a human wires classify_flip() into the
-# render_digest flip filter. Until then this constant only feeds shadow_emit
-# + the tracker, never the live emission.
+# LIVE STATUS (updated 2026-06-13, specs 09): the hard-drop cutover is
+# RETIRED — never wired to live emission, and the regime simulation closed
+# the question: persistence COSTS precision in bull (suppressed fast-reversal
+# flips are winners; live tracker 37% vs 32%) and is NEUTRAL in bear (powered
+# KR-bear replay over the 2021-23 −29% bear: suppressed 45% vs kept 46%,
+# n=89). No regime makes dropping KR flips a precision win, so we do NOT drop
+# them. The whipsaw-noise value is delivered instead by the digest reversal
+# callout (lib.turso_db.query_recent_reversed_flips), which surfaces the noise
+# without discarding any flip. N_CONFIRM is retained only so shadow_emit + the
+# weekly tracker keep recording the live suppressed-vs-kept comparison as a
+# backstop; it never touches live emission.
 N_CONFIRM = {"KR": 2}
 
 INDEX_PROXY = {"US": "^GSPC", "KR": "^KS11", "TW": "^TWII"}

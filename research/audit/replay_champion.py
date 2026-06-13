@@ -116,8 +116,10 @@ def in_position_from_trades(trades) -> bool:
 
 
 def replay_ticker(ticker: str, market: str, cursors_from: str,
-                  step: int, out_dir: str) -> int:
-    """All cursors for one ticker → one checkpoint CSV. Returns row count."""
+                  step: int, out_dir: str, cursors_until: "str | None" = None) -> int:
+    """All cursors for one ticker → one checkpoint CSV. Returns row count.
+    cursors_until caps the cursor range (kr_bear stops at the extend window's
+    start to avoid duplicating coverage)."""
     from lib.signal_pro import process_ticker
 
     out_path = os.path.join(out_dir, f"{ticker}.csv")
@@ -131,9 +133,12 @@ def replay_ticker(ticker: str, market: str, cursors_from: str,
 
     idx = px.index.normalize()
     first = idx.searchsorted(pd.Timestamp(cursors_from))
+    until = pd.Timestamp(cursors_until) if cursors_until else None
     rows = []
     for pos in range(first, len(idx), step):
         cursor = idx[pos]
+        if until is not None and cursor > until:
+            break
         lo = cursor - pd.DateOffset(years=WINDOW_YEARS)
         window = px[(px.index > lo) & (px.index <= cursor)]
         if len(window) < 260:
@@ -165,9 +170,9 @@ def replay_ticker(ticker: str, market: str, cursors_from: str,
 
 
 def _worker(args):
-    t, m, cursors_from, step, out_dir = args
+    t, m, cursors_from, step, out_dir, cursors_until = args
     try:
-        n = replay_ticker(t, m, cursors_from, step, out_dir)
+        n = replay_ticker(t, m, cursors_from, step, out_dir, cursors_until)
         return (t, n, None)
     except Exception as e:  # never kill the pool
         return (t, 0, str(e)[:120])
@@ -224,7 +229,8 @@ def analyze_validation() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["validate", "extend", "daily"], required=True)
+    ap.add_argument("--mode", choices=["validate", "extend", "daily", "kr_bear"],
+                    required=True)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--analyze", action="store_true",
                     help="validate mode: compare existing output vs live DB")
@@ -241,6 +247,7 @@ def main() -> int:
         return 0
 
     uni = universe_from_db()
+    cursors_until = None
     if args.mode == "validate":
         sample = validation_sample()
         uni = uni[uni.ticker.isin(sample)]
@@ -248,11 +255,22 @@ def main() -> int:
     elif args.mode == "daily":
         uni = uni[uni.days >= 60]
         cursors_from, step = DAILY_START, 1
+    elif args.mode == "kr_bear":
+        # Escalation (2026-06-13): power the KR persistence-in-bear test on the
+        # richest KR bear (2021-10→2023-01, -29%/309d), which the 2024+ extend
+        # replay can't reach. KR universe only, weekly cursors from 2022-01
+        # (≥260 bars of 2021+ price history available by then). Methodological
+        # caveat: the trailing backtest window is < production's 3y for early
+        # cursors (the engine uses all available history up to the cursor),
+        # and the universe is current-survivors — accepted per the escalation.
+        uni = uni[uni.market == "KR"]
+        cursors_from, step = "2022-01-03", CURSOR_STEP_EXTEND
+        cursors_until = EXTEND_START  # stop where the extend replay begins
     else:
         uni = uni[uni.days >= 60]  # skip barely-covered tickers
         cursors_from, step = EXTEND_START, CURSOR_STEP_EXTEND
 
-    jobs = [(r.ticker, r.market, cursors_from, step, out_dir)
+    jobs = [(r.ticker, r.market, cursors_from, step, out_dir, cursors_until)
             for r in uni.itertuples()]
     print(f"mode={args.mode}: {len(jobs)} tickers, cursors from {cursors_from} "
           f"step {step}, workers={args.workers}")
