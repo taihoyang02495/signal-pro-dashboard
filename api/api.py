@@ -20,6 +20,7 @@ from lib.turso_db import (
     query_ticker_full,
     save_chart_cache, load_chart_cache,
     query_latest_signal_audit, query_recent_reversed_flips,
+    query_latest_signal_confidence,
 )
 from lib.batch_signal import (
     _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES,
@@ -157,6 +158,23 @@ def signals_signal_performance():
                 "n_buy": (a or {}).get("n_buy"),
                 "verdict": verdict,
             }
+            # composite-confidence model (specs 10): per-family + RS deltas so
+            # the dashboard can compute a per-FLIP confidence, not just the
+            # market-level number above.
+            c = query_latest_signal_confidence(m)
+            if c:
+                import json as _json
+                try:
+                    fam = _json.loads(c.get("family_json") or "{}")
+                except Exception:
+                    fam = {}
+                markets[m]["confidence_model"] = {
+                    "market_base": c.get("market_base"),
+                    "n_buy": c.get("n_buy"),
+                    "family": fam,  # {family: [hit, n]}
+                    "rs_hi_hit": c.get("rs_hi_hit"),
+                    "rs_lo_hit": c.get("rs_lo_hit"),
+                }
             try:
                 rv = query_recent_reversed_flips(m, ref_date)
                 reversed_map[m] = sorted({r["ticker"] for r in rv})

@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from datetime import date, timedelta
@@ -30,8 +31,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib.selection import INDEX_PROXY, regime  # noqa: E402
-from lib.turso_db import execute, init_db, insert_signal_audit  # noqa: E402
+from lib.selection import INDEX_PROXY, family_of, regime  # noqa: E402
+from lib.turso_db import (execute, init_db, insert_signal_audit,  # noqa: E402
+                          insert_signal_confidence)
 
 log = logging.getLogger("weekly_audit")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -43,11 +45,12 @@ BASELINE = {  # frozen Phase-1 table of record (decision doc §1)
 
 def fetch_flips(market: str, since: str):
     r = execute(
-        "SELECT date, ticker, from_signal, to_signal FROM inflection_events "
-        "WHERE market = ? AND date >= ? ORDER BY ticker, date",
+        "SELECT date, ticker, from_signal, to_signal, best_strategy "
+        "FROM inflection_events WHERE market = ? AND date >= ? "
+        "ORDER BY ticker, date",
         [market, since])
-    return [dict(zip(["date", "ticker", "from_signal", "to_signal"], row))
-            for row in r.rows]
+    return [dict(zip(["date", "ticker", "from_signal", "to_signal",
+                      "best_strategy"], row)) for row in r.rows]
 
 
 def bulk_closes(symbols: list, start: str):
@@ -100,11 +103,22 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     idx_start = (date.today() - timedelta(days=420)).isoformat()
     idx = bulk_closes([INDEX_PROXY[market]], idx_start).get(INDEX_PROXY[market])
 
+    def rs_sign(cl, d):
+        # 20-bar relative strength (stock − index) ending at d; sign only.
+        if cl is None or idx is None:
+            return 0
+        ip, qp = cl.index.normalize(), idx.index.normalize()
+        p = ip.searchsorted(__import__("pandas").Timestamp(d))
+        q = qp.searchsorted(__import__("pandas").Timestamp(d))
+        if p < 20 or q < 20 or p >= len(cl) or q >= len(idx):
+            return 0
+        rs = cl.iloc[p] / cl.iloc[p - 20] - 1 - (idx.iloc[q] / idx.iloc[q - 20] - 1)
+        return 1 if rs > 0 else -1
+
     buy_rel, buy_abs, sell_abs = [], [], []
-    # persistence-learning buckets: would B3 suppress this BUY (reversed
-    # fast) and was it a winner? Tracks the OOS precision question week over
-    # week — the user's "keep collecting and learn from them".
-    sup_buy_rel, kept_buy_rel = [], []
+    sup_buy_rel, kept_buy_rel = [], []          # persistence-learning buckets
+    fam_rel: dict = {}                          # composite-confidence: family → [rel]
+    rs_hi_rel, rs_lo_rel = [], []               # composite-confidence: RS sign
     rev3 = 0
     by_ticker: dict = {}
     for f in flips:
@@ -113,7 +127,6 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         for i, f in enumerate(fl):
             fr = fwd10(closes.get(t), f["date"])
             ir = fwd10(idx, f["date"])
-            # suppressible = opposite flip within ~3 trading days (calendar ≤5)
             suppressible = (i + 1 < len(fl)
                             and fl[i + 1]["to_signal"] == f["from_signal"]
                             and (date.fromisoformat(fl[i + 1]["date"])
@@ -125,6 +138,13 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
                         rel = fr - ir
                         buy_rel.append(rel)
                         (sup_buy_rel if suppressible else kept_buy_rel).append(rel)
+                        fam = family_of(f.get("best_strategy"))
+                        fam_rel.setdefault(fam, []).append(rel)
+                        sgn = rs_sign(closes.get(t), f["date"])
+                        if sgn == 1:
+                            rs_hi_rel.append(rel)
+                        elif sgn == -1:
+                            rs_lo_rel.append(rel)
             elif f["to_signal"] == "SELL" and fr is not None:
                 sell_abs.append(fr)
             if suppressible:
@@ -137,6 +157,7 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     def hitrate(xs):
         return (sum(1 for x in xs if x > 0) / len(xs)) if xs else None
 
+    family_json = json.dumps({fam: [hitrate(v), len(v)] for fam, v in fam_rel.items()})
     return dict(
         audit_date=audit_date, market=market, window_days=window_days,
         n_buy=len(buy_abs),
@@ -151,6 +172,9 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         pl_suppress_pct=(rev3 / len(flips)) if flips else None,
         pl_sup_buy_hit=hitrate(sup_buy_rel), pl_sup_n=len(sup_buy_rel),
         pl_kept_buy_hit=hitrate(kept_buy_rel), pl_kept_n=len(kept_buy_rel),
+        # composite-confidence model (specs 10)
+        market_base=hitrate(buy_rel), family_json=family_json,
+        rs_hi_hit=hitrate(rs_hi_rel), rs_lo_hit=hitrate(rs_lo_rel),
     )
 
 
@@ -259,6 +283,7 @@ def main() -> int:
             rows.append(r)
             if r and not args.dry_run:
                 insert_signal_audit(r)
+                insert_signal_confidence(r)  # composite-confidence model
             log.info(f"[{m}] {r}")
         except Exception as e:  # one market failing must not kill the others
             log.warning(f"[{m}] audit failed: {e}")

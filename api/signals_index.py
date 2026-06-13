@@ -554,10 +554,16 @@ function fmtNum(v, dec) {
 
 function scoreBar(v) {
     if (v === null || v === undefined) return '<td class="score-cell">\u2014</td>';
-    var n = Number(v), pct = Math.min(n / 10 * 100, 100);
-    var color = n >= 5 ? 'var(--buy)' : n >= 2 ? 'var(--warning)' : 'var(--sell)';
-    return '<td class="score-cell">' + n.toFixed(1)
-        + '<div class="score-bar" style="width:' + pct + '%;background:' + color + ';"></div></td>';
+    var n = Number(v);
+    // Fit is in-sample backtest score \u2014 non-predictive (\u03c1\u22480, specs 10).
+    // BOUND the degenerate blow-ups (a few CAGR cases reach 90k+) and render
+    // NEUTRAL grey so a high value never reads as "good". Decision: keep as a
+    // muted diagnostic, not retired \u2014 the forward signal it gestured at now
+    // lives in the composite Confidence column.
+    var disp = n > 500 ? '500+' : n.toFixed(0);
+    var pct = Math.min(n / 400 * 100, 100);
+    return '<td class="score-cell" style="color:#666;">' + disp
+        + '<div class="score-bar" style="width:' + pct + '%;background:#3a3f47;"></div></td>';
 }
 
 function fmtMcap(v, market) {
@@ -698,6 +704,27 @@ async function refreshSignalPerf() {
 }
 
 function confClass(v) { return v == null ? '' : (v >= 0.55 ? 'conf-good' : v >= 0.45 ? 'conf-mid' : 'conf-low'); }
+
+// Composite per-flip Confidence (specs 10): the market base hit-rate shrunk
+// toward the flip's champion-FAMILY trailing hit (empirical Bayes, K=12).
+// Validated to rank forward outcomes far better than market-only
+// (LOO-AUC 0.35 → 0.54). Family derived from best_strategy; falls back to the
+// market number when no family model exists yet.
+var STRAT_FAMILY = {S1:'trend',S2:'trend',S3:'trend',S4:'meanrev',S5:'meanrev',
+    S6:'meanrev',S7:'volume',S8:'volume',S9:'multi',S10:'multi',S11:'volmom',S12:'volmom'};
+function familyOf(strat){ if(!strat) return 'multi'; var k=String(strat).split(' ')[0]; return STRAT_FAMILY[k]||'multi'; }
+function compositeConf(r, market){
+    var d = perfByMarket[market] || {};
+    var cm = d.confidence_model;
+    var base = (cm && cm.market_base != null) ? cm.market_base : d.buy_rel_hit_10d;
+    if (base == null) return {v:null, fam:null, n:0};
+    if (!cm || !cm.family) return {v:base, fam:null, n:cm?cm.n_buy:0};
+    var fam = familyOf(r.best_strategy);
+    var cell = cm.family[fam];  // [hit, n]
+    if (!cell || cell[0] == null) return {v:base, fam:fam, n:0};
+    var K = 12;
+    return {v: (cell[1]*cell[0] + K*base)/(cell[1]+K), fam:fam, n:cell[1]};
+}
 
 function renderSignalPerf() {
     const grid = document.getElementById('perf-grid');
@@ -1075,7 +1102,7 @@ function renderTable() {
     renderTableHead();
 
     const rowMkt = (r) => r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : (r.ticker.endsWith('.TW') ? 'TW' : 'US'));
-    const rowConf = (r) => { const d = perfByMarket[rowMkt(r)]; return (d && (r.signal||'').startsWith('BUY')) ? d.buy_rel_hit_10d : null; };
+    const rowConf = (r) => (r.signal||'').startsWith('BUY') ? compositeConf(r, rowMkt(r)).v : null;
     const rowWhip = (r) => { const s = reversedSet[rowMkt(r)]; return (s && s.has(r.ticker)) ? 1 : 0; };
     const sortVal = (r) => sortCol === 'confidence' ? rowConf(r) : sortCol === 'flags' ? rowWhip(r) : r[sortCol];
     const sorted = [...allData].sort((a, b) => {
@@ -1115,16 +1142,20 @@ function renderTable() {
             changeCell = '<td style="color:#555;">\u2014</td>';
         }
         var mkt = (r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : (r.ticker.endsWith('.TW') ? 'TW' : 'US')));
-        // Confidence column: per-market trailing live hit-rate (the validated
-        // measure). Only meaningful for BUY flips; SELLs show "info".
-        const perf = perfByMarket[mkt] || {};
+        // Confidence column: composite per-flip confidence (market base shrunk
+        // toward the champion-family trailing hit; specs 10). Only meaningful
+        // for BUY flips; SELLs show "info". Title shows the family + its n.
         let confCell;
         if (!sigBuy) {
             confCell = '<td style="text-align:right;color:#666;">info</td>';
-        } else if (perf.buy_rel_hit_10d != null) {
-            confCell = '<td style="text-align:right;" class="' + confClass(perf.buy_rel_hit_10d) + '">' + Math.round(perf.buy_rel_hit_10d * 100) + '%</td>';
         } else {
-            confCell = '<td style="text-align:right;color:#666;">\u2014</td>';
+            const cc = compositeConf(r, mkt);
+            if (cc.v != null) {
+                const tip = cc.fam ? ('family: ' + cc.fam + (cc.n ? ' (n=' + cc.n + ')' : '')) : 'market base';
+                confCell = '<td style="text-align:right;" class="' + confClass(cc.v) + '" title="' + tip + '">' + Math.round(cc.v * 100) + '%</td>';
+            } else {
+                confCell = '<td style="text-align:right;color:#666;">\u2014</td>';
+            }
         }
         // Flags column: whipsaw badge if this ticker recently reversed.
         const whip = reversedSet[mkt] && reversedSet[mkt].has(r.ticker);

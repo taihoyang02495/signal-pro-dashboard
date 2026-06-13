@@ -471,6 +471,25 @@ def init_db():
                 UNIQUE(flip_date, ticker, from_signal, to_signal)
             )
         """, None),
+        # ── composite-confidence model (specs 10, 2026-06-13): per-(market,
+        #    family) trailing hit + RS-sign deltas, written weekly, read by
+        #    the dashboard to compute a per-flip Confidence (vs the old flat
+        #    market-only number, which was anti-predictive per-flip). One JSON
+        #    payload row per (audit_date, market). ──
+        ("""
+            CREATE TABLE IF NOT EXISTS signal_confidence (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                audit_date   TEXT NOT NULL,
+                market       TEXT NOT NULL,
+                market_base  REAL,
+                n_buy        INTEGER,
+                family_json  TEXT,
+                rs_hi_hit    REAL,
+                rs_lo_hit    REAL,
+                created_at   TEXT NOT NULL,
+                UNIQUE(audit_date, market)
+            )
+        """, None),
         # ── weekly signal-performance audit (Phase 5 monitor; written by
         #    scripts/weekly_audit.py; read by the digest for the trailing
         #    hit-rate confidence line + B12 regime exception) ──
@@ -557,6 +576,38 @@ def insert_signal_audit(row):
         _sanitize(row.get("regime")),
         datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
     ])
+
+
+def insert_signal_confidence(row):
+    """One composite-confidence-model row per (audit_date, market)."""
+    sql = ("INSERT OR REPLACE INTO signal_confidence "
+           "(audit_date, market, market_base, n_buy, family_json, "
+           "rs_hi_hit, rs_lo_hit, created_at) VALUES (?,?,?,?,?,?,?,?)")
+    execute(sql, [
+        _sanitize(row["audit_date"]), _sanitize(row["market"]),
+        _sanitize(row.get("market_base")), _sanitize(row.get("n_buy")),
+        _sanitize(row.get("family_json")), _sanitize(row.get("rs_hi_hit")),
+        _sanitize(row.get("rs_lo_hit")),
+        datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    ])
+
+
+def query_latest_signal_confidence(market):
+    """Most recent composite-confidence model for a market, or None. Resilient
+    to the table not existing yet (created on the next init_db / weekly_audit
+    run) — returns None so the dashboard falls back to the market number."""
+    try:
+        r = execute(
+            "SELECT market_base, n_buy, family_json, rs_hi_hit, rs_lo_hit "
+            "FROM signal_confidence WHERE market = ? "
+            "ORDER BY audit_date DESC LIMIT 1", [market])
+    except Exception:
+        return None
+    if not r.rows:
+        return None
+    mb, nb, fj, hi, lo = r.rows[0]
+    return {"market_base": mb, "n_buy": nb, "family_json": fj,
+            "rs_hi_hit": hi, "rs_lo_hit": lo}
 
 
 def query_latest_signal_audit(market):
