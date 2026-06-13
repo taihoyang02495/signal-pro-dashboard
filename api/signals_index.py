@@ -248,6 +248,28 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .cov-bar.high { background: #238636; }
         .cov-bar.med { background: #f0883e; }
         .cov-bar.low { background: var(--sell); }
+        /* Signal performance panel (signal-pro-program 2026-06-13) */
+        .perf-panel { background: #0d1117; border-bottom: 1px solid #2a3a5e; padding: 12px 24px; }
+        .perf-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        .perf-head h3 { font-size: 13px; color: #8b949e; font-weight: 600; margin: 0; }
+        .perf-head .perf-link { font-size: 12px; color: var(--accent); text-decoration: none; }
+        .perf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; }
+        .perf-card { background: #161b22; border: 1px solid #1a2a44; border-radius: 8px; padding: 10px 12px; }
+        .perf-card .pc-mkt { font-size: 11px; color: #8b949e; }
+        .perf-card .pc-val { font-size: 22px; font-weight: 700; }
+        .perf-card .pc-base { font-size: 11px; color: #666; margin-left: 5px; font-weight: 400; }
+        .perf-badge { display: inline-block; font-size: 10px; padding: 2px 8px; border-radius: 6px; margin-top: 5px; }
+        .perf-badge.alpha { color: var(--buy); border: 1px solid var(--buy); }
+        .perf-badge.beta { color: var(--warning); border: 1px solid var(--warning); }
+        .regime-pill { font-size: 11px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--buy); color: var(--buy); }
+        .regime-pill.bear { border-color: var(--warning); color: var(--warning); }
+        .flag-badge { font-size: 10px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--warning); color: var(--warning); white-space: nowrap; }
+        .conf-good { color: var(--buy); font-weight: 700; }
+        .conf-mid { color: var(--warning); font-weight: 700; }
+        .conf-low { color: var(--sell); font-weight: 700; }
+        .badge-cooling { color: var(--warning); border: 1px solid var(--warning); }
+        .perf-legend { padding: 8px 24px; background: #0d1117; border-bottom: 1px solid #2a3a5e; font-size: 11px; color: #8b949e; }
+        .perf-legend b { color: #e6edf3; font-weight: 600; }
         .nav-bar {
             background: var(--bg); border-bottom: 1px solid var(--border2);
             padding: 0 24px; display: flex; gap: 0;
@@ -287,6 +309,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
 <div class="toolbar">
     <h1>SIGNALS DB</h1>
+    <span id="regime-pill" class="regime-pill" style="display:none;"></span>
     <div class="toolbar-right">
         <select id="collect-market" style="background:#21262d;color:#e0e0e0;border:1px solid #2a3a5e;padding:6px 10px;border-radius:6px;font-size:12px;">
             <option value="ALL">All Markets</option>
@@ -307,6 +330,22 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <div style="padding:12px 24px; background:#161b22; border-bottom:1px solid #2a3a5e;">
         <div id="progress-markets"></div>
     </div>
+</div>
+
+<!-- Signal Performance Panel (forward signal quality — promoted above data health) -->
+<div class="perf-panel" id="perf-panel" style="display:none;">
+    <div class="perf-head">
+        <h3>Signal performance <span style="color:#666;font-weight:400;">— trailing 90d, BUY hit vs index (10d)</span></h3>
+        <a class="perf-link" id="perf-scorecard-link" href="#" target="_blank" rel="noopener">weekly scorecard &#8599;</a>
+    </div>
+    <div class="perf-grid" id="perf-grid"></div>
+</div>
+<div class="perf-legend" id="perf-legend" style="display:none;">
+    <b>How to read:</b>
+    <span class="conf-good">Confidence</span> = live forward hit-rate (trust this) ·
+    <span style="color:#666;">Fit</span> = in-sample backtest score (not predictive) ·
+    <span style="color:var(--warning);">cooling</span> = SELL flip, momentum easing, not an exit ·
+    <span style="color:var(--warning);">whipsaw</span> = recently reversed, deprioritize
 </div>
 
 <!-- Health Dashboard Panel -->
@@ -451,9 +490,11 @@ function confirmToast(msg) {
 }
 // ── State ──
 let allData = [];
-let sortCol = 'score';
+let sortCol = 'confidence';
 let sortAsc = false;
 let companyNames = {};
+let perfByMarket = {};   // market -> signal_audit (trailing hit, regime, verdict)
+let reversedSet = {};    // market -> Set(tickers recently whipsawed)
 let knownTickers = [];
 let collectPoll = null;
 let collectStartedAt = 0;
@@ -608,7 +649,7 @@ async function refreshData() {
 
     // Show loading state
     document.getElementById('table-body').innerHTML =
-        '<tr><td colspan="14" style="text-align:center;padding:32px;color:var(--fg2);">'
+        '<tr><td colspan="16" style="text-align:center;padding:32px;color:var(--fg2);">'
         + '<div class="spinner-inline"></div> Loading data...</td></tr>';
     document.getElementById('table-count').textContent = '';
 
@@ -638,6 +679,57 @@ async function refreshData() {
     renderTable();
     renderTimeline();
     pushFilterState();
+    refreshSignalPerf();
+}
+
+// ── Signal performance (forward quality) ──
+async function refreshSignalPerf() {
+    const refDate = getSelectedDate();
+    if (!refDate) return;
+    try {
+        const res = await fetch('/api/signals/signal-performance?ref_date=' + encodeURIComponent(refDate));
+        const p = await res.json();
+        perfByMarket = p.markets || {};
+        reversedSet = {};
+        for (const m in (p.reversed || {})) reversedSet[m] = new Set(p.reversed[m]);
+        renderSignalPerf();
+        renderTable();  // re-render so Confidence/Flags columns fill in
+    } catch(e) {}
+}
+
+function confClass(v) { return v == null ? '' : (v >= 0.55 ? 'conf-good' : v >= 0.45 ? 'conf-mid' : 'conf-low'); }
+
+function renderSignalPerf() {
+    const grid = document.getElementById('perf-grid');
+    const order = ['US','TW','KR'];
+    grid.innerHTML = order.map(m => {
+        const d = perfByMarket[m] || {};
+        const rel = d.buy_rel_hit_10d, base = d.baseline;
+        const relTxt = rel != null ? Math.round(rel*100) + '%' : '--';
+        const baseTxt = base != null ? 'vs ' + Math.round(base*100) + '% base' : '';
+        const isBeta = (d.verdict || '').startsWith('beta');
+        const ws = d.whipsaw_3d != null ? ' · ' + Math.round(d.whipsaw_3d*100) + '% whipsaw' : '';
+        return '<div class="perf-card">'
+            + '<div class="pc-mkt">' + m + '</div>'
+            + '<div><span class="pc-val ' + confClass(rel) + '">' + relTxt + '</span>'
+            + '<span class="pc-base">' + baseTxt + '</span></div>'
+            + '<span class="perf-badge ' + (isBeta ? 'beta' : 'alpha') + '">' + (d.verdict || 'unknown') + (isBeta ? ws : '') + '</span>'
+            + '</div>';
+    }).join('');
+    document.getElementById('perf-panel').style.display = '';
+    document.getElementById('perf-legend').style.display = '';
+
+    // Regime pill (use US as the headline market; falls back to any available)
+    const rg = (perfByMarket.US || perfByMarket.KR || perfByMarket.TW || {}).regime;
+    const pill = document.getElementById('regime-pill');
+    if (rg) {
+        pill.textContent = 'regime: ' + rg;
+        pill.className = 'regime-pill' + (rg === 'bear' ? ' bear' : '');
+        pill.style.display = '';
+    } else { pill.style.display = 'none'; }
+
+    const link = document.getElementById('perf-scorecard-link');
+    if (link) link.href = 'https://github.com/taihoyang02495/investments-handoff/tree/main/audit';
 }
 
 // ── URL state persistence ──
@@ -966,8 +1058,9 @@ function switchView(view) {
 function renderTableHead() {
     const cols = [
         {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:'signal',l:'Signal'},
-        {k:'flip_to',l:'Change'},{k:'close_price',l:'Price'},{k:'market_cap',l:'Mkt Cap'},
-        {k:'best_strategy',l:'Strategy'},{k:'score',l:'Score'},{k:'cagr',l:'CAGR%'},
+        {k:'flip_to',l:'Change'},{k:'confidence',l:'Confidence'},{k:'flags',l:'Flags'},
+        {k:'close_price',l:'Price'},{k:'market_cap',l:'Mkt Cap'},
+        {k:'best_strategy',l:'Strategy'},{k:'score',l:'Fit · in-sample'},{k:'cagr',l:'CAGR%'},
         {k:'sharpe',l:'Sharpe'},{k:'current_signal_days',l:'Duration'},
         {k:'rsi',l:'RSI'},{k:'adx',l:'ADX'},{k:'ema_state',l:'EMA'}
     ];
@@ -981,8 +1074,12 @@ function renderTableHead() {
 function renderTable() {
     renderTableHead();
 
+    const rowMkt = (r) => r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : (r.ticker.endsWith('.TW') ? 'TW' : 'US'));
+    const rowConf = (r) => { const d = perfByMarket[rowMkt(r)]; return (d && (r.signal||'').startsWith('BUY')) ? d.buy_rel_hit_10d : null; };
+    const rowWhip = (r) => { const s = reversedSet[rowMkt(r)]; return (s && s.has(r.ticker)) ? 1 : 0; };
+    const sortVal = (r) => sortCol === 'confidence' ? rowConf(r) : sortCol === 'flags' ? rowWhip(r) : r[sortCol];
     const sorted = [...allData].sort((a, b) => {
-        let va = a[sortCol], vb = b[sortCol];
+        let va = sortVal(a), vb = sortVal(b);
         if (va === null || va === undefined) va = sortAsc ? Infinity : -Infinity;
         if (vb === null || vb === undefined) vb = sortAsc ? Infinity : -Infinity;
         if (typeof va === 'string') return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
@@ -998,26 +1095,47 @@ function renderTable() {
     const tbody = document.getElementById('table-body');
     tbody.innerHTML = sorted.map(r => {
         const cn = r.company_name || companyNames[r.ticker] || '';
-        // Signal column: current signal on selected date
-        const sigCls = (r.signal || '').startsWith('BUY') ? 'signal-buy' : 'signal-sell';
-        const sigCell = '<td><span class="signal-badge ' + sigCls + '">' + r.signal + '</span></td>';
-        // Change column: flip info if flipped within 10 days
+        const sig = r.signal || '';
+        const sigBuy = sig.startsWith('BUY');
+        // Signal column: BUY stays green; SELL relabeled "cooling" (B12 \u2014
+        // SELL flips don't predict declines, so they read as momentum easing,
+        // not an alarming exit). HOLD states render amber-neutral.
+        const sigCls = sigBuy ? 'signal-buy' : 'badge-cooling';
+        const sigTxt = sigBuy ? sig : (sig.startsWith('SELL') ? 'cooling' : sig);
+        const sigCell = '<td><span class="signal-badge ' + sigCls + '">' + sigTxt + '</span></td>';
+        // Change column: flip arrow; \u2192SELL recolored amber (cooling), not red.
         let changeCell;
         if (r.flip_to) {
             const toBuy = r.flip_to === 'BUY';
             const arrow = toBuy ? 'SELL \u2192 BUY' : 'BUY \u2192 SELL';
-            const cls = toBuy ? 'signal-buy' : 'signal-sell';
+            const cls = toBuy ? 'signal-buy' : 'badge-cooling';
             changeCell = '<td><span class="signal-badge ' + cls + '">' + arrow + '</span>'
                 + '<div style="font-size:10px;color:#666;">' + (r.flip_date || '') + '</div></td>';
         } else {
             changeCell = '<td style="color:#555;">\u2014</td>';
         }
-        var mkt = (r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : 'US'));
+        var mkt = (r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : (r.ticker.endsWith('.TW') ? 'TW' : 'US')));
+        // Confidence column: per-market trailing live hit-rate (the validated
+        // measure). Only meaningful for BUY flips; SELLs show "info".
+        const perf = perfByMarket[mkt] || {};
+        let confCell;
+        if (!sigBuy) {
+            confCell = '<td style="text-align:right;color:#666;">info</td>';
+        } else if (perf.buy_rel_hit_10d != null) {
+            confCell = '<td style="text-align:right;" class="' + confClass(perf.buy_rel_hit_10d) + '">' + Math.round(perf.buy_rel_hit_10d * 100) + '%</td>';
+        } else {
+            confCell = '<td style="text-align:right;color:#666;">\u2014</td>';
+        }
+        // Flags column: whipsaw badge if this ticker recently reversed.
+        const whip = reversedSet[mkt] && reversedSet[mkt].has(r.ticker);
+        const flagsCell = whip ? '<td><span class="flag-badge">whipsaw</span></td>' : '<td style="color:#555;">\u2014</td>';
         return '<tr onclick="window.open(\'/ticker?ticker=' + encodeURIComponent(r.ticker) + '&market=' + mkt + '&source=db\', \'_blank\')" style="cursor:pointer;">'
             + '<td><strong>' + r.ticker + '</strong></td>'
             + '<td style="color:#888;">' + cn + '</td>'
             + sigCell
             + changeCell
+            + confCell
+            + flagsCell
             + '<td>' + fmtPrice(r.close_price, r.market) + '</td>'
             + '<td style="text-align:right;">' + fmtMcap(r.market_cap, r.market) + '</td>'
             + '<td style="color:#888;">' + ((r.best_strategy||'').replace(/^S\d+\s*/,'')) + '</td>'

@@ -15,6 +15,7 @@
     { "src": "^/api/signals/daily-with-flips$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily-digest$", "dest": "/api/api.py" },
     { "src": "^/api/signals/available-dates$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/signal-performance$", "dest": "/api/api.py" },
     { "src": "^/api/signals/strategy-ranking$", "dest": "/api/api.py" },
     { "src": "^/api/signals/company-names$", "dest": "/api/api.py" },
     { "src": "^/api/signals/inflections$", "dest": "/api/api.py" },
