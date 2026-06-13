@@ -267,6 +267,13 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .conf-good { color: var(--buy); font-weight: 700; }
         .conf-mid { color: var(--warning); font-weight: 700; }
         .conf-low { color: var(--sell); font-weight: 700; }
+        /* Per-row confidence breakdown (strategy + family) */
+        .conf-cell { text-align: right; white-space: nowrap; }
+        .conf-head { font-size: 14px; }
+        .conf-sub { font-size: 10px; color: #8b949e; margin-top: 2px; line-height: 1.5; }
+        .conf-sub .cf-k { color: #c9d1d9; font-weight: 600; }
+        .conf-sub .cf-n { color: #666; }
+        .conf-sub .sr-badge { font-size: 9px; padding: 0 5px; margin-left: 2px; }
         .badge-cooling { color: var(--warning); border: 1px solid var(--warning); }
         .perf-legend { padding: 8px 24px; background: #0d1117; border-bottom: 1px solid #2a3a5e; font-size: 11px; color: #8b949e; }
         .perf-legend b { color: #e6edf3; font-weight: 600; }
@@ -358,7 +365,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 </div>
 <div class="perf-legend" id="perf-legend" style="display:none;">
     <b>How to read:</b>
-    <span class="conf-good">Confidence</span> = live forward hit-rate (trust this) ·
+    <span class="conf-good">Confidence</span> = live forward hit-rate (trust this); big % is the per-flip composite, the two small lines are its <b>champion strategy</b> and <b>family</b> raw hit-rate · <span class="cf-n" style="font-size:10px;">n=samples/market total</span> · <span class="sr-badge sr-strong">strong</span>/<span class="sr-badge sr-weak">weak</span>/<span class="sr-badge sr-neutral">neutral</span> vs market avg, <span class="sr-badge sr-thin">thin</span> if n&lt;10 ·
     <span style="color:#666;">Fit</span> = in-sample backtest score (not predictive) ·
     <span style="color:var(--warning);">cooling</span> = SELL flip, momentum easing, not an exit ·
     <span style="color:var(--warning);">whipsaw</span> = recently reversed, deprioritize
@@ -748,15 +755,17 @@ function compositeConf(r, market){
     var d = perfByMarket[market] || {};
     var cm = d.confidence_model;
     var base = (cm && cm.market_base != null) ? cm.market_base : d.buy_rel_hit_10d;
-    if (base == null) return {v:null, fam:null, strat:null, ns:0, nf:0};
-    if (!cm) return {v:base, fam:null, strat:null, ns:0, nf:0};
+    if (base == null) return {v:null, fam:null, strat:null, ns:0, nf:0, sHit:null, fHit:null, base:null, total:null};
+    if (!cm) return {v:base, fam:null, strat:null, ns:0, nf:0, sHit:null, fHit:null, base:base, total:null};
     var fam = familyOf(r.best_strategy);
     var fc = (cm.family||{})[fam];                                  // [hit, n]
     var famShrunk = (fc && fc[0]!=null) ? shrink(fc[0], fc[1], base) : base;
     var sn = String(r.best_strategy||'').split(' ')[0];
     var sc = (cm.strategy||{})[sn];                                 // [hit, n]
     var v = (sc && sc[0]!=null) ? shrink(sc[0], sc[1], famShrunk) : famShrunk;
-    return {v:v, fam:fam, strat:sn, ns:sc?sc[1]:0, nf:fc?fc[1]:0};
+    return {v:v, fam:fam, strat:sn, ns:sc?sc[1]:0, nf:fc?fc[1]:0,
+            sHit: (sc?sc[0]:null), fHit: (fc?fc[0]:null), base:base,
+            total: (cm.n_buy != null ? cm.n_buy : null)};
 }
 
 // ── Strategy reliability breakdown (specs 10) ──
@@ -771,6 +780,14 @@ function srBadge(hit, base, n){
     return '<span class="sr-badge sr-neutral">neutral</span>';
 }
 function srPct(c){ return (c && c[0] != null) ? Math.round(c[0]*100) + '%' : '—'; }
+// Compact strength badge for the per-row Confidence cell (n already shown inline).
+function rowBadge(hit, base, n){
+    if (hit == null || base == null) return '';
+    if (n < 10) return '<span class="sr-badge sr-thin">thin</span>';
+    if (hit >= base + 0.05) return '<span class="sr-badge sr-strong">strong</span>';
+    if (hit <= base - 0.05) return '<span class="sr-badge sr-weak">weak</span>';
+    return '<span class="sr-badge sr-neutral">neutral</span>';
+}
 function renderStrategyReliability(){
     var markets = ['US','TW','KR'].filter(function(m){ return perfByMarket[m] && perfByMarket[m].confidence_model && perfByMarket[m].confidence_model.strategy; });
     if (!markets.length){ document.getElementById('sr-panel').style.display='none'; return; }
@@ -1224,8 +1241,22 @@ function renderTable() {
         } else {
             const cc = compositeConf(r, mkt);
             if (cc.v != null) {
-                const tip = cc.strat ? (cc.strat + ' (n=' + cc.ns + ') · ' + cc.fam + ' family (n=' + cc.nf + ')') : 'market base';
-                confCell = '<td style="text-align:right;" class="' + confClass(cc.v) + '" title="' + tip + '">' + Math.round(cc.v * 100) + '%</td>';
+                // Headline = composite (shrunk strategy->family->market). Sub-lines
+                // surface the champion strategy + its family raw hit, n/total, and
+                // strength vs market - so each stock shows what drives its number.
+                const tot = cc.total != null ? cc.total : '?';
+                let sub = '';
+                if (cc.sHit != null) {
+                    sub += '<div class="conf-sub" title="' + cc.strat + ' ' + (STRAT_NAME[cc.strat]||'') + '">'
+                        + '<span class="cf-k">' + cc.strat + '</span> ' + Math.round(cc.sHit*100) + '% '
+                        + '<span class="cf-n">n' + cc.ns + '/' + tot + '</span> ' + rowBadge(cc.sHit, cc.base, cc.ns) + '</div>';
+                }
+                if (cc.fHit != null) {
+                    sub += '<div class="conf-sub">'
+                        + '<span class="cf-k">' + cc.fam + '</span> ' + Math.round(cc.fHit*100) + '% '
+                        + '<span class="cf-n">n' + cc.nf + '/' + tot + '</span> ' + rowBadge(cc.fHit, cc.base, cc.nf) + '</div>';
+                }
+                confCell = '<td class="conf-cell"><span class="conf-head ' + confClass(cc.v) + '">' + Math.round(cc.v * 100) + '%</span>' + sub + '</td>';
             } else {
                 confCell = '<td style="text-align:right;color:#666;">\u2014</td>';
             }
