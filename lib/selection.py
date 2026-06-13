@@ -44,6 +44,26 @@ N_CONFIRM = {"KR": 2}
 
 INDEX_PROXY = {"US": "^GSPC", "KR": "^KS11", "TW": "^TWII"}
 
+# Champion-strategy → family. Phase-1 confidence-granularity validation
+# (2026-06-13, specs 10) showed family + RS sign rank forward outcomes far
+# better than the market-only confidence (LOO-AUC 0.35 → 0.57). Used to
+# compute per-(market, family) trailing hit rates that feed the composite
+# Confidence column.
+STRATEGY_FAMILY = {
+    "S1": "trend", "S2": "trend", "S3": "trend",
+    "S4": "meanrev", "S5": "meanrev", "S6": "meanrev",
+    "S7": "volume", "S8": "volume",
+    "S9": "multi", "S10": "multi",
+    "S11": "volmom", "S12": "volmom",
+}
+
+
+def family_of(best_strategy) -> str:
+    """Map a 'S11 VolManaged Mom' label to its family; 'multi' fallback."""
+    if not best_strategy:
+        return "multi"
+    return STRATEGY_FAMILY.get(str(best_strategy).split()[0], "multi")
+
 # Regime threshold for B12's bearish exception: index below its 200dma.
 REGIME_SMA_DAYS = 200
 
