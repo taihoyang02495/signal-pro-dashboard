@@ -19,6 +19,7 @@ from lib.turso_db import (
     list_reports, get_report,
     query_ticker_full,
     save_chart_cache, load_chart_cache,
+    query_latest_signal_audit, query_recent_reversed_flips,
 )
 from lib.batch_signal import (
     _map_signal, US_COMPANY_NAMES, KR_COMPANY_NAMES,
@@ -116,6 +117,53 @@ def signals_summary():
     try:
         data = query_summary()
         return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── GET /api/signals/signal-performance ─────────────────────────────────────
+# signal-pro-program (2026-06-13): surfaces the FORWARD signal quality the
+# dashboard never showed — per-market trailing live BUY hit-rate vs index
+# (from the signal_audit weekly monitor), the regime, and the recently-
+# reversed (whipsaw) tickers for a date (from query_recent_reversed_flips).
+# Read-only. Feeds the signal-performance panel + per-row Confidence/Flags.
+_PERF_BASELINE = {"US": 0.591, "KR": 0.401, "TW": 0.596}  # Phase-1 audit, frozen
+
+
+@app.route("/api/signals/signal-performance")
+def signals_signal_performance():
+    try:
+        ref_date = request.args.get("ref_date") or date.today().strftime("%Y-%m-%d")
+        markets, reversed_map = {}, {}
+        for m in ("US", "KR", "TW"):
+            a = query_latest_signal_audit(m)
+            base = _PERF_BASELINE.get(m)
+            rel = (a or {}).get("buy_rel_hit_10d")
+            # structural verdict from the frozen baseline; "softening" if the
+            # trailing live number has dropped materially below it.
+            if base is None:
+                verdict = "unknown"
+            elif base >= 0.55:
+                verdict = "alpha · softening" if (rel is not None and rel < base - 0.05) else "alpha confirmed"
+            elif base < 0.45:
+                verdict = "beta only"
+            else:
+                verdict = "mixed"
+            markets[m] = {
+                "buy_rel_hit_10d": rel,
+                "baseline": base,
+                "whipsaw_3d": (a or {}).get("whipsaw_3d"),
+                "regime": (a or {}).get("regime"),
+                "n_buy": (a or {}).get("n_buy"),
+                "verdict": verdict,
+            }
+            try:
+                rv = query_recent_reversed_flips(m, ref_date)
+                reversed_map[m] = sorted({r["ticker"] for r in rv})
+            except Exception:
+                reversed_map[m] = []
+        return jsonify({"markets": markets, "reversed": reversed_map,
+                        "ref_date": ref_date})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
