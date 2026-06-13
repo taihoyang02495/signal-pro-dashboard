@@ -219,19 +219,25 @@ def render_scorecard(rows: list, audit_date: str, window_days: int) -> str:
             verdict,
         ]) + " |")
 
-    # Regime-armed cutover indicator: the verified condition under which the
-    # KR hard-drop emission change becomes net-positive (specs 07).
+    # B3-KR persistence: RESOLVED by the 2026-06-13 regime simulation (specs
+    # 09). The hard-drop cutover is RETIRED — it costs precision in bull and
+    # is NEUTRAL in bear (powered KR-bear test: suppressed 45% vs kept 46%,
+    # n=89). No regime makes dropping KR flips a precision win; the noise
+    # value is already delivered by the digest reversal callout. This tracker
+    # stays as a live backstop only — it would flag a cutover ONLY if live KR
+    # data ever strongly CONTRADICTS the sim (kept hugely > suppressed).
     kr = next((r for r in rows if r and r["market"] == "KR"), None)
-    if kr and kr.get("regime") == "bear":
-        L += ["", "🔔 **KR regime = BEAR — B3-KR persistence cutover INDICATED.** "
-              "The verified condition (persistence helps both whipsaw and "
-              "precision in down-regimes) is now met. Human review: enable "
-              "N_CONFIRM hard-drop for KR emission (one-flag change in "
-              "lib/selection.py) and confirm via this tracker."]
-    elif kr:
-        L += ["", "_KR regime = bull/neutral — B3-KR hard-drop held by design "
-              "(would discard high-vol winners now). Persistence value is "
-              "delivered live via the digest reversal callout, not by dropping._"]
+    if kr:
+        sup, kept = kr.get("pl_sup_buy_hit"), kr.get("pl_kept_buy_hit")
+        contradicts = (sup is not None and kept is not None and kept - sup > 0.15)
+        if contradicts and kr.get("regime") == "bear":
+            L += ["", "🔔 **KR live data strongly contradicts the sim "
+                  "(kept ≫ suppressed in bear).** Re-examine B3-KR persistence "
+                  "vs specs 09 before any action."]
+        else:
+            L += ["", "_B3-KR persistence cutover retired (specs 09: neutral in "
+                  "bear, costs in bull). Noise surfaced via the digest callout, "
+                  "not by dropping. Tracker monitors as a backstop only._"]
     return "\n".join(L)
 
 
