@@ -270,6 +270,22 @@ PAGE_HTML = r"""<!DOCTYPE html>
         .badge-cooling { color: var(--warning); border: 1px solid var(--warning); }
         .perf-legend { padding: 8px 24px; background: #0d1117; border-bottom: 1px solid #2a3a5e; font-size: 11px; color: #8b949e; }
         .perf-legend b { color: #e6edf3; font-weight: 600; }
+        /* Strategy reliability panel */
+        .sr-panel { background: #0d1117; border-bottom: 1px solid #2a3a5e; padding: 8px 24px; }
+        .sr-head { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; }
+        .sr-head h3 { font-size: 13px; color: #8b949e; font-weight: 600; margin: 0; }
+        .sr-mkt { font-size: 12px; color: #e6edf3; font-weight: 600; margin: 12px 0 4px; }
+        .sr-note { font-size: 11px; color: #666; margin-bottom: 10px; }
+        .sr-table { width: 100%; max-width: 640px; border-collapse: collapse; font-size: 12px; }
+        .sr-table th { text-align: left; color: #666; font-weight: 400; padding: 4px 8px; border-bottom: 1px solid #21262d; }
+        .sr-table td { padding: 4px 8px; }
+        .sr-table tr.sr-fam td { border-top: 1px solid #21262d; color: #c9d1d9; }
+        .sr-table tr.sr-strat td { color: #8b949e; }
+        .sr-badge { font-size: 10px; padding: 1px 7px; border-radius: 5px; }
+        .sr-strong { color: var(--buy); border: 1px solid var(--buy); }
+        .sr-weak { color: var(--sell); border: 1px solid var(--sell); }
+        .sr-neutral { color: #8b949e; border: 1px solid #30363d; }
+        .sr-thin { color: #666; border: 1px solid #30363d; }
         .nav-bar {
             background: var(--bg); border-bottom: 1px solid var(--border2);
             padding: 0 24px; display: flex; gap: 0;
@@ -346,6 +362,15 @@ PAGE_HTML = r"""<!DOCTYPE html>
     <span style="color:#666;">Fit</span> = in-sample backtest score (not predictive) ·
     <span style="color:var(--warning);">cooling</span> = SELL flip, momentum easing, not an exit ·
     <span style="color:var(--warning);">whipsaw</span> = recently reversed, deprioritize
+</div>
+
+<!-- Strategy reliability breakdown (specs 10) -->
+<div class="sr-panel" id="sr-panel" style="display:none;">
+    <div class="sr-head" onclick="toggleSR()">
+        <h3>Strategy reliability <span style="color:#666;font-weight:400;">— confidence &amp; sample size by strategy / family</span></h3>
+        <span class="health-toggle" id="sr-toggle">&#9660;</span>
+    </div>
+    <div id="sr-body" style="display:none;"></div>
 </div>
 
 <!-- Health Dashboard Panel -->
@@ -705,25 +730,72 @@ async function refreshSignalPerf() {
 
 function confClass(v) { return v == null ? '' : (v >= 0.55 ? 'conf-good' : v >= 0.45 ? 'conf-mid' : 'conf-low'); }
 
-// Composite per-flip Confidence (specs 10): the market base hit-rate shrunk
-// toward the flip's champion-FAMILY trailing hit (empirical Bayes, K=12).
-// Validated to rank forward outcomes far better than market-only
-// (LOO-AUC 0.35 → 0.54). Family derived from best_strategy; falls back to the
-// market number when no family model exists yet.
+// Per-flip Confidence via HIERARCHICAL empirical-Bayes shrinkage:
+// strategy → family → market (specs 10). A well-sampled strategy uses its own
+// trailing hit; a thin one borrows from its family, then the market. Validated
+// to beat the flat family grouping (LOO-AUC 0.535 → 0.564) and the market-only
+// number it replaced (0.347). Falls back to the market number when no model.
 var STRAT_FAMILY = {S1:'trend',S2:'trend',S3:'trend',S4:'meanrev',S5:'meanrev',
     S6:'meanrev',S7:'volume',S8:'volume',S9:'multi',S10:'multi',S11:'volmom',S12:'volmom'};
+var STRAT_NAME = {S1:'EMA Cross+ADX',S2:'Dual Momentum',S3:'EMA Stack+Volume',
+    S4:'RSI+Bollinger',S5:'WillR+StochRSI',S6:'Deep Pullback',S7:'OBV+MACD',
+    S8:'Vol Breakout',S9:'Regime Switch',S10:'Four-Factor',S11:'VolManaged Mom',
+    S12:'Acad Mom+VolScale'};
 function familyOf(strat){ if(!strat) return 'multi'; var k=String(strat).split(' ')[0]; return STRAT_FAMILY[k]||'multi'; }
+var CONF_K = 12;
+function shrink(hit, n, prior){ return (hit==null||n==null) ? prior : (n*hit + CONF_K*prior)/(n+CONF_K); }
 function compositeConf(r, market){
     var d = perfByMarket[market] || {};
     var cm = d.confidence_model;
     var base = (cm && cm.market_base != null) ? cm.market_base : d.buy_rel_hit_10d;
-    if (base == null) return {v:null, fam:null, n:0};
-    if (!cm || !cm.family) return {v:base, fam:null, n:cm?cm.n_buy:0};
+    if (base == null) return {v:null, fam:null, strat:null, ns:0, nf:0};
+    if (!cm) return {v:base, fam:null, strat:null, ns:0, nf:0};
     var fam = familyOf(r.best_strategy);
-    var cell = cm.family[fam];  // [hit, n]
-    if (!cell || cell[0] == null) return {v:base, fam:fam, n:0};
-    var K = 12;
-    return {v: (cell[1]*cell[0] + K*base)/(cell[1]+K), fam:fam, n:cell[1]};
+    var fc = (cm.family||{})[fam];                                  // [hit, n]
+    var famShrunk = (fc && fc[0]!=null) ? shrink(fc[0], fc[1], base) : base;
+    var sn = String(r.best_strategy||'').split(' ')[0];
+    var sc = (cm.strategy||{})[sn];                                 // [hit, n]
+    var v = (sc && sc[0]!=null) ? shrink(sc[0], sc[1], famShrunk) : famShrunk;
+    return {v:v, fam:fam, strat:sn, ns:sc?sc[1]:0, nf:fc?fc[1]:0};
+}
+
+// ── Strategy reliability breakdown (specs 10) ──
+var srExpanded = false;
+function toggleSR(){ srExpanded=!srExpanded;
+    document.getElementById('sr-body').style.display = srExpanded ? 'block' : 'none';
+    document.getElementById('sr-toggle').innerHTML = srExpanded ? '&#9650;' : '&#9660;'; }
+function srBadge(hit, base, n){
+    if (hit == null || n < 10) return '<span class="sr-badge sr-thin">thin (n=' + n + ')</span>';
+    if (hit >= base + 0.05) return '<span class="sr-badge sr-strong">strong</span>';
+    if (hit <= base - 0.05) return '<span class="sr-badge sr-weak">weak</span>';
+    return '<span class="sr-badge sr-neutral">neutral</span>';
+}
+function srPct(c){ return (c && c[0] != null) ? Math.round(c[0]*100) + '%' : '—'; }
+function renderStrategyReliability(){
+    var markets = ['US','TW','KR'].filter(function(m){ return perfByMarket[m] && perfByMarket[m].confidence_model && perfByMarket[m].confidence_model.strategy; });
+    if (!markets.length){ document.getElementById('sr-panel').style.display='none'; return; }
+    document.getElementById('sr-panel').style.display = '';
+    var html = '<div class="sr-note">Each cell is the strategy/family\'s raw trailing hit-rate vs index (10d) with its sample size. ' +
+        'Strong/weak is vs the market average. The per-flip Confidence column shrinks thin strategies toward family → market, so it differs slightly.</div>';
+    markets.forEach(function(m){
+        var cm = perfByMarket[m].confidence_model, base = cm.market_base;
+        html += '<div class="sr-mkt">' + m + ' — market avg ' + Math.round(base*100) + '% (n=' + (cm.n_buy||0) + ')</div>';
+        html += '<table class="sr-table"><tr><th>Family / Strategy</th><th>Confidence</th><th>n</th><th>signal</th></tr>';
+        // strategies grouped by family
+        var byFam = {};
+        for (var sn in (cm.strategy||{})){ var f = STRAT_FAMILY[sn]||'multi'; (byFam[f] = byFam[f]||[]).push(sn); }
+        var famOrder = Object.keys(cm.family||{}).sort(function(a,b){ return (cm.family[b][0]||0) - (cm.family[a][0]||0); });
+        famOrder.forEach(function(f){
+            var fc = cm.family[f];
+            html += '<tr class="sr-fam"><td><b>' + f + '</b></td><td>' + srPct(fc) + '</td><td>' + fc[1] + '</td><td>' + srBadge(fc[0], base, fc[1]) + '</td></tr>';
+            (byFam[f]||[]).sort(function(a,b){ return (cm.strategy[b][0]||0) - (cm.strategy[a][0]||0); }).forEach(function(sn){
+                var sc = cm.strategy[sn];
+                html += '<tr class="sr-strat"><td style="padding-left:20px;">' + sn + ' ' + (STRAT_NAME[sn]||'') + '</td><td>' + srPct(sc) + '</td><td>' + sc[1] + '</td><td>' + srBadge(sc[0], base, sc[1]) + '</td></tr>';
+            });
+        });
+        html += '</table>';
+    });
+    document.getElementById('sr-body').innerHTML = html;
 }
 
 function renderSignalPerf() {
@@ -745,6 +817,7 @@ function renderSignalPerf() {
     }).join('');
     document.getElementById('perf-panel').style.display = '';
     document.getElementById('perf-legend').style.display = '';
+    renderStrategyReliability();
 
     // Regime pill (use US as the headline market; falls back to any available)
     const rg = (perfByMarket.US || perfByMarket.KR || perfByMarket.TW || {}).regime;
@@ -1151,7 +1224,7 @@ function renderTable() {
         } else {
             const cc = compositeConf(r, mkt);
             if (cc.v != null) {
-                const tip = cc.fam ? ('family: ' + cc.fam + (cc.n ? ' (n=' + cc.n + ')' : '')) : 'market base';
+                const tip = cc.strat ? (cc.strat + ' (n=' + cc.ns + ') · ' + cc.fam + ' family (n=' + cc.nf + ')') : 'market base';
                 confCell = '<td style="text-align:right;" class="' + confClass(cc.v) + '" title="' + tip + '">' + Math.round(cc.v * 100) + '%</td>';
             } else {
                 confCell = '<td style="text-align:right;color:#666;">\u2014</td>';
