@@ -103,9 +103,14 @@ def main() -> int:
     # renders the legacy digest, never an empty one.
     extras = {}
     try:
-        from lib.turso_db import query_latest_signal_audit, query_shadow_rs
+        from lib.turso_db import (query_latest_signal_audit,
+                                  query_recent_reversed_flips, query_shadow_rs)
         extras["signal_audit"] = query_latest_signal_audit(market)
         extras["shadow_rs"] = query_shadow_rs(ref_date, market)
+        # Persistence callout: only markets with a real whipsaw problem get
+        # it (US ~5% rarely triggers; KR/TW do the work). Render-time
+        # self-join, no future data.
+        extras["recent_reversed"] = query_recent_reversed_flips(market, ref_date)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"v2 extras unavailable (rendering legacy digest): {e}")
 

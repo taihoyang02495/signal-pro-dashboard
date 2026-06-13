@@ -101,6 +101,10 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     idx = bulk_closes([INDEX_PROXY[market]], idx_start).get(INDEX_PROXY[market])
 
     buy_rel, buy_abs, sell_abs = [], [], []
+    # persistence-learning buckets: would B3 suppress this BUY (reversed
+    # fast) and was it a winner? Tracks the OOS precision question week over
+    # week — the user's "keep collecting and learn from them".
+    sup_buy_rel, kept_buy_rel = [], []
     rev3 = 0
     by_ticker: dict = {}
     for f in flips:
@@ -109,33 +113,44 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         for i, f in enumerate(fl):
             fr = fwd10(closes.get(t), f["date"])
             ir = fwd10(idx, f["date"])
+            # suppressible = opposite flip within ~3 trading days (calendar ≤5)
+            suppressible = (i + 1 < len(fl)
+                            and fl[i + 1]["to_signal"] == f["from_signal"]
+                            and (date.fromisoformat(fl[i + 1]["date"])
+                                 - date.fromisoformat(f["date"])).days <= 5)
             if f["to_signal"] == "BUY":
                 if fr is not None:
                     buy_abs.append(fr)
                     if ir is not None:
-                        buy_rel.append(fr - ir)
+                        rel = fr - ir
+                        buy_rel.append(rel)
+                        (sup_buy_rel if suppressible else kept_buy_rel).append(rel)
             elif f["to_signal"] == "SELL" and fr is not None:
                 sell_abs.append(fr)
-            # whipsaw: opposite flip within ~3 trading days (calendar ≤5)
-            if i + 1 < len(fl) and fl[i + 1]["to_signal"] == f["from_signal"]:
-                d0 = date.fromisoformat(f["date"])
-                d1 = date.fromisoformat(fl[i + 1]["date"])
-                if (d1 - d0).days <= 5:
-                    rev3 += 1
+            if suppressible:
+                rev3 += 1
 
     if not buy_abs and not sell_abs:
         return None
     rg = regime([float(v) for v in idx.values]) if idx is not None else None
+
+    def hitrate(xs):
+        return (sum(1 for x in xs if x > 0) / len(xs)) if xs else None
+
     return dict(
         audit_date=audit_date, market=market, window_days=window_days,
         n_buy=len(buy_abs),
-        buy_hit_10d=(sum(1 for x in buy_abs if x > 0) / len(buy_abs)) if buy_abs else None,
-        buy_rel_hit_10d=(sum(1 for x in buy_rel if x > 0) / len(buy_rel)) if buy_rel else None,
+        buy_hit_10d=hitrate(buy_abs),
+        buy_rel_hit_10d=hitrate(buy_rel),
         buy_rel_mean_10d=(sum(buy_rel) / len(buy_rel)) if buy_rel else None,
         n_sell=len(sell_abs),
         sell_saved_10d=(sum(1 for x in sell_abs if x < 0) / len(sell_abs)) if sell_abs else None,
         whipsaw_3d=rev3 / len(flips) if flips else None,
         regime=rg,
+        # persistence-learning fields
+        pl_suppress_pct=(rev3 / len(flips)) if flips else None,
+        pl_sup_buy_hit=hitrate(sup_buy_rel), pl_sup_n=len(sup_buy_rel),
+        pl_kept_buy_hit=hitrate(kept_buy_rel), pl_kept_n=len(kept_buy_rel),
     )
 
 
@@ -168,6 +183,55 @@ def render_scorecard(rows: list, audit_date: str, window_days: int) -> str:
           "Reading guide: BUY rel-hit ≥ baseline = screening still adding "
           "value vs its measured past; whipsaw spike = noise regime; "
           "regime=bear flips the B12 SELL exception in the digest."]
+
+    # ── Persistence-learning tracker (signal-pro-program, 2026-06-13) ──
+    # Each week, would-be-suppressed (fast-reversal) BUYs vs kept BUYs. This
+    # is the LIVE resolution of the retrospective's open question: does B3-KR
+    # persistence cost precision? In a bull regime suppressed flips tend to
+    # WIN (filter would cost precision); when that flips (kept > suppressed),
+    # the hard-drop cutover becomes net-positive and is INDICATED.
+    L += ["", "## Persistence-learning tracker (B3 cutover readiness)", "",
+          "| Market | would-suppress % | suppressed BUY hit | kept BUY hit | "
+          "persistence verdict |", "|---|---|---|---|---|"]
+    for r in rows:
+        if r is None or r.get("pl_sup_n", 0) + r.get("pl_kept_n", 0) == 0:
+            continue
+        sup, kept = r.get("pl_sup_buy_hit"), r.get("pl_kept_buy_hit")
+        if sup is not None and kept is not None:
+            verdict = ("persistence HELPS precision (cutover indicated)"
+                       if kept > sup + 0.02 else
+                       "persistence COSTS precision (hold — bull signature)"
+                       if sup > kept + 0.02 else "neutral")
+        else:
+            verdict = "insufficient data"
+        L.append(
+            f"| {r['market']} | "
+            f"{r['pl_suppress_pct']:.0%} | "
+            f"{sup:.0%} (n={r.get('pl_sup_n',0)})" if sup is not None else
+            f"| {r['market']} | {r.get('pl_suppress_pct') or 0:.0%} | —")
+        # rebuild as single clean row
+        L.pop()
+        L.append("| " + " | ".join([
+            r["market"],
+            f"{r['pl_suppress_pct']:.0%}" if r.get("pl_suppress_pct") is not None else "—",
+            f"{sup:.0%} (n={r.get('pl_sup_n',0)})" if sup is not None else "—",
+            f"{kept:.0%} (n={r.get('pl_kept_n',0)})" if kept is not None else "—",
+            verdict,
+        ]) + " |")
+
+    # Regime-armed cutover indicator: the verified condition under which the
+    # KR hard-drop emission change becomes net-positive (specs 07).
+    kr = next((r for r in rows if r and r["market"] == "KR"), None)
+    if kr and kr.get("regime") == "bear":
+        L += ["", "🔔 **KR regime = BEAR — B3-KR persistence cutover INDICATED.** "
+              "The verified condition (persistence helps both whipsaw and "
+              "precision in down-regimes) is now met. Human review: enable "
+              "N_CONFIRM hard-drop for KR emission (one-flag change in "
+              "lib/selection.py) and confirm via this tracker."]
+    elif kr:
+        L += ["", "_KR regime = bull/neutral — B3-KR hard-drop held by design "
+              "(would discard high-vol winners now). Persistence value is "
+              "delivered live via the digest reversal callout, not by dropping._"]
     return "\n".join(L)
 
 
