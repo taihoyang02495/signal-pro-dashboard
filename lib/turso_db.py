@@ -485,6 +485,7 @@ def init_db():
                 n_buy        INTEGER,
                 family_json  TEXT,
                 strategy_json TEXT,
+                return_json  TEXT,
                 rs_hi_hit    REAL,
                 rs_lo_hit    REAL,
                 created_at   TEXT NOT NULL,
@@ -543,6 +544,7 @@ def init_db():
     # hierarchical strategy→family→market shrinkage).
     for _alter in [
         "ALTER TABLE signal_confidence ADD COLUMN strategy_json TEXT",
+        "ALTER TABLE signal_confidence ADD COLUMN return_json TEXT",
     ]:
         try:
             execute(_alter)
@@ -595,12 +597,13 @@ def insert_signal_confidence(row):
     """One composite-confidence-model row per (audit_date, market)."""
     sql = ("INSERT OR REPLACE INTO signal_confidence "
            "(audit_date, market, market_base, n_buy, family_json, "
-           "strategy_json, rs_hi_hit, rs_lo_hit, created_at) "
-           "VALUES (?,?,?,?,?,?,?,?,?)")
+           "strategy_json, return_json, rs_hi_hit, rs_lo_hit, created_at) "
+           "VALUES (?,?,?,?,?,?,?,?,?,?)")
     execute(sql, [
         _sanitize(row["audit_date"]), _sanitize(row["market"]),
         _sanitize(row.get("market_base")), _sanitize(row.get("n_buy")),
         _sanitize(row.get("family_json")), _sanitize(row.get("strategy_json")),
+        _sanitize(row.get("return_json")),
         _sanitize(row.get("rs_hi_hit")), _sanitize(row.get("rs_lo_hit")),
         datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
     ])
@@ -608,32 +611,39 @@ def insert_signal_confidence(row):
 
 def query_latest_signal_confidence(market):
     """Most recent composite-confidence model for a market, or None. Resilient
-    to the table / strategy_json column not existing yet — returns None (or
-    omits strategy_json) so the dashboard falls back gracefully."""
-    try:
-        r = execute(
-            "SELECT market_base, n_buy, family_json, strategy_json, "
-            "rs_hi_hit, rs_lo_hit FROM signal_confidence WHERE market = ? "
-            "ORDER BY audit_date DESC LIMIT 1", [market])
-    except Exception:
-        # strategy_json column may not exist yet on an old table — retry without
+    to the table / newer columns (strategy_json, return_json) not existing yet —
+    tries the newest schema first and degrades on missing-column errors, so the
+    dashboard always gets a dict (missing fields → None) or None if no row."""
+    attempts = [
+        ("SELECT market_base, n_buy, family_json, strategy_json, return_json, "
+         "rs_hi_hit, rs_lo_hit FROM signal_confidence WHERE market = ? "
+         "ORDER BY audit_date DESC LIMIT 1",
+         ("market_base", "n_buy", "family_json", "strategy_json", "return_json",
+          "rs_hi_hit", "rs_lo_hit")),
+        ("SELECT market_base, n_buy, family_json, strategy_json, "
+         "rs_hi_hit, rs_lo_hit FROM signal_confidence WHERE market = ? "
+         "ORDER BY audit_date DESC LIMIT 1",
+         ("market_base", "n_buy", "family_json", "strategy_json",
+          "rs_hi_hit", "rs_lo_hit")),
+        ("SELECT market_base, n_buy, family_json, rs_hi_hit, rs_lo_hit "
+         "FROM signal_confidence WHERE market = ? "
+         "ORDER BY audit_date DESC LIMIT 1",
+         ("market_base", "n_buy", "family_json", "rs_hi_hit", "rs_lo_hit")),
+    ]
+    for sql, cols in attempts:
         try:
-            r = execute(
-                "SELECT market_base, n_buy, family_json, rs_hi_hit, rs_lo_hit "
-                "FROM signal_confidence WHERE market = ? "
-                "ORDER BY audit_date DESC LIMIT 1", [market])
-            if not r.rows:
-                return None
-            mb, nb, fj, hi, lo = r.rows[0]
-            return {"market_base": mb, "n_buy": nb, "family_json": fj,
-                    "strategy_json": None, "rs_hi_hit": hi, "rs_lo_hit": lo}
+            r = execute(sql, [market])
         except Exception:
+            continue  # a newer column is absent — try the older shape
+        if not r.rows:
             return None
-    if not r.rows:
-        return None
-    mb, nb, fj, sj, hi, lo = r.rows[0]
-    return {"market_base": mb, "n_buy": nb, "family_json": fj,
-            "strategy_json": sj, "rs_hi_hit": hi, "rs_lo_hit": lo}
+        d = dict(zip(cols, r.rows[0]))
+        return {"market_base": d.get("market_base"), "n_buy": d.get("n_buy"),
+                "family_json": d.get("family_json"),
+                "strategy_json": d.get("strategy_json"),
+                "return_json": d.get("return_json"),
+                "rs_hi_hit": d.get("rs_hi_hit"), "rs_lo_hit": d.get("rs_lo_hit")}
+    return None
 
 
 def query_latest_signal_audit(market):

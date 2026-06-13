@@ -172,11 +172,16 @@ def signals_signal_performance():
                     strat = _json.loads(c.get("strategy_json") or "{}")
                 except Exception:
                     strat = {}
+                try:
+                    rets = _json.loads(c.get("return_json") or "{}")
+                except Exception:
+                    rets = {}
                 markets[m]["confidence_model"] = {
                     "market_base": c.get("market_base"),
                     "n_buy": c.get("n_buy"),
                     "family": fam,      # {family: [hit, n]}
                     "strategy": strat,  # {S-num: [hit, n]}
+                    "returns": rets,    # specs 11: median/mean α matrix @5/10/20d
                     "rs_hi_hit": c.get("rs_hi_hit"),
                     "rs_lo_hit": c.get("rs_lo_hit"),
                 }

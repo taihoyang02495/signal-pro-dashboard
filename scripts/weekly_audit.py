@@ -76,8 +76,11 @@ def bulk_closes(symbols: list, start: str):
     return out
 
 
-def fwd10(closes, d: str):
-    """10-trading-day forward return from date d (None if not matured)."""
+RET_HORIZONS = [5, 10, 20]   # forward horizons for the return matrix (specs 11)
+
+
+def fwd_n(closes, d: str, n: int):
+    """n-trading-day forward return from date d (None if not matured)."""
     import pandas as pd
 
     if closes is None or not len(closes):
@@ -85,9 +88,14 @@ def fwd10(closes, d: str):
     idx = closes.index.normalize()
     ts = pd.Timestamp(d)
     pos = idx.searchsorted(ts)
-    if pos >= len(idx) or (idx[pos] - ts).days > 7 or pos + 10 >= len(closes):
+    if pos >= len(idx) or (idx[pos] - ts).days > 7 or pos + n >= len(closes):
         return None
-    return float(closes.iloc[pos + 10] / closes.iloc[pos] - 1.0)
+    return float(closes.iloc[pos + n] / closes.iloc[pos] - 1.0)
+
+
+def fwd10(closes, d: str):
+    """10-trading-day forward return (None if not matured)."""
+    return fwd_n(closes, d, 10)
 
 
 def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None":
@@ -120,28 +128,33 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
     fam_rel: dict = {}                          # composite-confidence: family → [rel]
     strat_rel: dict = {}                         # composite-confidence: strategy → [rel]
     rs_hi_rel, rs_lo_rel = [], []               # composite-confidence: RS sign
+    # return matrix (specs 11): per (family|strategy|market) → horizon → [rel α]
+    ret_mkt: dict = {h: [] for h in RET_HORIZONS}
+    ret_fam: dict = {}
+    ret_strat: dict = {}
     rev3 = 0
     by_ticker: dict = {}
     for f in flips:
         by_ticker.setdefault(f["ticker"], []).append(f)
     for t, fl in by_ticker.items():
         for i, f in enumerate(fl):
-            fr = fwd10(closes.get(t), f["date"])
-            ir = fwd10(idx, f["date"])
+            fr_h = {h: fwd_n(closes.get(t), f["date"], h) for h in RET_HORIZONS}
+            ir_h = {h: fwd_n(idx, f["date"], h) for h in RET_HORIZONS}
+            fr, ir = fr_h[10], ir_h[10]
             suppressible = (i + 1 < len(fl)
                             and fl[i + 1]["to_signal"] == f["from_signal"]
                             and (date.fromisoformat(fl[i + 1]["date"])
                                  - date.fromisoformat(f["date"])).days <= 5)
             if f["to_signal"] == "BUY":
+                fam = family_of(f.get("best_strategy"))
+                strat = str(f.get("best_strategy") or "").split(" ")[0]
                 if fr is not None:
                     buy_abs.append(fr)
                     if ir is not None:
                         rel = fr - ir
                         buy_rel.append(rel)
                         (sup_buy_rel if suppressible else kept_buy_rel).append(rel)
-                        fam = family_of(f.get("best_strategy"))
                         fam_rel.setdefault(fam, []).append(rel)
-                        strat = str(f.get("best_strategy") or "").split(" ")[0]
                         if strat:
                             strat_rel.setdefault(strat, []).append(rel)
                         sgn = rs_sign(closes.get(t), f["date"])
@@ -149,6 +162,15 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
                             rs_hi_rel.append(rel)
                         elif sgn == -1:
                             rs_lo_rel.append(rel)
+                # return matrix: collect rel α at every matured horizon
+                for h in RET_HORIZONS:
+                    a, b = fr_h[h], ir_h[h]
+                    if a is not None and b is not None:
+                        rh = a - b
+                        ret_mkt[h].append(rh)
+                        ret_fam.setdefault(fam, {}).setdefault(h, []).append(rh)
+                        if strat:
+                            ret_strat.setdefault(strat, {}).setdefault(h, []).append(rh)
             elif f["to_signal"] == "SELL" and fr is not None:
                 sell_abs.append(fr)
             if suppressible:
@@ -163,6 +185,33 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
 
     family_json = json.dumps({fam: [hitrate(v), len(v)] for fam, v in fam_rel.items()})
     strategy_json = json.dumps({s: [hitrate(v), len(v)] for s, v in strat_rel.items()})
+
+    # ── return matrix (specs 11): median + mean rel-α per horizon ──
+    import statistics
+
+    def _r(x):
+        return round(float(x), 4) if x is not None else None
+
+    def _med(xs):
+        return _r(statistics.median(xs)) if xs else None
+
+    def _avg(xs):
+        return _r(sum(xs) / len(xs)) if xs else None
+
+    def _ret_cell(byh: dict) -> dict:
+        # n is the 10d (headline) sample; median/mean reported per horizon
+        return {"n": len(byh.get(10, [])),
+                "median": {f"{h}d": _med(byh.get(h, [])) for h in RET_HORIZONS},
+                "mean": {f"{h}d": _avg(byh.get(h, [])) for h in RET_HORIZONS}}
+
+    return_json = json.dumps({
+        "horizons": [f"{h}d" for h in RET_HORIZONS],
+        "market_avg": {"n": len(ret_mkt[10]),
+                       "median": {f"{h}d": _med(ret_mkt[h]) for h in RET_HORIZONS},
+                       "mean": {f"{h}d": _avg(ret_mkt[h]) for h in RET_HORIZONS}},
+        "family": {fam: _ret_cell(byh) for fam, byh in ret_fam.items()},
+        "strategy": {s: _ret_cell(byh) for s, byh in ret_strat.items()},
+    })
     return dict(
         audit_date=audit_date, market=market, window_days=window_days,
         n_buy=len(buy_abs),
@@ -181,6 +230,8 @@ def audit_market(market: str, window_days: int, audit_date: str) -> "dict | None
         market_base=hitrate(buy_rel), family_json=family_json,
         strategy_json=strategy_json,
         rs_hi_hit=hitrate(rs_hi_rel), rs_lo_hit=hitrate(rs_lo_rel),
+        # return matrix (specs 11)
+        return_json=return_json,
     )
 
 
