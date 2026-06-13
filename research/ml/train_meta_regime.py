@@ -41,10 +41,30 @@ sys.path.insert(0, os.path.join(REPO, "research", "ml"))
 from costs import INDEX_PROXY  # noqa: E402
 from evaluator import closes, fwd_ret  # noqa: E402
 from regime_tag import tag  # noqa: E402
-from train_meta import FAMILY, hist_feats, purged_folds  # noqa: E402
+from train_meta import FAMILY, hist_feats  # noqa: E402
 
 RESULTS = os.path.join(REPO, "research", "results")
 STRATS = [f"S{i}" for i in range(1, 13)]
+EMBARGO_DAYS = 28  # ~20 trading days
+
+
+def sequential_folds(dates: pd.Series, k: int = 5, embargo_days: int = EMBARGO_DAYS):
+    """Strictly-causal anchored walk-forward (fixes the purged_folds leak the
+    verification found: train ONLY on data before the test block, minus an
+    embargo). Test blocks are the last k contiguous time-slices; training is
+    the expanding history that precedes each."""
+    d = pd.to_datetime(dates).reset_index(drop=True)
+    order = d.sort_values().index.values
+    qs = np.quantile(np.arange(len(order)), np.linspace(0, 1, k + 2))
+    bounds = [order[int(q)] for q in qs]
+    emb = pd.Timedelta(days=embargo_days)
+    for i in range(1, k + 1):  # skip the first slice (pure training seed)
+        te = order[(np.arange(len(order)) >= qs[i]) & (np.arange(len(order)) < qs[i + 1])]
+        if len(te) == 0:
+            continue
+        te_start = d.iloc[te].min()
+        tr = d.index[d <= (te_start - emb)].values
+        yield tr, te
 
 
 def rs20(ticker: str, market: str, d: str) -> float:
@@ -116,7 +136,7 @@ def main() -> int:
     y = df["label"].values
     oof = pd.Series(np.nan, index=df.index)
     rows = []
-    for fold, (tr, te) in enumerate(purged_folds(df["date"]), 1):
+    for fold, (tr, te) in enumerate(sequential_folds(df["date"]), 1):
         if len(tr) < 200 or len(te) < 50:
             continue
         clf = HistGradientBoostingClassifier(
@@ -142,10 +162,12 @@ def main() -> int:
     bull_s, nbull = spread(df.regime == "bull")
     bear_s, nbear = spread(df.regime == "bear")
 
-    L = ["# Step 2 — meta-labeling across regimes", "",
+    L = ["# Step 2 — meta-labeling across regimes (causal walk-forward CV)", "",
          f"Replay-only, regime-diverse: {len(df)} BUY flips "
          f"({df.regime.value_counts().to_dict()}), {X.shape[1]} features, "
-         "purged sequential CV. Tests whether confidence top-half beats "
+         "STRICTLY-CAUSAL anchored walk-forward CV (train only on data before "
+         "each test block minus a 28d embargo — fixes the leak the "
+         "verification panel found). Tests whether confidence top-half beats "
          "bottom-half OOS in EACH regime.", "",
          f"Mean fold AUC: {np.nanmean([r['auc'] for r in rows]):.3f} "
          f"({len(rows)} folds)", "",
