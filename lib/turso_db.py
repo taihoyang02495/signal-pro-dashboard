@@ -583,6 +583,40 @@ def query_shadow_rs(ref_date, market):
     return {row[0]: row[1] for row in r.rows}
 
 
+def query_recent_reversed_flips(market, ref_date, lookback_days=9, limit=12):
+    """Recent flips that ALREADY reversed within ~3 trading days, as of
+    ref_date — the validated B3 persistence verdict surfaced for human use
+    (signal-pro-program, 2026-06-13). Pure self-join on inflection_events:
+
+      - a flip (a) is "reversed" if the same ticker produced an opposite-
+        direction flip (b) within 5 calendar days (~3 trading sessions),
+      - and that reversal already happened ON OR BEFORE ref_date — so this
+        uses NO future information (a flip whose window hasn't matured, or
+        that reverses after ref_date, simply isn't flagged).
+
+    Returns recent originating flips in [ref_date-lookback, ref_date] that
+    have since whipsawed — i.e. lines a human should DEPRIORITIZE for
+    Stage 2-4 research. Display-only; changes nothing about emission.
+    """
+    r = execute(
+        "SELECT a.date, a.ticker, a.company_name, a.from_signal, a.to_signal, "
+        "       MIN(b.date) AS reversal_date "
+        "FROM inflection_events a "
+        "JOIN inflection_events b "
+        "  ON a.ticker = b.ticker AND a.market = b.market "
+        " AND b.date > a.date AND b.to_signal <> a.to_signal "
+        " AND julianday(b.date) - julianday(a.date) <= 5 "
+        "WHERE a.market = ? "
+        "  AND a.date >= date(?, '-' || ? || ' days') AND a.date <= ? "
+        "  AND b.date <= ? "
+        "GROUP BY a.date, a.ticker "
+        "ORDER BY a.date DESC LIMIT ?",
+        [market, ref_date, int(lookback_days), ref_date, ref_date, int(limit)])
+    cols = ["flip_date", "ticker", "company_name", "from_signal",
+            "to_signal", "reversal_date"]
+    return [dict(zip(cols, row)) for row in r.rows]
+
+
 # ── Statement builders (for deferred batch execution) ────────────────────
 
 _SNAP_COLS = ("date, ticker, market, company_name, signal, close_price, market_cap, "

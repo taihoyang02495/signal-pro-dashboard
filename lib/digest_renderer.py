@@ -385,4 +385,26 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         blocks.append(f"\n#### {ticker} — {flip}{cooling}\n\n"
                       f"{render_research_block(r)}{rs_line}")
     body = header + "\n".join(table_lines) + "\n" + "\n".join(blocks) + "\n"
+
+    # Persistence check (signal-pro-program B3, surfaced live 2026-06-13):
+    # recent flips that ALREADY reversed within ~3 trading days as of
+    # ref_date — validated noise (the measured 27% KR whipsaw), shown so the
+    # human can DEPRIORITIZE them before spending Stage 2-4 research. Uses no
+    # future data (every reversal is on/before ref_date). Display-only —
+    # changes nothing about which flips are emitted or actionable.
+    reversed_flips = extras.get("recent_reversed") or []
+    if reversed_flips:
+        rl = ["\n---\n", "## ⚠ Persistence check — recent reversals", "",
+              f"_{len(reversed_flips)} recent {market} flip(s) reversed within "
+              "~3 trading days (validated whipsaw noise) — deprioritize for "
+              "Stage 2-4; the signal did not persist._", "",
+              "| Ticker | Recent flip | Reversed |", "|---|---|---|"]
+        for rv in reversed_flips:
+            name = (rv.get("company_name") or "")[:22]
+            tk = f"{rv['ticker']}" + (f" ({name})" if name else "")
+            rl.append(f"| **{tk}** | {rv.get('from_signal') or '?'} → "
+                      f"{rv.get('to_signal') or '?'} {rv.get('flip_date')} | "
+                      f"{rv.get('reversal_date')} |")
+        body = body + "\n".join(rl) + "\n"
+
     return frontmatter + body
