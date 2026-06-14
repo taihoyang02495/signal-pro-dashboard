@@ -16,3 +16,6 @@ node_modules/
 # defense in depth in case INVESTMENTS ever becomes git-tracked or someone
 # accidentally creates a .secrets/ inside the repo.
 .secrets/
+
+# Reproducible research data (re-fetchable from FINRA; keep code + result docs, not raw pulls)
+research/data/altdata/
