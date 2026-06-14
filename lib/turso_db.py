@@ -7,6 +7,7 @@ All file-based operations (locks, progress JSON) replaced with DB-backed equival
 """
 
 import os
+import sys
 import json
 import math
 import time
@@ -84,7 +85,7 @@ def _execute_pipeline(requests_list):
     token = _turso_token()
 
     payload = json.dumps({"requests": requests_list}).encode()
-    max_retries = 3
+    max_retries = 6  # survive transient multi-minute Turso outages
 
     for attempt in range(max_retries):
         try:
@@ -99,7 +100,7 @@ def _execute_pipeline(requests_list):
         except (urllib.error.URLError, socket.timeout, ConnectionResetError, OSError) as e:
             if attempt == max_retries - 1:
                 raise
-            wait = 2 ** attempt  # 1s, 2s, 4s
+            wait = min(2 ** attempt, 30)  # 1,2,4,8,16,30s — capped backoff
             time.sleep(wait)
 
     raise RuntimeError("Unreachable: retry loop exited without return or raise")
@@ -548,8 +549,12 @@ def init_db():
     ]:
         try:
             execute(_alter)
-        except Exception:
-            pass
+        except Exception as _e:
+            # Expected: "duplicate column name" when the column already exists
+            # (idempotent). Anything else (auth, network, quota) must NOT be
+            # silently swallowed — log it so a real DB failure is visible.
+            if "duplicate column" not in str(_e).lower():
+                print(f"[turso] unexpected ALTER error ({_alter}): {_e}", file=sys.stderr)
 
 
 # ── v2 shadow / weekly-audit helpers (narrowed Phase 3, 2026-06-12) ─────────

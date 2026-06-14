@@ -133,3 +133,9 @@ jobs:
               echo "${market}: digest for ${date} present — no action" >> "$GITHUB_STEP_SUMMARY"
             fi
           done < /tmp/check.txt
+          # Self-heal via re-dispatch above, but also FAIL the run so a dropped
+          # collector fire is VISIBLE (failure email), not silent.
+          if grep -q "MISSING" /tmp/check.txt; then
+            echo "::error::One or more market digests were missing — re-dispatched; failing for visibility."
+            exit 1
+          fi

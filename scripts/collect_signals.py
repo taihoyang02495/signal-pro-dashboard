@@ -733,9 +733,16 @@ def main():
         logger.info(f"=== Collection Complete: {p} processed, "
                      f"{f} failed, {i} inflections ===")
 
-        # Exit with error code if too many failures
-        if f > p * 0.5 and p > 0:
-            logger.warning(f"High failure rate: {f}/{p+f}. Exiting with code 1.")
+        # Fail loud so a broken run turns the Action RED (→ failure email),
+        # instead of silently exiting 0. Covers the total-wipeout case the old
+        # `p > 0` guard missed (e.g. Turso unreachable → 0 processed → green).
+        total = p + f
+        if p == 0:
+            logger.error(f"[{market}] NOTHING processed (p=0, f={f}) — likely data/DB "
+                         f"outage. Exiting 1.")
+            sys.exit(1)
+        if total > 0 and f > total * 0.20:
+            logger.error(f"[{market}] High failure rate: {f}/{total} ({f/total:.0%}). Exiting 1.")
             sys.exit(1)
 
     finally:

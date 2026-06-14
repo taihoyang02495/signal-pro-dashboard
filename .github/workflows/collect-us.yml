@@ -260,7 +260,10 @@ jobs:
               break
             fi
             echo "push attempt ${attempt} failed; rebase + retry..."
-            git pull --rebase --autostash origin main || true
+            # On a rebase conflict, ABORT to restore a clean tree (never push a
+            # half-rebased/conflicted state); the loop then retries cleanly.
+            git pull --rebase --autostash origin main \
+              || { echo "::warning::rebase failed (attempt ${attempt}); aborting"; git rebase --abort 2>/dev/null || true; }
             sleep $((attempt * 3))
             if [ "$attempt" = "3" ]; then
               echo "ERROR: push failed after 3 attempts" >&2
