@@ -1,0 +1,28 @@
+name: Data Freshness Check
+
+# Dead-man's-switch: fails (→ GitHub failure email) if any market's daily
+# snapshots have gone stale or thin — catching a silent collector outage that
+# the collectors' own (green) runs would otherwise hide. Read-only on Turso.
+on:
+  schedule:
+    - cron: '17 */6 * * *'   # every 6h, off-minute
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check data freshness (fails if any market stale/thin)
+        run: python scripts/freshness_check.py

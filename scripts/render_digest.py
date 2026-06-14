@@ -97,6 +97,14 @@ def main() -> int:
         logger.error(f"Turso query failed: {e}")
         return 1
 
+    # Zero rows means the snapshots simply aren't there — a collection/write
+    # failure, NOT a quiet no-flip day (a real trading day always has snapshot
+    # rows, just possibly zero flips). Fail loud so it isn't mistaken for "ok".
+    if not rows:
+        logger.error(f"[{market}] 0 snapshot rows for {ref_date} — collection/write "
+                     f"failure (a real day has rows). Exiting 1.")
+        return 1
+
     # v2 display extras (signal-pro-program, 2026-06-12): trailing hit-rate
     # confidence (B5), regime for the B12 SELL exception, per-flip RS
     # metadata (B4). Failure-isolated — a missing/erroring extras fetch
