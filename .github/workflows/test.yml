@@ -1,0 +1,29 @@
+name: Engine tests
+
+# Runs the deterministic engine regression test on every push/PR so a refactor
+# of signal_pro.py that silently changes score()/rvol_pct/backtest is caught.
+on:
+  push:
+    paths: ['lib/signal_pro.py', 'tests/**', '.github/workflows/test.yml']
+  pull_request:
+    paths: ['lib/signal_pro.py', 'tests/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install engine deps
+        run: pip install numpy pandas ta
+      - name: Run engine regression test
+        run: python tests/test_signal_pro.py
