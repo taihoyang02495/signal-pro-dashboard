@@ -26,7 +26,10 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install engine deps
-        run: pip install numpy pandas ta
+        # yfinance is required: lib/signal_pro.py imports it at module load, so
+        # `from lib.signal_pro import ...` fails without it (CI was red on a
+        # ModuleNotFoundError before any test ran).
+        run: pip install numpy pandas ta yfinance
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
       - name: Run digest signal-stats regression test
