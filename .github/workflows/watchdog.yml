@@ -83,12 +83,14 @@ jobs:
           #
           # TWO independent signals per market (re-dispatch on EITHER):
           #   1. DIGEST — expected screening_*.md present in the bridge repo.
-          #   2. DATA   — the COLLECTOR actually wrote that session's snapshots,
-          #      read from the public /api/signals/summary last_collection_*.
-          #      run_date (the source of truth). This catches the 2026-06-12
-          #      case: KR/TW collector fires were dropped and stayed stale; the
-          #      digest check alone can miss that (digest-naming / bridge-push
-          #      indirection), but a stale run_date is unambiguous.
+          #   2. DATA   — the dashboard actually holds that session's snapshots,
+          #      via the AUTHORITATIVE /api/signals/summary latest_data_dates[m]
+          #      (= MAX(date) of daily_snapshots per market). This catches the
+          #      2026-06-12 case (KR/TW fires dropped, data frozen) AND the
+          #      subtler "collector RAN but data is behind" case that a run_date
+          #      proxy misses (e.g. TW run_date=06-15 while its latest snapshot
+          #      was still 06-12). The digest check alone can miss both (digest-
+          #      naming / bridge-push indirection); a stale latest date cannot.
           python3 - <<'EOF' > /tmp/check.txt
           import datetime as dt
           import json
@@ -111,17 +113,16 @@ jobs:
               utc_hour = dt.datetime.now(dt.timezone.utc).hour
               markets = ['US'] if utc_hour >= 20 else ['TW', 'KR']
 
-          # Collector data freshness from the dashboard summary (fail-safe: a
-          # transient API blip yields 'UNKNOWN', which never triggers a
-          # re-dispatch — only an unambiguous stale run_date does).
-          last_run = {}
+          # Authoritative collector data freshness: latest_data_dates[m] is the
+          # MAX(date) of daily_snapshots per market — the same date the dashboard
+          # renders. Fail-safe: a transient API blip yields 'UNKNOWN', which
+          # never triggers a re-dispatch — only an unambiguously stale date does.
+          latest_data = {}
           try:
               req = urllib.request.Request(SUMMARY_URL, headers={'User-Agent': 'watchdog'})
               with urllib.request.urlopen(req, timeout=20) as fh:
                   s = json.load(fh)
-              for mk in CFG:
-                  lc = s.get(f'last_collection_{mk.lower()}') or {}
-                  last_run[mk] = (lc.get('run_date'), lc.get('status'))
+              latest_data = s.get('latest_data_dates') or {}
           except Exception as e:  # noqa: BLE001
               print(f"# summary fetch failed ({e}); data-freshness check skipped")
 
@@ -145,28 +146,27 @@ jobs:
                   d -= dt.timedelta(days=1)
               path = f"/tmp/handoff/screening/{pattern.format(d=d.isoformat())}"
               digest = 'OK' if os.path.exists(path) else 'MISSING'
-              rd, status = last_run.get(m, (None, None))
-              # Fresh only when the collector RAN for (at least) the expected
-              # session AND that run completed. A frozen run_date (dropped fire)
-              # or a non-completed run → STALE → re-dispatch. Missing/None →
+              latest = latest_data.get(m)  # authoritative MAX(snapshot date)
+              # Fresh only when the dashboard's latest snapshot date is at least
+              # the expected session. Behind → STALE → re-dispatch. None →
               # UNKNOWN (API blip), which never triggers a re-dispatch.
-              if rd is None:
+              if latest is None:
                   data = 'UNKNOWN'
-              elif str(rd) < d.isoformat() or (status not in (None, 'completed')):
+              elif str(latest) < d.isoformat():
                   data = 'STALE'
               else:
                   data = 'OK'
-              print(f"{m} {d.isoformat()} {digest} {data} {rd or '-'}")
+              print(f"{m} {d.isoformat()} {digest} {data} {latest or '-'}")
           EOF
 
           cat /tmp/check.txt
           rm -f /tmp/redispatched
-          while read -r market date digest data lastrun; do
+          while read -r market date digest data latest; do
             # skip comment/note lines emitted by the python block
             [ "$market" = "#" ] && continue
             reasons=""
             [ "$digest" = "MISSING" ] && reasons="digest-missing"
-            [ "$data" = "STALE" ] && reasons="${reasons:+$reasons,}data-stale(last=${lastrun})"
+            [ "$data" = "STALE" ] && reasons="${reasons:+$reasons,}data-stale(latest=${latest})"
             if [ -n "$reasons" ]; then
               wf="collect-$(echo "$market" | tr '[:upper:]' '[:lower:]').yml"
               echo "::warning::${market} ${date}: ${reasons} — re-dispatching ${wf}"
