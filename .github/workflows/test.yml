@@ -4,9 +4,11 @@ name: Engine tests
 # of signal_pro.py that silently changes score()/rvol_pct/backtest is caught.
 on:
   push:
-    paths: ['lib/signal_pro.py', 'tests/**', '.github/workflows/test.yml']
+    paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+            'tests/**', '.github/workflows/test.yml']
   pull_request:
-    paths: ['lib/signal_pro.py', 'tests/**']
+    paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+            'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -27,3 +29,5 @@ jobs:
         run: pip install numpy pandas ta
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
+      - name: Run digest signal-stats regression test
+        run: python tests/test_digest_signal_stats.py
