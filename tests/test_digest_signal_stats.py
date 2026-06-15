@@ -118,6 +118,30 @@ def test_partial_when_strategy_thin():
     print("  ✓ test_partial_when_strategy_thin")
 
 
+def test_base_fallback_matches_dashboard():
+    """market_base None + audit buy_rel_hit_10d present → base prior falls back to
+    the audit hit (mirrors compositeConf `cm.market_base ?? d.buy_rel_hit_10d`),
+    so it is PARTIAL/usable, not UNAVAILABLE."""
+    m = _model()
+    m["market_base"] = None              # model has no market base
+    m["strategy_json"] = json.dumps({})  # and no strategy cell for this flip
+    m["family_json"] = json.dumps({})    # and no family cell
+    conf = parse_signal_confidence(m)
+    row = _row("X", "BUY", "S11 VolManaged Mom", 1.0)
+    # Without fallback → UNAVAILABLE.
+    assert compute_flip_stats(row, conf, "US")["status"] == "CONFIDENCE_UNAVAILABLE"
+    # With the audit fallback (0.44) → base prior = 0.44, composite = 0.44.
+    st = compute_flip_stats(row, conf, "US", base_fallback=0.44)
+    assert st["status"] == "CONFIDENCE_PARTIAL"
+    assert abs(st["composite"] - 0.44) < 1e-9, st["composite"]
+    # And render_digest threads signal_audit's buy_rel_hit_10d through.
+    out = render_digest([row], ref_date="2026-06-12", market="US",
+                        extras={"signal_audit": {"buy_rel_hit_10d": 0.44},
+                                "signal_confidence": m})
+    assert "CONFIDENCE_PARTIAL" in out and "44%" in out
+    print("  ✓ test_base_fallback_matches_dashboard")
+
+
 def test_sell_is_buy_only_note():
     conf = parse_signal_confidence(_model())
     st = compute_flip_stats(_row("INTC", "SELL", "S1 EMA Cross+ADX", 90.1, frm="BUY"),
@@ -166,6 +190,7 @@ def main():
     test_block_has_horizons_n_alpha_and_benchmark()
     test_benchmark_per_market()
     test_partial_when_strategy_thin()
+    test_base_fallback_matches_dashboard()
     test_sell_is_buy_only_note()
     test_no_model_is_explicit_unavailable_never_blank()
     test_backward_compatible_fallback_no_key()

@@ -313,9 +313,15 @@ def _shrink(hit, n, prior):
     return (n * hit + _CONF_K * prior) / (n + _CONF_K)
 
 
-def compute_flip_stats(row: dict, conf: "dict | None", market: str) -> dict:
+def compute_flip_stats(row: dict, conf: "dict | None", market: str,
+                       base_fallback=None) -> dict:
     """All per-flip signal numbers in one place (consumed by the summary table
-    and the per-flip block). Never raises — degrades to status flags."""
+    and the per-flip block). Never raises — degrades to status flags.
+
+    base_fallback mirrors the dashboard's `base = cm.market_base ?? d.buy_rel_hit_10d`
+    (api/signals_index.py::compositeConf): when the confidence model's market_base
+    is absent, the trailing market hit-rate from signal_audit is used so the digest
+    and dashboard resolve the same base prior (no drift)."""
     fam = family_of(row.get("best_strategy"))
     sn = str(row.get("best_strategy") or "").split(" ")[0]  # 'S1'..'S12'
     out = {
@@ -334,6 +340,8 @@ def compute_flip_stats(row: dict, conf: "dict | None", market: str) -> dict:
     if not conf:
         return out
     base = conf.get("market_base")
+    if base is None:
+        base = base_fallback
     out["strat_cell"] = (conf.get("strategy") or {}).get(sn)   # [hit, n] | None
     out["fam_cell"] = (conf.get("family") or {}).get(fam)      # [hit, n] | None
     rets = conf.get("returns") or {}
@@ -395,7 +403,8 @@ def render_signal_stats_block(stats: dict, market: str) -> str:
         return (f"**Signal stats** (CONFIDENCE_UNAVAILABLE — no weekly audit for "
                 f"{market} yet)\n\n{head}\n{strength_line}\n"
                 "- *Hit rate*: n/a (signal_confidence unavailable)\n"
-                "- *Sample*: n/a\n- *Median alpha 10d*: n/a")
+                "- *Sample*: n/a (signal_confidence unavailable)\n"
+                "- *Median alpha 10d*: n/a (signal_confidence unavailable)")
 
     tot = total if total is not None else "n/a"
 
@@ -429,10 +438,11 @@ def render_signal_stats_block(stats: dict, market: str) -> str:
                 f" · 20d {_pct(fh20)} · n {fn10 if fn10 is not None else 'n/a'}"
                 f" · median α10d {_alpha(fmed)}")
 
-    lines += ["", "_hit = forward alpha vs index > 0; EB shrinkage K=12; "
-              "n = qualifying BUY signals / total n = all BUY flips in the "
-              "trailing audit window. Horizons in trading days (5d, not 4d). "
-              "Fit (in-sample) is intentionally omitted._"]
+    lines += ["", "_hit = forward alpha vs index > 0 (stock return − index "
+              "return at the same horizon); EB shrinkage K=12; n = qualifying "
+              "BUY signals at that level / total n = all BUY flips, both over the "
+              "trailing audit window (~90d). Horizons in trading days (5d, not "
+              "4d). Fit (in-sample) is intentionally omitted._"]
     return "\n".join(lines)
 
 
@@ -545,9 +555,12 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         "## Flips\n\n"
     )
     # Compute per-flip stats once (reused by the summary table + the per-flip
-    # blocks) when the caller supplied the confidence model.
-    flip_stats = ([compute_flip_stats(r, sig_conf, market) for r in flips]
-                  if emit_stats else [None] * len(flips))
+    # blocks) when the caller supplied the confidence model. The market-base
+    # fallback (signal_audit's trailing hit) keeps the base prior identical to
+    # the dashboard when the model's market_base is absent.
+    base_fallback = sig_audit.get("buy_rel_hit_10d")
+    flip_stats = ([compute_flip_stats(r, sig_conf, market, base_fallback)
+                   for r in flips] if emit_stats else [None] * len(flips))
 
     # Summary table — the two stats columns (Family, Conf) are added only on the
     # canonical path (emit_stats); the Path-G fallback keeps the original 8 cols.
