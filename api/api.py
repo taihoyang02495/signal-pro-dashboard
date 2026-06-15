@@ -660,7 +660,11 @@ def scanner_chart(tkr=None):
         if not nocache:
             cached = load_chart_cache(ticker)
             if cached:
-                return jsonify({"chart": cached, "ticker": ticker, "cached": True})
+                r = jsonify({"chart": cached, "ticker": ticker, "cached": True})
+                # Charts regenerate ~daily; a short private cache makes repeat
+                # ticker views instant. ?nocache=1 bypasses for a forced refresh.
+                r.headers["Cache-Control"] = "private, max-age=600"
+                return r
 
         # ── 2. Get inflection events for transition yellow lines ──
         lookback = int(request.args.get("lookback", 10))
@@ -713,7 +717,9 @@ def scanner_chart(tkr=None):
         except Exception:
             pass  # Cache save failure is non-critical
 
-        return jsonify({"chart": chart_b64, "ticker": ticker, "cached": False})
+        r = jsonify({"chart": chart_b64, "ticker": ticker, "cached": False})
+        r.headers["Cache-Control"] = "private, max-age=600"
+        return r
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
