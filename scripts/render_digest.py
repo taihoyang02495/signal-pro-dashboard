@@ -112,8 +112,14 @@ def main() -> int:
     extras = {}
     try:
         from lib.turso_db import (query_latest_signal_audit,
+                                  query_latest_signal_confidence,
                                   query_recent_reversed_flips, query_shadow_rs)
         extras["signal_audit"] = query_latest_signal_audit(market)
+        # Per-flip signal-quality stats block (2026-06-14): the per-market
+        # confidence model (hit rates, return matrix, n) the digest_renderer
+        # reads to emit family/hit/n/alpha per flip. Key present (even if None)
+        # → renderer emits an explicit availability status, never a blank.
+        extras["signal_confidence"] = query_latest_signal_confidence(market)
         extras["shadow_rs"] = query_shadow_rs(ref_date, market)
         # Persistence callout: only markets with a real whipsaw problem get
         # it (US ~5% rarely triggers; KR/TW do the work). Render-time

@@ -40,8 +40,11 @@ History:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Iterable
+
+from lib.selection import INDEX_PROXY, family_of
 
 
 def resolve_us_trading_day(input_date_str: "str | None" = None) -> str:
@@ -251,6 +254,198 @@ def render_research_block(row: dict) -> str:
     return "\n".join(lines)
 
 
+# ── Per-flip signal-quality stats (MESSAGE_to_code_flip_stats_columns,
+#    2026-06-14) ────────────────────────────────────────────────────────────
+# Emits the Confidence/Return stats behind the 2026-06-13 per-flip dashboard
+# upgrade into the staging proposal Cowork reads. Source: the per-market
+# signal_confidence row (one row reused for all flips), passed in via
+# extras["signal_confidence"]. Definitions, verified against the producers:
+#   • hit_Nd  = fraction of historical BUY signals whose N-trading-day forward
+#     ALPHA (stock return − index return) > 0. Horizons 5/10/20d — there is NO
+#     4d horizon in the engine (the spec's "4d" is a doc error; we emit 5d).
+#   • Confidence = EB-shrunk hit, blended strategy→family→market (K=12), exactly
+#     as api/signals_index.py::compositeConf computes the dashboard column.
+#   • n = qualifying BUY signals at that level in the trailing window;
+#     total_n = n_buy = all BUY flips in that market's window.
+#   • median alpha 10d = median forward 10d alpha vs the market index
+#     (US ^GSPC, KR ^KS11, TW ^TWII).
+# Fit (in-sample CAGR) is deliberately NOT surfaced here (per the request).
+_STRAT_NAME = {
+    "S1": "EMA Cross+ADX", "S2": "Dual Momentum", "S3": "EMA Stack+Volume",
+    "S4": "RSI+Bollinger", "S5": "WillR+StochRSI", "S6": "Deep Pullback",
+    "S7": "OBV+MACD", "S8": "Vol Breakout", "S9": "Regime Switch",
+    "S10": "Four-Factor", "S11": "VolManaged Mom", "S12": "Acad Mom+VolScale",
+}
+_CONF_K = 12.0  # EB shrinkage strength — matches weekly_audit + dashboard.
+
+
+def parse_signal_confidence(conf_raw: "dict | None") -> "dict | None":
+    """Decode a lib.turso_db.query_latest_signal_confidence(market) row into a
+    ready dict {market_base, n_buy, family:{key:[hit,n]}, strategy:{...},
+    returns:{...}}; JSON strings parsed once. None if there is no model."""
+    if not conf_raw:
+        return None
+
+    def _loads(x):
+        if not x:
+            return {}
+        if isinstance(x, (dict, list)):
+            return x
+        try:
+            return json.loads(x)
+        except (ValueError, TypeError):
+            return {}
+
+    return {
+        "market_base": conf_raw.get("market_base"),
+        "n_buy": conf_raw.get("n_buy"),
+        "family": _loads(conf_raw.get("family_json")),
+        "strategy": _loads(conf_raw.get("strategy_json")),
+        "returns": _loads(conf_raw.get("return_json")),
+    }
+
+
+def _shrink(hit, n, prior):
+    """EB blend toward a prior: (n·hit + K·prior)/(n+K). Mirrors the dashboard's
+    shrink() and confidence_granularity.py."""
+    if hit is None or n is None or prior is None:
+        return prior
+    return (n * hit + _CONF_K * prior) / (n + _CONF_K)
+
+
+def compute_flip_stats(row: dict, conf: "dict | None", market: str,
+                       base_fallback=None) -> dict:
+    """All per-flip signal numbers in one place (consumed by the summary table
+    and the per-flip block). Never raises — degrades to status flags.
+
+    base_fallback mirrors the dashboard's `base = cm.market_base ?? d.buy_rel_hit_10d`
+    (api/signals_index.py::compositeConf): when the confidence model's market_base
+    is absent, the trailing market hit-rate from signal_audit is used so the digest
+    and dashboard resolve the same base prior (no drift)."""
+    fam = family_of(row.get("best_strategy"))
+    sn = str(row.get("best_strategy") or "").split(" ")[0]  # 'S1'..'S12'
+    out = {
+        "fam": fam, "sn": sn, "sname": _STRAT_NAME.get(sn, sn or "—"),
+        "bench": INDEX_PROXY.get((market or "").upper(), "index"),
+        "score": row.get("score"),
+        "is_sell": row.get("flip_to") == "SELL",
+        "composite": None, "status": "CONFIDENCE_UNAVAILABLE",
+        "strat_cell": None, "fam_cell": None,
+        "ret_strat": None, "ret_fam": None, "ret_mkt": None,
+        "total": (conf or {}).get("n_buy"),
+    }
+    if out["is_sell"]:
+        out["status"] = "MOMENTUM_COOLING"
+        return out
+    if not conf:
+        return out
+    base = conf.get("market_base")
+    if base is None:
+        base = base_fallback
+    out["strat_cell"] = (conf.get("strategy") or {}).get(sn)   # [hit, n] | None
+    out["fam_cell"] = (conf.get("family") or {}).get(fam)      # [hit, n] | None
+    rets = conf.get("returns") or {}
+    out["ret_strat"] = (rets.get("strategy") or {}).get(sn)
+    out["ret_fam"] = (rets.get("family") or {}).get(fam)
+    out["ret_mkt"] = rets.get("market_avg")
+    fc, sc = out["fam_cell"], out["strat_cell"]
+    fam_shrunk = _shrink(fc[0], fc[1], base) if fc and fc[0] is not None else base
+    out["composite"] = (_shrink(sc[0], sc[1], fam_shrunk)
+                        if sc and sc[0] is not None else fam_shrunk)
+    out["status"] = ("CONFIDENCE_OK" if (sc and sc[0] is not None)
+                     else "CONFIDENCE_PARTIAL" if base is not None
+                     else "CONFIDENCE_UNAVAILABLE")
+    return out
+
+
+def _pct(x):
+    return f"{x * 100:.0f}%" if isinstance(x, (int, float)) else "n/a"
+
+
+def _alpha(x):
+    return f"{x * 100:+.1f}%" if isinstance(x, (int, float)) else "n/a"
+
+
+def _hz_hits(ret_cell, cell):
+    """(hit5, hit10, hit20, n10) for a level — ret_cell carries per-horizon hit,
+    older schema (cell=[hit,n]) carries only the 10d hit."""
+    if ret_cell:
+        h = ret_cell.get("hit") or {}
+        nh = ret_cell.get("nh") or {}
+        n10 = nh.get("10d")
+        if n10 is None and cell:
+            n10 = cell[1]
+        return h.get("5d"), h.get("10d"), h.get("20d"), n10
+    if cell and cell[0] is not None:
+        return None, cell[0], None, cell[1]
+    return None, None, None, None
+
+
+def render_signal_stats_block(stats: dict, market: str) -> str:
+    """Human-readable + grep-able per-flip stats block — the Cowork-parseable
+    source for the 16-column flip view. Field names mirror the requested format
+    (Strategy family / Signal strength / Hit rate / Sample / Median alpha 10d).
+    The headline Hit/Sample/Median use the most specific level with data
+    (strategy → family → market); a family-context line is added when the
+    headline is strategy-level. Stats come from compute_flip_stats()."""
+    fam, sn, sname = stats["fam"], stats["sn"], stats["sname"]
+    bench, total = stats["bench"], stats["total"]
+    score = stats["score"]
+    strength = f"{float(score):.1f}" if isinstance(score, (int, float)) else "n/a"
+    head = f"- *Strategy family*: {fam} ({sn} {sname})"
+    strength_line = f"- *Signal strength (score)*: {strength}"
+
+    if stats["status"] == "MOMENTUM_COOLING":
+        return ("**Signal stats** (momentum-cooling flip)\n\n"
+                f"{head}\n{strength_line}\n"
+                "- *Hit rate / median alpha*: n/a (computed for BUY signals only)")
+    if stats["status"] == "CONFIDENCE_UNAVAILABLE":
+        return (f"**Signal stats** (CONFIDENCE_UNAVAILABLE — no weekly audit for "
+                f"{market} yet)\n\n{head}\n{strength_line}\n"
+                "- *Hit rate*: n/a (signal_confidence unavailable)\n"
+                "- *Sample*: n/a (signal_confidence unavailable)\n"
+                "- *Median alpha 10d*: n/a (signal_confidence unavailable)")
+
+    tot = total if total is not None else "n/a"
+
+    # Pick the most specific level that has data for the headline lines.
+    if stats["strat_cell"] and stats["strat_cell"][0] is not None:
+        lvl, cell, ret = f"strategy {sn}", stats["strat_cell"], stats["ret_strat"]
+    elif (stats["fam_cell"] and stats["fam_cell"][0] is not None) or stats["ret_fam"]:
+        lvl, cell, ret = f"family {fam}", stats["fam_cell"], stats["ret_fam"]
+    else:
+        lvl, cell, ret = "market avg", None, stats["ret_mkt"]
+    h5, h10, h20, n10 = _hz_hits(ret, cell)
+    med10 = (ret.get("median") or {}).get("10d") if ret else None
+
+    lines = [
+        f"**Signal stats** ({stats['status']})", "", head, strength_line,
+        f"- *Confidence (composite, EB-shrunk @10d)*: {_pct(stats['composite'])}",
+        f"- *Hit rate*: 5d {_pct(h5)} · 10d {_pct(h10)} · 20d {_pct(h20)}   ({lvl})",
+        f"- *Sample*: n {n10 if n10 is not None else 'n/a'} / total n {tot}   ({lvl})",
+        f"- *Median alpha 10d*: {_alpha(med10)} (vs {bench})   ({lvl})",
+    ]
+
+    # Family-context line when the headline is strategy-level (the user also
+    # wanted family confidence + n alongside the champion strategy).
+    if lvl.startswith("strategy"):
+        fh5, fh10, fh20, fn10 = _hz_hits(stats["ret_fam"], stats["fam_cell"])
+        if fh10 is not None or fn10 is not None:
+            fmed = (stats["ret_fam"].get("median") or {}).get("10d") \
+                if stats["ret_fam"] else None
+            lines.append(
+                f"- *Family ({fam}) context*: hit 5d {_pct(fh5)} · 10d {_pct(fh10)}"
+                f" · 20d {_pct(fh20)} · n {fn10 if fn10 is not None else 'n/a'}"
+                f" · median α10d {_alpha(fmed)}")
+
+    lines += ["", "_hit = forward alpha vs index > 0 (stock return − index "
+              "return at the same horizon); EB shrinkage K=12; n = qualifying "
+              "BUY signals at that level / total n = all BUY flips, both over the "
+              "trailing audit window (~90d). Horizons in trading days (5d, not "
+              "4d). Fit (in-sample) is intentionally omitted._"]
+    return "\n".join(lines)
+
+
 def render_digest(rows: Iterable[dict], ref_date: str, market: str,
                   extras: "dict | None" = None) -> str:
     """Render the full digest (frontmatter + body) for the given snapshot rows.
@@ -277,6 +472,12 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
     extras = extras or {}
     sig_audit = extras.get("signal_audit") or {}
     shadow_rs = extras.get("shadow_rs") or {}
+    # Per-flip signal stats (2026-06-14). Only emitted when the caller supplies
+    # the key, so the Path-G fallback (which passes no extras) is unaffected.
+    # Key present but None (audit not yet run) → an explicit "unavailable" block,
+    # never a silent blank.
+    emit_stats = "signal_confidence" in extras
+    sig_conf = parse_signal_confidence(extras.get("signal_confidence"))
 
     flips = [
         r for r in rows
@@ -353,11 +554,24 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         "---\n\n"
         "## Flips\n\n"
     )
+    # Compute per-flip stats once (reused by the summary table + the per-flip
+    # blocks) when the caller supplied the confidence model. The market-base
+    # fallback (signal_audit's trailing hit) keeps the base prior identical to
+    # the dashboard when the model's market_base is absent.
+    base_fallback = sig_audit.get("buy_rel_hit_10d")
+    flip_stats = ([compute_flip_stats(r, sig_conf, market, base_fallback)
+                   for r in flips] if emit_stats else [None] * len(flips))
+
+    # Summary table — the two stats columns (Family, Conf) are added only on the
+    # canonical path (emit_stats); the Path-G fallback keeps the original 8 cols.
+    extra_hdr = " Family | Conf |" if emit_stats else ""
+    extra_sep = "---|---:|" if emit_stats else ""
     table_lines = [
-        "| Ticker | Name | Flip | Date | Price | Mkt Cap | Strategy | Score |",
-        "|---|---|---|---|---:|---:|---|---:|",
+        "| Ticker | Name | Flip | Date | Price | Mkt Cap | Strategy | Score |"
+        + extra_hdr,
+        "|---|---|---|---|---:|---:|---|---:|" + extra_sep,
     ]
-    for r in flips:
+    for i, r in enumerate(flips):
         ticker = r["ticker"]
         name = (r.get("company_name") or "")[:28]
         flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
@@ -366,12 +580,17 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         mcap = _fmt_mcap(r.get("market_cap"), market)
         strat = r.get("best_strategy") or "—"
         score = _fmt_num(r.get("score"), 1)
+        extra_cell = ""
+        if emit_stats:
+            st = flip_stats[i]
+            conf_disp = "—" if st["is_sell"] else _pct(st["composite"])
+            extra_cell = f" {st['fam']} | {conf_disp} |"
         table_lines.append(
             f"| **{ticker}** | {name} | {flip} | {fdate} | "
-            f"{price} | {mcap} | {strat} | {score} |"
+            f"{price} | {mcap} | {strat} | {score} |" + extra_cell
         )
     blocks = []
-    for r in flips:
+    for i, r in enumerate(flips):
         ticker = r["ticker"]
         flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
         # B12: SELL flips are momentum-exhaustion exits, not decline
@@ -382,8 +601,16 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         rs = shadow_rs.get(ticker)
         rs_line = (f"\n- *RS vs index (20d)*: {rs:+.1%}"
                    if isinstance(rs, (int, float)) else "")
+        stats_block = ""
+        if emit_stats:
+            try:
+                stats_block = "\n\n" + render_signal_stats_block(
+                    flip_stats[i], market)
+            except Exception:  # noqa: BLE001 — never let stats break the digest
+                stats_block = ("\n\n**Signal stats**: CONFIDENCE_UNAVAILABLE "
+                               "(render error)")
         blocks.append(f"\n#### {ticker} — {flip}{cooling}\n\n"
-                      f"{render_research_block(r)}{rs_line}")
+                      f"{render_research_block(r)}{rs_line}{stats_block}")
     body = header + "\n".join(table_lines) + "\n" + "\n".join(blocks) + "\n"
 
     # Persistence check (signal-pro-program B3, surfaced live 2026-06-13):
