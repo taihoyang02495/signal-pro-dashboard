@@ -26,7 +26,11 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install engine deps
-        run: pip install numpy pandas ta
+        # lib/signal_pro.py imports yfinance, matplotlib, seaborn and ta at
+        # module load, so `from lib.signal_pro import ...` needs ALL of them
+        # present — otherwise the import raises ModuleNotFoundError and the test
+        # is red before any assertion runs (the original failure mode).
+        run: pip install numpy pandas ta yfinance matplotlib seaborn
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
       - name: Run digest signal-stats regression test

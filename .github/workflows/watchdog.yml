@@ -69,7 +69,7 @@ jobs:
           GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" \
             git clone --depth=1 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
 
-      - name: Check expected digests and re-dispatch missing collectors
+      - name: Check expected digests + collector data, re-dispatch laggards
         env:
           GH_TOKEN: ${{ github.token }}
           MARKETS_INPUT: ${{ inputs.markets }}
@@ -80,9 +80,20 @@ jobs:
           # on that market's calendar as of "now" in its home timezone — same
           # walk-back semantics as lib.digest_renderer.resolve_*_trading_day,
           # standalone here so the watchdog needs no repo checkout / Turso).
+          #
+          # TWO independent signals per market (re-dispatch on EITHER):
+          #   1. DIGEST — expected screening_*.md present in the bridge repo.
+          #   2. DATA   — the COLLECTOR actually wrote that session's snapshots,
+          #      read from the public /api/signals/summary last_collection_*.
+          #      run_date (the source of truth). This catches the 2026-06-12
+          #      case: KR/TW collector fires were dropped and stayed stale; the
+          #      digest check alone can miss that (digest-naming / bridge-push
+          #      indirection), but a stale run_date is unambiguous.
           python3 - <<'EOF' > /tmp/check.txt
           import datetime as dt
+          import json
           import os
+          import urllib.request
           import zoneinfo
 
           import exchange_calendars as xcals
@@ -92,12 +103,27 @@ jobs:
               'TW': ('XTAI', 'Asia/Taipei',      'screening_tw_{d}.md'),
               'KR': ('XKRX', 'Asia/Seoul',       'screening_kr_{d}.md'),
           }
+          SUMMARY_URL = "https://signal-pro-dashboard.vercel.app/api/signals/summary"
 
           markets = os.environ.get('MARKETS_INPUT', '').split()
           if not markets:
               # 23:53 UTC fire → US window; 11:53 UTC fire → TW+KR window.
               utc_hour = dt.datetime.now(dt.timezone.utc).hour
               markets = ['US'] if utc_hour >= 20 else ['TW', 'KR']
+
+          # Collector data freshness from the dashboard summary (fail-safe: a
+          # transient API blip yields 'UNKNOWN', which never triggers a
+          # re-dispatch — only an unambiguous stale run_date does).
+          last_run = {}
+          try:
+              req = urllib.request.Request(SUMMARY_URL, headers={'User-Agent': 'watchdog'})
+              with urllib.request.urlopen(req, timeout=20) as fh:
+                  s = json.load(fh)
+              for mk in CFG:
+                  lc = s.get(f'last_collection_{mk.lower()}') or {}
+                  last_run[mk] = (lc.get('run_date'), lc.get('status'))
+          except Exception as e:  # noqa: BLE001
+              print(f"# summary fetch failed ({e}); data-freshness check skipped")
 
           # Expected session = most recent session whose CLOSE is at least
           # 2h in the past. The close-passed guard matters only for manual
@@ -118,24 +144,42 @@ jobs:
               ):
                   d -= dt.timedelta(days=1)
               path = f"/tmp/handoff/screening/{pattern.format(d=d.isoformat())}"
-              status = 'OK' if os.path.exists(path) else 'MISSING'
-              print(f"{m} {d.isoformat()} {status}")
+              digest = 'OK' if os.path.exists(path) else 'MISSING'
+              rd, status = last_run.get(m, (None, None))
+              # Fresh only when the collector RAN for (at least) the expected
+              # session AND that run completed. A frozen run_date (dropped fire)
+              # or a non-completed run → STALE → re-dispatch. Missing/None →
+              # UNKNOWN (API blip), which never triggers a re-dispatch.
+              if rd is None:
+                  data = 'UNKNOWN'
+              elif str(rd) < d.isoformat() or (status not in (None, 'completed')):
+                  data = 'STALE'
+              else:
+                  data = 'OK'
+              print(f"{m} {d.isoformat()} {digest} {data} {rd or '-'}")
           EOF
 
           cat /tmp/check.txt
-          while read -r market date status; do
-            if [ "$status" = "MISSING" ]; then
+          rm -f /tmp/redispatched
+          while read -r market date digest data lastrun; do
+            # skip comment/note lines emitted by the python block
+            [ "$market" = "#" ] && continue
+            reasons=""
+            [ "$digest" = "MISSING" ] && reasons="digest-missing"
+            [ "$data" = "STALE" ] && reasons="${reasons:+$reasons,}data-stale(last=${lastrun})"
+            if [ -n "$reasons" ]; then
               wf="collect-$(echo "$market" | tr '[:upper:]' '[:lower:]').yml"
-              echo "::warning::${market} digest for ${date} missing from bridge — re-dispatching ${wf}"
+              echo "::warning::${market} ${date}: ${reasons} — re-dispatching ${wf}"
               gh workflow run "$wf" -R "$GITHUB_REPOSITORY"
-              echo "${market}: re-dispatched ${wf}" >> "$GITHUB_STEP_SUMMARY"
+              echo "${market}: re-dispatched ${wf} (${reasons})" >> "$GITHUB_STEP_SUMMARY"
+              echo "$market" >> /tmp/redispatched
             else
-              echo "${market}: digest for ${date} present — no action" >> "$GITHUB_STEP_SUMMARY"
+              echo "${market}: digest + collector data fresh for ${date} — no action" >> "$GITHUB_STEP_SUMMARY"
             fi
           done < /tmp/check.txt
-          # Self-heal via re-dispatch above, but also FAIL the run so a dropped
-          # collector fire is VISIBLE (failure email), not silent.
-          if grep -q "MISSING" /tmp/check.txt; then
-            echo "::error::One or more market digests were missing — re-dispatched; failing for visibility."
+          # Self-heal via re-dispatch above, but also FAIL the run so a dropped/
+          # stale collector fire is VISIBLE (failure email), not silent.
+          if [ -f /tmp/redispatched ]; then
+            echo "::error::Market(s) had a missing digest or stale collector data — re-dispatched; failing for visibility."
             exit 1
           fi
