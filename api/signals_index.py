@@ -1060,11 +1060,15 @@ function renderSignalPerf() {
     renderStrategyReliability();
     renderReturnMatrix();
 
-    // Regime pill (use US as the headline market; falls back to any available)
-    const rg = (perfByMarket.US || perfByMarket.KR || perfByMarket.TW || {}).regime;
+    // Regime pill — reflect the SELECTED market (not always US). For ALL, use
+    // the US headline, falling back to any available market.
+    const selMkt = document.getElementById('f-market').value;
+    const rgSrc = (selMkt !== 'ALL' && perfByMarket[selMkt]) ? perfByMarket[selMkt]
+                  : (perfByMarket.US || perfByMarket.KR || perfByMarket.TW || {});
+    const rg = rgSrc.regime;
     const pill = document.getElementById('regime-pill');
     if (rg) {
-        pill.textContent = 'regime: ' + rg;
+        pill.textContent = (selMkt !== 'ALL' ? selMkt + ' ' : '') + 'regime: ' + rg;
         pill.className = 'regime-pill' + (rg === 'bear' ? ' bear' : '');
         pill.style.display = '';
     } else { pill.style.display = 'none'; }
