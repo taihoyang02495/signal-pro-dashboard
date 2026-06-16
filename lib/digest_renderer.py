@@ -366,6 +366,20 @@ def _alpha(x):
     return f"{x * 100:+.1f}%" if isinstance(x, (int, float)) else "n/a"
 
 
+def _fmt_score(score, verbose=False):
+    """Engine score (a.k.a. 'signal strength'), bounded for DISPLAY only — the
+    raw engine score is never changed. Small-cap KR/TW backtests can blow up the
+    in-sample-CAGR term to absurd values (observed 126,824 on a .TW name);
+    legitimate scores sit well under ~300, so a value over 500 is an in-sample
+    artifact, not strength. Cap the display at 500 (mirrors the dashboard's Fit
+    bound) so the stats block isn't misleading."""
+    if not isinstance(score, (int, float)) or score != score:  # None / NaN
+        return "n/a"
+    if score > 500:
+        return "500+ (in-sample blow-up — capped)" if verbose else "500+"
+    return f"{score:.1f}"
+
+
 def _hz_hits(ret_cell, cell):
     """(hit5, hit10, hit20, n10) for a level — ret_cell carries per-horizon hit,
     older schema (cell=[hit,n]) carries only the 10d hit."""
@@ -390,8 +404,7 @@ def render_signal_stats_block(stats: dict, market: str) -> str:
     headline is strategy-level. Stats come from compute_flip_stats()."""
     fam, sn, sname = stats["fam"], stats["sn"], stats["sname"]
     bench, total = stats["bench"], stats["total"]
-    score = stats["score"]
-    strength = f"{float(score):.1f}" if isinstance(score, (int, float)) else "n/a"
+    strength = _fmt_score(stats["score"], verbose=True)
     head = f"- *Strategy family*: {fam} ({sn} {sname})"
     strength_line = f"- *Signal strength (score)*: {strength}"
 
@@ -579,7 +592,7 @@ def render_digest(rows: Iterable[dict], ref_date: str, market: str,
         price = _fmt_price(r.get("close_price"), market)
         mcap = _fmt_mcap(r.get("market_cap"), market)
         strat = r.get("best_strategy") or "—"
-        score = _fmt_num(r.get("score"), 1)
+        score = _fmt_score(r.get("score"))
         extra_cell = ""
         if emit_stats:
             st = flip_stats[i]

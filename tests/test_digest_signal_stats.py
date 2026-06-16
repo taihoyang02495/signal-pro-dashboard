@@ -142,6 +142,19 @@ def test_base_fallback_matches_dashboard():
     print("  ✓ test_base_fallback_matches_dashboard")
 
 
+def test_score_display_bounded():
+    """Engine score is capped for DISPLAY at 500 — KR/TW small-cap backtests
+    blow up the in-sample-CAGR term (observed 126,824); the raw score is
+    unchanged but the block must not show a misleading value."""
+    conf = parse_signal_confidence(_model())
+    normal = compute_flip_stats(_row("X", "BUY", "S11 VolManaged Mom", 176.8), conf, "US")
+    assert "Signal strength (score)*: 176.8" in render_signal_stats_block(normal, "US")
+    blow = compute_flip_stats(_row("Y", "BUY", "S11 VolManaged Mom", 126824.3), conf, "TW")
+    b = render_signal_stats_block(blow, "TW")
+    assert "126824" not in b and "500+" in b, b
+    print("  ✓ test_score_display_bounded")
+
+
 def test_sell_is_buy_only_note():
     conf = parse_signal_confidence(_model())
     st = compute_flip_stats(_row("INTC", "SELL", "S1 EMA Cross+ADX", 90.1, frm="BUY"),
@@ -191,6 +204,7 @@ def main():
     test_benchmark_per_market()
     test_partial_when_strategy_thin()
     test_base_fallback_matches_dashboard()
+    test_score_display_bounded()
     test_sell_is_buy_only_note()
     test_no_model_is_explicit_unavailable_never_blank()
     test_backward_compatible_fallback_no_key()
