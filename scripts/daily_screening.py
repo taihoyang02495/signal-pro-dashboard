@@ -96,7 +96,30 @@ def _load_env() -> None:
 
 _load_env()
 
-from lib.turso_db import query_available_dates, query_snapshots_with_flips  # noqa: E402
+from lib.turso_db import (  # noqa: E402
+    query_available_dates,
+    query_latest_signal_audit,
+    query_latest_signal_confidence,
+    query_snapshots_with_flips,
+)
+
+# Per-flip signal-quality stats (Confidence / hit 5-10-20d / n / median alpha)
+# — the SAME block the cloud staging proposal emits (lib.digest_renderer), so
+# the local digest/proposal reach parity. Optional import (pure stdlib +
+# lib.selection, no yfinance) wrapped defensively so it can never abort the
+# digest; when unavailable the per-flip stats block is simply omitted.
+try:
+    from lib.digest_renderer import (  # noqa: E402
+        compute_flip_stats,
+        parse_signal_confidence,
+        render_signal_stats_block,
+    )
+
+    _STATS_AVAILABLE = True
+    _STATS_IMPORT_ERROR = None
+except Exception as _se:  # noqa: BLE001
+    _STATS_AVAILABLE = False
+    _STATS_IMPORT_ERROR = str(_se)
 
 # Research module (screening_v2). Lazy/optional import: a missing yfinance
 # or anthropic package, or a broken cache dir, must NOT abort the digest.
@@ -247,28 +270,47 @@ def render_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render_section(rows: list[dict], research_by_ticker: dict[str, dict]) -> str:
-    """Render one bucket's section: scan table + per-ticker research blocks.
+def render_section(
+    rows: list[dict],
+    research_by_ticker: dict[str, dict],
+    stats_ctx: dict | None = None,
+) -> str:
+    """Render one bucket's section: scan table + per-flip blocks.
 
-    The scan table goes first (5-second triage). Below it, each ticker
-    gets its own subsection with the research block for deeper context.
-    Research blocks are skipped if research_by_ticker is empty (--no-research).
+    The scan table goes first (5-second triage). Below it, each flip gets a
+    subsection with its preliminary research block (when available) AND the
+    per-flip Signal stats block (Confidence / hit 5-10-20d / n / median alpha
+    — the same block the cloud staging proposal emits), when the
+    signal_confidence model is available via stats_ctx. The stats block is
+    independent of research, so it shows even when research is unavailable.
+    Falls back to just the table when neither is available.
     """
     table = render_table(rows)
-    if not rows or not research_by_ticker:
+    have_research = bool(research_by_ticker)
+    have_stats = bool(stats_ctx and stats_ctx.get("conf") is not None)
+    if not rows or (not have_research and not have_stats):
         return table
 
     parts = [table, ""]
     for r in rows:
         ticker = r["ticker"]
         flip = f"{r.get('flip_from') or '?'} → {r.get('flip_to') or '?'}"
-        research = research_by_ticker.get(ticker)
-        if not research:
-            continue
         parts.append("")
         parts.append(f"#### {ticker} — {flip}")
         parts.append("")
-        parts.append(render_block(research))
+        research = research_by_ticker.get(ticker) if have_research else None
+        if research:
+            parts.append(render_block(research))
+        if have_stats:
+            try:
+                st = compute_flip_stats(
+                    r, stats_ctx["conf"], stats_ctx["market"], stats_ctx.get("base")
+                )
+                if research:
+                    parts.append("")
+                parts.append(render_signal_stats_block(st, stats_ctx["market"]))
+            except Exception:  # noqa: BLE001 — stats must never break the digest
+                pass
     return "\n".join(parts)
 
 
@@ -289,6 +331,7 @@ def render_digest(
     buckets: dict,
     total_flips: int,
     research_by_ticker: dict[str, dict],
+    stats_ctx: dict | None = None,
 ) -> str:
     return f"""# Daily Screening — {ref_date}
 
@@ -302,15 +345,15 @@ _Generated {run_date} by signal-pro-dashboard · market: US · flip window: 1 bu
 
 ## Your positions
 
-{render_section(buckets['current'], research_by_ticker)}
+{render_section(buckets['current'], research_by_ticker, stats_ctx)}
 
 ## Previously held
 
-{render_section(buckets['prev'], research_by_ticker)}
+{render_section(buckets['prev'], research_by_ticker, stats_ctx)}
 
 ## New names to consider
 
-{render_section(buckets['new'], research_by_ticker)}
+{render_section(buckets['new'], research_by_ticker, stats_ctx)}
 """
 
 
@@ -320,6 +363,7 @@ def render_proposal(
     buckets: dict,
     total_flips: int,
     research_by_ticker: dict[str, dict],
+    stats_ctx: dict | None = None,
 ) -> str:
     n_current = len(buckets["current"])
     n_prev = len(buckets["prev"])
@@ -344,15 +388,15 @@ This is **read-only research** — no auto-edits to the Pre-Trade Checklist. Rev
 
 ### Your positions
 
-{render_section(buckets['current'], research_by_ticker)}
+{render_section(buckets['current'], research_by_ticker, stats_ctx)}
 
 ### Previously held
 
-{render_section(buckets['prev'], research_by_ticker)}
+{render_section(buckets['prev'], research_by_ticker, stats_ctx)}
 
 ### New names to consider
 
-{render_section(buckets['new'], research_by_ticker)}
+{render_section(buckets['new'], research_by_ticker, stats_ctx)}
 
 ## Hardest interpretation
 
@@ -454,13 +498,37 @@ def main() -> int:
             file=sys.stderr,
         )
 
+    # Per-flip signal-quality stats context (parity with the cloud staging
+    # proposal): the per-market signal_confidence model + the market-base
+    # fallback, fetched once and reused for every flip. Best-effort — a fetch
+    # failure leaves stats_ctx None and the digest renders without the block.
+    stats_ctx = None
+    if _STATS_AVAILABLE:
+        try:
+            sig_conf = parse_signal_confidence(query_latest_signal_confidence(MARKET))
+            if sig_conf is not None:
+                audit = query_latest_signal_audit(MARKET) or {}
+                stats_ctx = {
+                    "conf": sig_conf,
+                    "market": MARKET,
+                    "base": audit.get("buy_rel_hit_10d"),
+                }
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] signal-stats fetch failed: {e}", file=sys.stderr)
+    elif not _STATS_AVAILABLE:
+        print(
+            f"[warn] signal-stats renderer unavailable ({_STATS_IMPORT_ERROR}); "
+            f"digest renders without the per-flip stats block",
+            file=sys.stderr,
+        )
+
     digest_md = render_digest(
-        ref_date, run_date, buckets, total_flips, research_by_ticker
+        ref_date, run_date, buckets, total_flips, research_by_ticker, stats_ctx
     )
     actionable = buckets["current"] or buckets["prev"] or buckets["new"]
     proposal_md = (
         render_proposal(
-            ref_date, run_date, buckets, total_flips, research_by_ticker
+            ref_date, run_date, buckets, total_flips, research_by_ticker, stats_ctx
         )
         if actionable
         else None
