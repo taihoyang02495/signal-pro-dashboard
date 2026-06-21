@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "Signal Pro Dashboard",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "set -a && source research/data/.env.turso && set +a && research/data/venv/bin/python dev_server.py --port 3000"],
+      "port": 3000
+    }
+  ]
+}

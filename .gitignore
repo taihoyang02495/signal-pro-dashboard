@@ -19,3 +19,6 @@ node_modules/
 
 # Reproducible research data (re-fetchable from FINRA; keep code + result docs, not raw pulls)
 research/data/altdata/
+
+# Private portfolio performance data — keep LOCAL only (never commit)
+tests/fixtures/perf_*.csv
