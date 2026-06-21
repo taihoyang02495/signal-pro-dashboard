@@ -35,12 +35,13 @@ import argparse
 import csv
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 
 TRADING_DAYS = 252
+TRAIL_DAYS = 63  # ~3 trading months — the "rolling"/recent-exposure window
 RF_TICKER = "^IRX"  # 13-week T-bill yield (annualized %, the PA rf source)
 BENCHMARKS = {"SPY": "SPY", "QQQ": "QQQ", "ACWI": "ACWI"}  # total-return (Adj Close)
 
@@ -175,12 +176,19 @@ def compute_metrics(dates, port, benches: dict, rf_annual: float) -> dict:
         b = np.asarray(b, float)
         bench_ex = b - rf_daily
         reg = _ols(port_ex, bench_ex)
+        # Trailing-window (recent) beta/alpha — the "rolling" exposure trend:
+        # is market sensitivity rising or falling vs the full-period estimate?
+        w = min(TRAIL_DAYS, n)
+        treg = _ols(port_ex[-w:], bench_ex[-w:]) if w >= 20 else None
         b_cum = cum_twr(b)
         b_cagr = cagr(b_cum, caldays)
         te = float(np.std(port - b, ddof=1) * np.sqrt(TRADING_DAYS))
         out["benchmarks"][name] = {
             "beta": reg["beta"], "beta_dimson": _dimson_beta(port_ex, bench_ex),
             "beta_weekly": _weekly_beta(dates, port, b, rf_annual),
+            "beta_trailing": treg["beta"] if treg else None,
+            "alpha_annual_trailing": ((1 + treg["alpha"]) ** TRADING_DAYS - 1) if treg else None,
+            "trail_days": w,
             "t_beta": reg["t_beta"], "se_beta": reg["se_beta"],
             "alpha_daily": reg["alpha"], "alpha_annual": (1 + reg["alpha"]) ** TRADING_DAYS - 1,
             "t_alpha": reg["t_alpha"], "r2": reg["r2"],
@@ -228,7 +236,8 @@ def fetch_benchmarks(dates: list) -> "tuple[dict, float]":
     aligned to `dates`. Returns ({name: returns}, rf_annual)."""
     import yfinance as yf
     start = (datetime.strptime(dates[0], "%Y-%m-%d")).strftime("%Y-%m-%d")
-    end = (datetime.strptime(dates[-1], "%Y-%m-%d")).strftime("%Y-%m-%d")
+    # yfinance history end is EXCLUSIVE — add a day so the last session is included.
+    end = (datetime.strptime(dates[-1], "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
     want = set(dates)
     benches = {}
     for name, tkr in BENCHMARKS.items():
@@ -273,6 +282,7 @@ def render_report(m: dict, run_date: str) -> str:
         row("Beta (daily)", "beta", lambda v: _num(v)),
         row("Beta (Dimson 0+lag1)", "beta_dimson", lambda v: _num(v)),
         row("Beta (weekly)", "beta_weekly", lambda v: _num(v)),
+        row(f"Beta (trailing {TRAIL_DAYS}d)", "beta_trailing", lambda v: _num(v)),
         row("t(beta)", "t_beta", lambda v: _num(v, 1)),
         row("Alpha (annualized)", "alpha_annual", lambda v: _pct(v)),
         row("t(alpha)  ⚠<2 = not signif.", "t_alpha", lambda v: _num(v, 2)),
@@ -291,10 +301,19 @@ def render_report(m: dict, run_date: str) -> str:
                else f"alpha NOT significant (t(α) vs SPY = {_num(sig, 2)}, |t|<2) — "
                     f"can't yet distinguish skill from a high-beta bull-market ride; "
                     f"needs more regimes of data")
-    L += ["", "## Verdict", "", f"_{verdict}._", "",
-          f"_Beta ~{_num(spy.get('beta'))} (SPY) means much of the return is leveraged "
-          f"market exposure; down-capture {_num(spy.get('down_capture'))} (>1 = falls more "
-          f"than the benchmark in down markets)._", ""]
+    # Exposure trend: full-window vs trailing beta (is market sensitivity moving?).
+    bf, bt = spy.get("beta"), spy.get("beta_trailing")
+    trend = "—"
+    if isinstance(bf, (int, float)) and isinstance(bt, (int, float)):
+        trend = ("rising" if bt > bf + 0.1 else "falling" if bt < bf - 0.1 else "stable")
+    L += ["", "## Exposure", "",
+          f"- Market exposure (SPY β): full-window **{_num(bf)}**, trailing "
+          f"{TRAIL_DAYS}d **{_num(bt)}** → {trend}. (β≈2 ⇒ ~2× market sensitivity.)",
+          f"- Down-capture {_num(spy.get('down_capture'))} (>1 ⇒ falls MORE than the "
+          f"benchmark in down markets) · up-capture {_num(spy.get('up_capture'))}.",
+          "- Position-level concentration (Memory / Tech-AI / cash): see the "
+          "SHARED_CONTEXT auto-portfolio block (authoritative, refreshed daily).", "",
+          "## Verdict", "", f"_{verdict}._", ""]
     return "\n".join(L)
 
 
