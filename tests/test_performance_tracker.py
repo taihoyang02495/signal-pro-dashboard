@@ -102,10 +102,33 @@ def test_twr_from_nav_flow():
     print("  ✓ test_twr_from_nav_flow (flow-adjusted TWR correct)")
 
 
+def test_degenerate_inputs_safe():
+    """Guards added after the adversarial review — the unattended weekly job must
+    not crash or emit garbage on degenerate inputs."""
+    import math
+    import numpy as np
+    from scripts.performance_tracker import _ols, _dimson_beta, compute_metrics
+    # zero-variance regressor → NaN dict, not a divide-by-zero crash
+    r = _ols([0.01] * 30, [0.005] * 30)
+    assert math.isnan(r["beta"]) and r["n"] == 30
+    # tiny series → Dimson returns None instead of an lstsq crash
+    assert _dimson_beta([0.01, 0.02], [0.01, 0.02]) is None
+    # a short (10-day) full run produces finite full-window stats; trailing β (w<20)
+    # is None, and nothing raises
+    dates = ["2026-06-%02d" % i for i in range(1, 11)]
+    rng = np.random.default_rng(0)
+    m = compute_metrics(dates, list(rng.normal(0.001, 0.01, 10)),
+                        {"SPY": list(rng.normal(0.0005, 0.008, 10))}, 0.0366)
+    assert m["benchmarks"]["SPY"]["beta_trailing"] is None
+    assert np.isfinite(m["portfolio"]["cum_twr"])
+    print("  ✓ test_degenerate_inputs_safe")
+
+
 def main():
     test_reproduces_pa_baseline()
     test_alpha_insignificance_held()
     test_twr_from_nav_flow()
+    test_degenerate_inputs_safe()
     print("ALL PERFORMANCE-TRACKER TESTS PASSED")
     return 0
 

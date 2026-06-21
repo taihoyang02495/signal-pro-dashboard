@@ -60,6 +60,10 @@ def _ols(y, x) -> dict:
     n = len(x)
     xbar, ybar = x.mean(), y.mean()
     sxx = np.sum((x - xbar) ** 2)
+    if n < 3 or sxx < 1e-15:  # underdetermined / zero-variance regressor
+        nan = float("nan")
+        return {"beta": nan, "alpha": nan, "se_beta": nan, "se_alpha": nan,
+                "t_beta": nan, "t_alpha": nan, "r2": nan, "n": n}
     beta = np.sum((x - xbar) * (y - ybar)) / sxx
     alpha = ybar - beta * xbar
     resid = y - (alpha + beta * x)
@@ -78,6 +82,8 @@ def _dimson_beta(port_ex, bench_ex) -> float:
     pricing non-synchronous with the US benchmark close."""
     pe = np.asarray(port_ex, float)
     be = np.asarray(bench_ex, float)
+    if len(pe) < 4:  # need ≥3 lagged observations for a stable 2-regressor fit
+        return None
     y = pe[1:]
     x = np.column_stack([np.ones(len(y)), be[1:], be[:-1]])
     coef, *_ = np.linalg.lstsq(x, y, rcond=None)
@@ -136,6 +142,8 @@ def _weekly_beta(dates, port, bench, rf_annual) -> "float | None":
         wp = (1 + s_p).resample("W-FRI").prod() - 1
         wb = (1 + s_b).resample("W-FRI").prod() - 1
         df = pd.concat([wp, wb], axis=1).dropna()
+        if len(df) < 3:
+            return None
         rf_w = rf_annual / 52.0
         return float(_ols(df.iloc[:, 0] - rf_w, df.iloc[:, 1] - rf_w)["beta"])
     except Exception:  # noqa: BLE001
@@ -205,7 +213,13 @@ def compute_metrics(dates, port, benches: dict, rf_annual: float) -> dict:
 # ── Series + benchmark loading ──────────────────────────────────────────────
 def load_series(path: Path) -> "tuple[list, list]":
     """Read perf_series.csv → (dates, port_twr_ret). Where port_twr_ret is blank
-    but nav is present, compute the daily TWR = (nav_t − flow_t)/nav_{t-1} − 1."""
+    but nav is present, compute the daily TWR = (nav_t − flow_t)/nav_{t-1} − 1.
+
+    Seam note: the first nav-only row after the pre-computed seed has no prior nav
+    (seed rows carry returns, not nav), so its return can't be computed and the row
+    is skipped — a harmless one-day gap at the seed→ongoing transition (the next day
+    computes normally; the first Cowork-appended nav establishes the baseline).
+    Non-finite results (a bad nav row) are skipped with a warning."""
     dates, rows = [], []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
@@ -225,9 +239,11 @@ def load_series(path: Path) -> "tuple[list, list]":
             val = None
         if nav:
             prev_nav = float(nav)
-        if val is not None:
+        if val is not None and np.isfinite(val):
             out_d.append(d)
             out_r.append(val)
+        elif val is not None:
+            print(f"[warn] skipping {d}: non-finite return {val}", file=sys.stderr)
     return out_d, out_r
 
 
@@ -235,8 +251,9 @@ def fetch_benchmarks(dates: list) -> "tuple[dict, float]":
     """yfinance: total-return SPY/QQQ/ACWI daily returns + ^IRX mean → rf_annual,
     aligned to `dates`. Returns ({name: returns}, rf_annual)."""
     import yfinance as yf
-    start = (datetime.strptime(dates[0], "%Y-%m-%d")).strftime("%Y-%m-%d")
-    # yfinance history end is EXCLUSIVE — add a day so the last session is included.
+    # Fetch a few days BEFORE the first date so pct_change has a prior price and the
+    # first portfolio date isn't silently dropped; end is EXCLUSIVE so add a day.
+    start = (datetime.strptime(dates[0], "%Y-%m-%d") - timedelta(days=4)).strftime("%Y-%m-%d")
     end = (datetime.strptime(dates[-1], "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
     want = set(dates)
     benches = {}
@@ -245,8 +262,8 @@ def fetch_benchmarks(dates: list) -> "tuple[dict, float]":
         rets = h["Close"].pct_change().dropna()
         rets.index = rets.index.strftime("%Y-%m-%d")
         benches[name] = rets[[d in want for d in rets.index]]
-    irx = yf.Ticker(RF_TICKER).history(start=start, end=end)["Close"]
-    rf_annual = float(irx.mean()) / 100.0
+    irx = yf.Ticker(RF_TICKER).history(start=start, end=end)["Close"].dropna()
+    rf_annual = float(irx.mean()) / 100.0 if len(irx) else 0.0366  # PA-window fallback
     return benches, rf_annual
 
 
@@ -339,6 +356,10 @@ def main() -> int:
         benches, rf_annual = fetch_benchmarks(dates)
         # align portfolio to the days all benchmarks have
         common = [d for d in dates if all(d in set(b.index) for b in benches.values())]
+        if not common:
+            print("[error] no common trading days between portfolio and benchmarks",
+                  file=sys.stderr)
+            return 1
         idx = {d: i for i, d in enumerate(dates)}
         port_a = [port[idx[d]] for d in common]
         bench_a = {k: [float(v.loc[d]) for d in common] for k, v in benches.items()}
