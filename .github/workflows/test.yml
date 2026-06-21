@@ -5,10 +5,10 @@ name: Engine tests
 on:
   push:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'tests/**', '.github/workflows/test.yml']
+            'scripts/performance_tracker.py', 'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'tests/**']
+            'scripts/performance_tracker.py', 'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -35,3 +35,5 @@ jobs:
         run: python tests/test_signal_pro.py
       - name: Run digest signal-stats regression test
         run: python tests/test_digest_signal_stats.py
+      - name: Run performance-tracker regression test (reproduces PA baseline)
+        run: python tests/test_performance_tracker.py
