@@ -171,9 +171,35 @@ def _family_from_line(v: Any) -> str | None:
     return v.split("(")[0].strip() or None
 
 
+def _flip_destination(text: str) -> str | None:
+    """The right-hand side of a 'FROM -> TO' flip string, upper-cased."""
+    for arrow in ("→", "->"):
+        if arrow in text:
+            return text.split(arrow)[-1].strip().upper()
+    return None
+
+
 def _is_cooling(flip: str, flip_label: str) -> bool:
-    text = f"{flip} {flip_label}".upper()
-    return "SELL" in text or "COOLING" in text
+    """True when the flip's DESTINATION is SELL (momentum cooling).
+
+    The destination decides, never a substring of the whole flip string: a
+    genuine "SELL -> BUY" contains the word SELL on the LEFT of the arrow but
+    is the most actionable BUY signal there is. Reading the whole string
+    misclassified it as cooling, which blanked exactly the stats a reader
+    most wants (observed live on JPM, 2026-08-19: conf 43%, n 46/220, all
+    dashed out).
+    """
+    combined = f"{flip} {flip_label}".upper()
+    # The renderer appends an explicit marker on SELL flips — trust it first.
+    if "COOLING" in combined:
+        return True
+    for src in (flip, flip_label):
+        dest = _flip_destination(str(src or "").upper())
+        if dest:
+            return dest.startswith("SELL")
+    # No arrow to read (malformed feed) — fall back to the loose check rather
+    # than silently calling an unknown flip actionable.
+    return "SELL" in combined
 
 
 def parse_flip_feed(md: str) -> dict[str, Any]:

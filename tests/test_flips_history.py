@@ -81,6 +81,20 @@ def _rows():
             "confidence_flag": "RESEARCH_PARTIAL",
             "growth_driver": "Revenue growth -3.2% YoY",
         },
+        {
+            # SELL -> BUY: the word SELL appears on the LEFT of the arrow, but
+            # this is a BUY flip and the most actionable kind there is. The
+            # original fixture set had only BUY->SELL and HOLD->BUY, which is
+            # why the substring-matching bug in _is_cooling survived the suite
+            # and was caught by live data instead (JPM, 2026-08-19).
+            "ticker": "JPM", "company_name": "JPMorgan Chase",
+            "flip_date": REF, "flip_from": "SELL", "flip_to": "BUY",
+            "close_price": 357.26, "market_cap": 964_500_000_000,
+            "best_strategy": "S11 VolManaged Mom", "score": 152.6,
+            "confidence_flag": "RESEARCH_PARTIAL",
+            "growth_driver": "Revenue growth +30.4% YoY; earnings growth +46.9% YoY",
+            "fwd_pe": 14.3, "peer_pe_median": 15.0,
+        },
     ]
 
 
@@ -94,7 +108,8 @@ def test_parses_ref_date_and_market():
     feed = parse_flip_feed(_digest())
     assert feed["ref_date"] == REF, feed["ref_date"]
     assert feed["market"] == "US"
-    assert [f["ticker"] for f in feed["flips"]] == ["MU", "INTC"], feed["flips"]
+    # render_digest sorts by score desc: JPM 152.6 > MU 128.3 > INTC 44.0.
+    assert [f["ticker"] for f in feed["flips"]] == ["JPM", "MU", "INTC"], feed["flips"]
     print("  ✓ test_parses_ref_date_and_market")
 
 
@@ -154,6 +169,40 @@ def test_cooling_flip_is_dashed_not_fabricated():
     assert cells[1:6] == ["—"] * 5, cells
     assert "▼" in block_a, block_a
     print("  ✓ test_cooling_flip_is_dashed_not_fabricated")
+
+
+def test_sell_to_buy_is_not_cooling():
+    """Regression: "SELL -> BUY" is a BUY flip, not momentum cooling.
+
+    _is_cooling used to substring-match SELL across the whole flip string, so
+    a SELL->BUY read as cooling and every BUY-only stat got dashed out —
+    silently hiding the numbers on the most actionable flips. Found on live
+    data (JPM 2026-08-19), not by the original suite, whose fixtures never
+    put SELL on the left of the arrow.
+    """
+    feed = parse_flip_feed(_digest())
+    jpm = [f for f in feed["flips"] if f["ticker"] == "JPM"][0]
+    assert jpm["cooling"] is False, "SELL -> BUY must not be classified as cooling"
+
+    md = render_flips_history(feed)
+    block_a = [ln for ln in md.split("## Block B")[0].splitlines()
+               if ln.startswith("| **JPM**")][0]
+    assert "▲" in block_a and "▼" not in block_a, block_a
+    assert block_a.rstrip().endswith("60% |"), "confidence must survive, not be dashed"
+
+    # The BUY-only stats must be real numbers, not em-dashes.
+    cells = [c.strip() for c in _block_b_row(md, "JPM").strip().strip("|").split("|")]
+    assert cells[1:6] != ["—"] * 5, cells
+    assert "47 / 312" in cells[4], cells
+    assert "+30.4% / +46.9%" in cells[6], cells
+    print("  ✓ test_sell_to_buy_is_not_cooling")
+
+
+def test_buy_count_in_header_is_right():
+    """The header tally must count SELL -> BUY on the BUY side."""
+    md = render_flips_history(parse_flip_feed(_digest()))
+    assert "2 BUY▲ / 1 cooling▼" in md, md.splitlines()[2]
+    print("  ✓ test_buy_count_in_header_is_right")
 
 
 def test_fit_is_never_surfaced():
@@ -237,6 +286,8 @@ def main():
     test_block_b_round_trips_the_stats()
     test_confidence_round_trips()
     test_cooling_flip_is_dashed_not_fabricated()
+    test_sell_to_buy_is_not_cooling()
+    test_buy_count_in_header_is_right()
     test_fit_is_never_surfaced()
     test_score_display_cap_survives()
     test_local_multi_table_feed_without_frontmatter()
