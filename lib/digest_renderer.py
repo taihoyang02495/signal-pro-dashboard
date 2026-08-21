@@ -250,7 +250,7 @@ def render_research_block(row: dict) -> str:
     lines.append(f"- *Valuation*: {'; '.join(val_parts) if val_parts else '—'}")
 
     cats = row.get("catalysts") or []
-    lines.append(f"- *Catalysts (3–6 mo)*: {'; '.join(cats) if cats else '—'}")
+    lines.append(f"- *Catalysts / recent filings*: {'; '.join(cats) if cats else '—'}")
     return "\n".join(lines)
 
 

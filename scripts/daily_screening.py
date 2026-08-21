@@ -43,6 +43,23 @@ screening_v2 (preliminary research enrichment) — vendor + design choices:
     we render trailing P/E (TTM) alongside forward P/E as the closest
     comparable proxy and flag it explicitly in the output.
 
+  Vendor (material events): SEC EDGAR submissions API (data.sec.gov; free,
+    no key, officially supported), added 2026-08-21 — closes the standing
+    "catalyst enrichment = yfinance only, EDGAR 8-K parser is a future
+    upgrade" item. yfinance only knows SCHEDULED events (next earnings, next
+    dividend); EDGAR supplies the UNSCHEDULED ones (8-K item codes: results
+    of operations, officer departure, material agreement, impairment...),
+    which are usually the actual reason a ticker flipped. Design:
+      (a) metadata only — the submissions JSON already carries 8-K `items`
+          codes, so there is no filing-document HTML to scrape or break
+      (b) stdlib urllib — no new requirements pin, no Vercel bundle growth
+      (c) US-routed tickers only (EDGAR has no KR/TW coverage); ADRs use 6-K
+      (d) OFF unless SEC_EDGAR_USER_AGENT is set — SEC blocks undeclared
+          crawlers, and we never fabricate a contact string
+      (e) fail-soft like everything else here: any error → yfinance-only
+    Implementation + contract tests: lib/edgar_catalysts.py,
+    tests/test_edgar_catalysts.py.
+
   Moat reads: Anthropic Claude Sonnet 4.5 (claude-sonnet-4-5) with prompt
     caching on the system prompt. Estimated ~$0.04/day for 15 tickers;
     documented under Cost cap in SPEC. Falls back to HARDCODED_MOATS dict
