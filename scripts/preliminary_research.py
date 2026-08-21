@@ -17,9 +17,13 @@ matrix in `daily_screening.py` header. Trade-offs:
   - ⚠️ Yahoo scrape can rate-limit or break; failures degrade to
         RESEARCH_PARTIAL or RESEARCH_UNAVAILABLE — never abort digest
 
-Moat reads via Anthropic Claude Sonnet 4.7 (claude-sonnet-4-7) with prompt
+Moat reads via Anthropic Claude Sonnet 4.5 (claude-sonnet-4-5) with prompt
 caching. ~$0.04/day for 15 tickers. Falls back to a hardcoded moat blurb
-for current-portfolio tickers if the API call fails.
+for current-portfolio tickers if the API call fails. (The header previously
+said "Sonnet 4.7 / claude-sonnet-4-7", which is not a model that exists and
+did not match the `model=` argument below; daily_screening.py's header had
+the code's actual value all along. Note the path is dormant anyway —
+ANTHROPIC_API_KEY is intentionally unset, so flips ship RESEARCH_PARTIAL.)
 
 Caching: per-day JSON file at ~/Documents/INVESTMENTS/.research_cache/
 YYYY-MM-DD.json. Same-day rerun = cache hit = zero API calls. Idempotent.
@@ -43,6 +47,26 @@ if not logger.handlers:
     h.setFormatter(logging.Formatter("[%(name)s] %(levelname)s: %(message)s"))
     logger.addHandler(h)
     logger.setLevel(logging.INFO)
+
+# ── EDGAR material events (optional) ───────────────────────────────────
+# yfinance only knows *scheduled* events (next earnings, next dividend). The
+# unscheduled ones — an 8-K announcing a CEO exit, a material agreement, an
+# impairment — are usually the actual reason a ticker flipped, so we fold in
+# SEC EDGAR filings for US-routed tickers. Optional exactly like the anthropic
+# import below: a missing module, a blocked network or an unset
+# SEC_EDGAR_USER_AGENT degrades to yfinance-only catalysts, never an abort.
+try:
+    if str(Path(__file__).resolve().parents[1]) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from lib.edgar_catalysts import is_enabled as _edgar_enabled
+    from lib.edgar_catalysts import is_us_ticker as _edgar_is_us
+    from lib.edgar_catalysts import material_events as _edgar_material_events
+
+    _EDGAR_AVAILABLE = True
+except Exception as _ee:  # noqa: BLE001
+    _EDGAR_AVAILABLE = False
+    logger.info(f"EDGAR enrichment unavailable ({_ee}); catalysts stay yfinance-only")
+
 
 # ── Cache ──────────────────────────────────────────────────────────────
 CACHE_DIR = Path.home() / "Documents" / "INVESTMENTS" / ".research_cache"
@@ -395,6 +419,12 @@ def fetch_research(
         except Exception:  # noqa: BLE001
             pass
 
+    # EDGAR material events (US-routed tickers only — no KR/TW coverage).
+    # Appended after the scheduled yfinance events so the forward-looking
+    # catalysts stay first in the rendered line.
+    if _EDGAR_AVAILABLE and _edgar_is_us(ticker) and _edgar_enabled():
+        out["catalysts"].extend(_edgar_material_events(ticker))
+
     if not out["catalysts"]:
         out["missing_fields"].append("catalysts")
 
@@ -464,7 +494,7 @@ def render_block(research: dict[str, Any]) -> str:
 
     cats = research.get("catalysts") or []
     cat_line = "; ".join(cats) if cats else "—"
-    lines.append(f"- *Catalysts (3–6 mo)*: {cat_line}")
+    lines.append(f"- *Catalysts / recent filings*: {cat_line}")
 
     return "\n".join(lines)
 

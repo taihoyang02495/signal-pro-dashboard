@@ -5,10 +5,14 @@ name: Engine tests
 on:
   push:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'scripts/performance_tracker.py', 'tests/**', '.github/workflows/test.yml']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py',
+            'scripts/performance_tracker.py',
+            'scripts/preliminary_research.py', 'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'scripts/performance_tracker.py', 'tests/**']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py',
+            'scripts/performance_tracker.py',
+            'scripts/preliminary_research.py', 'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -37,3 +41,12 @@ jobs:
         run: python tests/test_digest_signal_stats.py
       - name: Run performance-tracker regression test (reproduces PA baseline)
         run: python tests/test_performance_tracker.py
+      - name: Run flips-history round-trip test
+        # Round-trips the real digest renderer through the flips_<REF>.md
+        # parser, so a format drift fails here rather than silently producing
+        # em-dashes on the fetch path.
+        run: python tests/test_flips_history.py
+      - name: Run EDGAR catalyst regression test
+        # Pure stdlib + injected fetch — no network, no SEC_EDGAR_USER_AGENT
+        # needed. Guards the fail-soft contract the digest relies on.
+        run: python tests/test_edgar_catalysts.py

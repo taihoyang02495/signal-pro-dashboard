@@ -105,6 +105,11 @@ jobs:
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # SEC requires a declaring contact string on every EDGAR request and
+          # blocks undeclared crawlers. When this secret is unset the EDGAR
+          # catalyst source stays OFF and catalysts fall back to yfinance-only
+          # (scheduled events), which is exactly the pre-2026-08 behaviour.
+          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
           REF_DATE_INPUT: ${{ inputs.ref_date }}
         run: |
           # Forward --ref-date if a backfill override was given, else let
