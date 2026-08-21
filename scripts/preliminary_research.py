@@ -17,9 +17,13 @@ matrix in `daily_screening.py` header. Trade-offs:
   - ⚠️ Yahoo scrape can rate-limit or break; failures degrade to
         RESEARCH_PARTIAL or RESEARCH_UNAVAILABLE — never abort digest
 
-Moat reads via Anthropic Claude Sonnet 4.7 (claude-sonnet-4-7) with prompt
+Moat reads via Anthropic Claude Sonnet 4.5 (claude-sonnet-4-5) with prompt
 caching. ~$0.04/day for 15 tickers. Falls back to a hardcoded moat blurb
-for current-portfolio tickers if the API call fails.
+for current-portfolio tickers if the API call fails. (The header previously
+said "Sonnet 4.7 / claude-sonnet-4-7", which is not a model that exists and
+did not match the `model=` argument below; daily_screening.py's header had
+the code's actual value all along. Note the path is dormant anyway —
+ANTHROPIC_API_KEY is intentionally unset, so flips ship RESEARCH_PARTIAL.)
 
 Caching: per-day JSON file at ~/Documents/INVESTMENTS/.research_cache/
 YYYY-MM-DD.json. Same-day rerun = cache hit = zero API calls. Idempotent.
