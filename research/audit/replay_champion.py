@@ -40,11 +40,25 @@ warnings.filterwarnings("ignore")
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "research", "harness"))
 
-DB_PATH = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
-REPLAY_DIR = os.path.join(REPO, "research", "data", "replay")
-PRICE_DIR = os.path.join(REPO, "research", "data", "prices_replay")
-RESULTS = os.path.join(REPO, "research", "results")
+import paths as P  # noqa: E402  (resolves data dir + local-SQLite-or-Turso)
+
+REPLAY_DIR = P.REPLAY
+PRICE_DIR = P.PRICES_REPLAY
+RESULTS = P.RESULTS
+
+# Stage 1 (residual momentum) needs a 756-bar beta window plus a 252-bar
+# formation window — ~4 years of history before the first valid panel date.
+# Starting the fetch at 2021 leaves the panel beginning ~2025 with essentially
+# no bear coverage, which is the one regime the factor exists to be tested in.
+# 2018 puts the panel start at ~2022 and captures the 2022 US bear.
+PRICE_FETCH_START = os.environ.get("SIGNAL_PRO_PRICE_START", "2018-01-01")
+
+# The exact inputs to lib.signal_pro.score(). Persisting these per strategy is
+# what makes score-variant A/B tests free (research/harness/score_ab.py).
+SCORE_COMPONENTS = ("cagr", "sharpe", "sortino", "calmar", "max_dd",
+                    "win_rate", "profit_factor", "n_trades")
 
 WINDOW_YEARS = 3          # production backtest window (collect_signals.py --years default)
 CASH = 100_000            # engine initial_cash; selection is scale-invariant
@@ -58,22 +72,14 @@ VALIDATE_SAMPLE = 24            # tickers (stratified US/KR, flip-heavy)
 # ── data access ─────────────────────────────────────────────────────────────
 
 def universe_from_db() -> pd.DataFrame:
-    con = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query(
-        """SELECT ticker, market, COUNT(*) AS days,
-                  SUM(CASE WHEN date >= '2026-02-02' THEN 1 ELSE 0 END) AS live_days
-           FROM daily_snapshots GROUP BY ticker, market""", con)
-    con.close()
-    return df
+    return P.universe()
 
 
 def validation_sample() -> list[str]:
     """Flip-heavy tickers, stratified across markets, incl. known cases."""
-    con = sqlite3.connect(DB_PATH)
-    f = pd.read_sql_query(
+    f = P.query(
         """SELECT ticker, market, COUNT(*) AS n FROM inflection_events
-           GROUP BY ticker, market ORDER BY n DESC""", con)
-    con.close()
+           GROUP BY ticker, market ORDER BY n DESC""")
     pick = []
     for m in ("US", "KR"):
         pick += f[f.market == m].head(VALIDATE_SAMPLE // 2)["ticker"].tolist()
@@ -93,7 +99,7 @@ def load_prices(ticker: str) -> pd.DataFrame | None:
     if os.path.exists(path):
         df = pd.read_csv(path, index_col=0, parse_dates=True)
         return df if len(df) else None
-    df = yf.download(ticker, start="2021-01-01", auto_adjust=True,
+    df = yf.download(ticker, start=PRICE_FETCH_START, auto_adjust=True,
                      progress=False, multi_level_index=False)
     if df is None or not len(df):
         return None
@@ -163,6 +169,15 @@ def replay_ticker(ticker: str, market: str, cursors_from: str,
             lab = r["label"].split()[0]  # "S1".."S12"
             row[f"{lab}_score"] = r["score"]
             row[f"{lab}_pos"] = int(in_position_from_trades(r["trades"]))
+            # Persist the score() inputs so any future score variant can be
+            # recomputed offline from the grid (seconds) instead of re-running
+            # the whole replay (hours). See research/harness/score_ab.py.
+            for k in SCORE_COMPONENTS:
+                v = r.get(k)
+                # profit_factor is np.inf when a strategy never lost; CSV
+                # round-trips that as the string "inf", which pandas reads
+                # back as a float — safe. NaN stays NaN.
+                row[f"{lab}_{k}"] = v
         rows.append(row)
 
     pd.DataFrame(rows).to_csv(out_path, index=False)
@@ -227,6 +242,52 @@ def analyze_validation() -> str:
     return "\n".join(lines)
 
 
+def consolidate(mode: str) -> str:
+    """Merge replay/<mode>/*.csv into replay/<mode>_all.csv.
+
+    Nine harness modules read the consolidated grid (walkforward, candidate_replay,
+    strength_features, regime_tag, persistence_by_regime, method_consensus,
+    kr_bear_persistence, replay_analysis, daily_stack) but nothing in the repo
+    produced it — the merge had been done by hand and was lost with
+    research/data/. Without this, a regenerated replay yields per-ticker files
+    and every downstream script dies on FileNotFoundError.
+    """
+    import glob
+
+    src = os.path.join(REPLAY_DIR, mode)
+    out = os.path.join(REPLAY_DIR, f"{mode}_all.csv")
+    files = sorted(glob.glob(os.path.join(src, "*.csv")))
+    if not files:
+        raise SystemExit(f"consolidate: no per-ticker CSVs in {src}")
+
+    frames, skipped = [], 0
+    for p in files:
+        # Tombstones (empty frames) mark tickers with insufficient data.
+        if os.path.getsize(p) <= 10:
+            skipped += 1
+            continue
+        try:
+            d = pd.read_csv(p)
+        except Exception:
+            skipped += 1
+            continue
+        if not len(d) or "ticker" not in d.columns:
+            skipped += 1
+            continue
+        frames.append(d)
+
+    if not frames:
+        raise SystemExit(f"consolidate: all {len(files)} files empty/tombstoned")
+
+    grid = pd.concat(frames, ignore_index=True)
+    grid = grid.sort_values(["ticker", "date"]).reset_index(drop=True)
+    grid.to_csv(out, index=False)
+    print(f"consolidate {mode}: {len(grid)} rows, "
+          f"{grid.ticker.nunique()} tickers, {len(grid.columns)} cols "
+          f"({skipped} skipped) -> {out}")
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["validate", "extend", "daily", "kr_bear"],
@@ -234,10 +295,16 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--analyze", action="store_true",
                     help="validate mode: compare existing output vs live DB")
+    ap.add_argument("--consolidate", action="store_true",
+                    help="merge existing per-ticker CSVs into <mode>_all.csv and exit")
     args = ap.parse_args()
 
     out_dir = os.path.join(REPLAY_DIR, args.mode)
     os.makedirs(out_dir, exist_ok=True)
+
+    if args.consolidate:
+        consolidate(args.mode)
+        return 0
 
     if args.analyze:
         report = analyze_validation()
@@ -283,6 +350,9 @@ def main() -> int:
             tag = "skip(ckpt)" if n == -1 else (f"ERR {err}" if err else f"{n} cursors")
             print(f"[{done}/{len(jobs)}] {t}: {tag}", flush=True)
     print("done.")
+    # Always leave a consolidated grid behind — every downstream module reads
+    # <mode>_all.csv, never the per-ticker shards.
+    consolidate(args.mode)
     return 0
 
 

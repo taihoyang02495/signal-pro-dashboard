@@ -38,10 +38,14 @@ import numpy as np
 import pandas as pd
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DB_PATH = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
-PRICE_CACHE = os.path.join(REPO, "research", "data", "prices")
-AUDIT_OUT = os.path.join(REPO, "research", "data", "audit")
-RESULTS = os.path.join(REPO, "research", "results")
+sys.path.insert(0, os.path.join(REPO, "research", "harness"))
+
+import paths as P  # noqa: E402
+
+DB_PATH = P.local_db() or ""   # "" → load_flips() takes the Turso leg
+PRICE_CACHE = P.PRICES
+AUDIT_OUT = P.AUDIT
+RESULTS = P.RESULTS
 
 HORIZONS = [1, 5, 10, 20]
 
@@ -60,19 +64,29 @@ INDEX_PROXY = {"US": "^GSPC", "KR": "^KS11", "TW": "^TWII"}
 # ── data loading ────────────────────────────────────────────────────────────
 
 def load_flips(db_path: str) -> pd.DataFrame:
-    con = sqlite3.connect(db_path)
-    flips = pd.read_sql_query(
-        """SELECT date, ticker, market, company_name, from_signal, to_signal,
-                  close_price, best_strategy, score, rsi, adx, macd
-           FROM inflection_events ORDER BY date, ticker""",
-        con,
-    )
-    snaps = pd.read_sql_query(
-        """SELECT date, ticker, market, best_strategy
-           FROM daily_snapshots ORDER BY ticker, date""",
-        con,
-    )
-    con.close()
+    if db_path and os.path.exists(db_path):
+        con = sqlite3.connect(db_path)
+        flips = pd.read_sql_query(
+            """SELECT date, ticker, market, company_name, from_signal, to_signal,
+                      close_price, best_strategy, score, rsi, adx, macd
+               FROM inflection_events ORDER BY date, ticker""",
+            con,
+        )
+        snaps = pd.read_sql_query(
+            """SELECT date, ticker, market, best_strategy
+               FROM daily_snapshots ORDER BY ticker, date""",
+            con,
+        )
+        con.close()
+    else:
+        # No local SQLite (fresh checkout / CI) — read the cloud DB instead.
+        flips = P.query(
+            """SELECT date, ticker, market, company_name, from_signal, to_signal,
+                      close_price, best_strategy, score, rsi, adx, macd
+               FROM inflection_events ORDER BY date, ticker""")
+        snaps = P.query(
+            """SELECT date, ticker, market, best_strategy
+               FROM daily_snapshots ORDER BY ticker, date""")
     return flips, snaps
 
 

@@ -514,7 +514,35 @@ def init_db():
                 UNIQUE(audit_date, market)
             )
         """, None),
+        # ── Stage 1 cross-sectional panel scores (research/harness/panel.py,
+        #    lib/xfactor.py). One row per (date, ticker) carrying the three
+        #    factor legs plus the equal-weight composite and its decile.
+        #    Written by scripts/xsection_score.py AFTER collection, failure-
+        #    isolated exactly like shadow_emit.py — it must never be able to
+        #    affect collection or the existing digest. Read as DISPLAYED
+        #    METADATA / a separate digest section, never as a gate: RS-as-a-gate
+        #    already failed OOS (see lib/selection.py). ──
+        ("""
+            CREATE TABLE IF NOT EXISTS xsection_scores (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                date        TEXT NOT NULL,
+                ticker      TEXT NOT NULL,
+                market      TEXT NOT NULL,
+                f1          REAL,
+                f2          REAL,
+                f3          REAL,
+                beta        REAL,
+                dv60        REAL,
+                xs_score    REAL,
+                xs_pct      REAL,
+                xs_decile   INTEGER,
+                n_panel     INTEGER,
+                created_at  TEXT NOT NULL,
+                UNIQUE(date, ticker)
+            )
+        """, None),
         # ── Indexes ──
+        ("CREATE INDEX IF NOT EXISTS idx_xs_market_date ON xsection_scores(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_signal_date ON daily_snapshots(signal, date)", None),
@@ -546,6 +574,14 @@ def init_db():
     for _alter in [
         "ALTER TABLE signal_confidence ADD COLUMN strategy_json TEXT",
         "ALTER TABLE signal_confidence ADD COLUMN return_json TEXT",
+        # Stage 0 engine cutover. score/strategy metrics change meaning the day
+        # the v2 engine goes live (drawdown penalty un-inverted, CAGR clipped,
+        # 1-bar execution lag, per-market costs). Without a version stamp the
+        # trailing-90d confidence model in signal_confidence silently blends two
+        # different engines and its hit rates become uninterpretable. Defaults
+        # to 'v1' so every existing row keeps its correct provenance.
+        "ALTER TABLE daily_snapshots ADD COLUMN engine_version TEXT DEFAULT 'v1'",
+        "ALTER TABLE strategy_results ADD COLUMN engine_version TEXT DEFAULT 'v1'",
     ]:
         try:
             execute(_alter)
@@ -555,6 +591,51 @@ def init_db():
             # silently swallowed — log it so a real DB failure is visible.
             if "duplicate column" not in str(_e).lower():
                 print(f"[turso] unexpected ALTER error ({_alter}): {_e}", file=sys.stderr)
+
+
+# ── Stage 1 cross-sectional panel scores ────────────────────────────────────
+
+def upsert_xsection_scores(rows):
+    """INSERT OR REPLACE panel scores for one (market, date) cross-section.
+
+    Rows are dicts with: date, ticker, market, f1, f2, f3, beta, dv60,
+    xs_score, xs_pct, xs_decile, n_panel.
+    """
+    if not rows:
+        return
+    sql = ("INSERT OR REPLACE INTO xsection_scores "
+           "(date, ticker, market, f1, f2, f3, beta, dv60, xs_score, xs_pct, "
+           "xs_decile, n_panel, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    stmts = []
+    for r in rows:
+        stmts.append((sql, [
+            r.get("date"), r.get("ticker"), r.get("market"),
+            r.get("f1"), r.get("f2"), r.get("f3"), r.get("beta"), r.get("dv60"),
+            r.get("xs_score"), r.get("xs_pct"), r.get("xs_decile"),
+            r.get("n_panel"), now,
+        ]))
+    execute_batch(stmts)
+
+
+def query_xsection_scores(market=None, date_str=None, min_decile=None, limit=500):
+    """Panel scores, newest first. Used by the digest's cross-sectional section."""
+    sql = "SELECT * FROM xsection_scores"
+    clauses, args = [], []
+    if market and market.upper() != "ALL":
+        clauses.append("market = ?")
+        args.append(market.upper())
+    if date_str:
+        clauses.append("date = ?")
+        args.append(date_str)
+    if min_decile is not None:
+        clauses.append("xs_decile >= ?")
+        args.append(int(min_decile))
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date DESC, xs_pct DESC LIMIT ?"
+    args.append(int(limit))
+    return _rows_to_dicts(execute(sql, args))
 
 
 # ── v2 shadow / weekly-audit helpers (narrowed Phase 3, 2026-06-12) ─────────

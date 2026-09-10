@@ -5,14 +5,15 @@ name: Engine tests
 on:
   push:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py',
-            'scripts/performance_tracker.py',
-            'scripts/preliminary_research.py', 'tests/**', '.github/workflows/test.yml']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'scripts/performance_tracker.py', 'scripts/xsection_score.py',
+            'scripts/preliminary_research.py', 'research/harness/**',
+            'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py',
-            'scripts/performance_tracker.py',
-            'scripts/preliminary_research.py', 'tests/**']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'scripts/performance_tracker.py', 'scripts/xsection_score.py',
+            'scripts/preliminary_research.py', 'research/harness/**', 'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -50,3 +51,13 @@ jobs:
         # Pure stdlib + injected fetch — no network, no SEC_EDGAR_USER_AGENT
         # needed. Guards the fail-soft contract the digest relies on.
         run: python tests/test_edgar_catalysts.py
+      - name: Run cross-sectional factor test (Stage 1)
+        # Synthetic panels with a KNOWN beta, so beta recovery, residual-
+        # momentum sign and — most importantly — causality (truncating the
+        # series must not change past values) are all checked without any
+        # cached market data.
+        run: python tests/test_xfactor.py
+      - name: Run exit-diversification test (Stage 2)
+        # Pins the study's core control: BUY rules must be byte-identical
+        # across all five exit arms, or every measured difference is confounded.
+        run: python tests/test_exits.py

@@ -70,35 +70,70 @@ def bear_series(market: str) -> pd.Series:
 
 
 def run_states(df: pd.DataFrame, buy: pd.Series, sell: pd.Series,
-               stop: float | None, max_hold: int | None) -> tuple[np.ndarray, list]:
+               stop: float | None, max_hold: int | None,
+               trail_atr: float | None = None, atr_n: int = 22,
+               lag: int = 0) -> tuple[np.ndarray, list]:
     """Return (position array 0/1 per bar, list of entry dates). Engine timing +
-    research stop/max_hold (OR'd into the exit when in position)."""
+    research stop/max_hold (OR'd into the exit when in position).
+
+    trail_atr — Chandelier exit (Le Beau): exit when
+        Close < (highest High since entry) - trail_atr * ATR(atr_n)
+    The peak is tracked from the entry bar forward, so the stop ratchets up
+    with the trade and never loosens. None disables it, which reproduces the
+    previous behaviour exactly.
+
+    lag — bars between signal and action, matching the Stage 0 engine's `lag`.
+    0 keeps the historical same-bar convention this module documented; pass 1
+    to line research up with a v2 (lagged) engine. Both must agree or the
+    anchor() drift check silently stops meaning anything.
+
+    Defaults leave every existing caller (candidate_bakeoff) byte-identical.
+    """
     idx = df.index
     p = df["Close"].to_numpy(float)
+    hi = df["High"].to_numpy(float) if "High" in df.columns else p
     b = buy.reindex(idx).fillna(False).to_numpy(bool)
     sl = sell.reindex(idx).fillna(False).to_numpy(bool)
+
+    atr_arr = None
+    if trail_atr is not None:
+        from lib.signal_pro import atr as _atr
+        atr_arr = _atr(df["High"], df["Low"], df["Close"], n=atr_n).to_numpy(float)
+
     n = len(p)
     pos = np.zeros(n, dtype=np.int8)
     in_pos = False
     entry_p = 0.0
     held = 0
+    peak = -np.inf
     entries = []
     for i in range(n):
         if np.isnan(p[i]):
             pos[i] = 1 if in_pos else 0
             continue
-        if not in_pos and b[i]:
+        j = i - lag
+        if j < 0:
+            pos[i] = 0
+            continue
+        if not in_pos and b[j]:
             in_pos, entry_p, held = True, p[i], 0
+            peak = hi[i] if not np.isnan(hi[i]) else p[i]
             entries.append(idx[i])
         elif in_pos:
             held += 1
-            exit_now = sl[i]
+            if not np.isnan(hi[i]):
+                peak = max(peak, hi[i])
+            exit_now = sl[j]
             if stop is not None and p[i] <= entry_p * (1.0 + stop):
                 exit_now = True
             if max_hold is not None and held >= max_hold:
                 exit_now = True
+            if (atr_arr is not None and not np.isnan(atr_arr[i])
+                    and p[i] < peak - trail_atr * atr_arr[i]):
+                exit_now = True
             if exit_now:
                 in_pos = False
+                peak = -np.inf
         pos[i] = 1 if in_pos else 0
     return pos, entries
 

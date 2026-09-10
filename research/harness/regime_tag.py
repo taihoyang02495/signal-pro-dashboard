@@ -33,8 +33,9 @@ sys.path.insert(0, HERE)
 from costs import INDEX_PROXY  # noqa: E402
 from evaluator import closes  # noqa: E402
 
+import paths as P  # noqa: E402
+
 SMA = 200
-LOCAL_DB = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
 
 _regime_cache: dict[str, pd.Series] = {}
 
@@ -105,11 +106,7 @@ def _replay_flips(path: str) -> pd.DataFrame:
 
 
 def _live_flips() -> pd.DataFrame:
-    con = sqlite3.connect(LOCAL_DB)
-    fl = pd.read_sql_query(
-        "SELECT date, ticker, market, to_signal FROM inflection_events", con)
-    con.close()
-    return fl
+    return P.query("SELECT date, ticker, market, to_signal FROM inflection_events")
 
 
 def main() -> int:
