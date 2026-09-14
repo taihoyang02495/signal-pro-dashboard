@@ -255,7 +255,53 @@ def test_paired_delta_ci_segments():
     print("  ✓ test_paired_delta_ci_segments")
 
 
+def test_gate7_detects_timing_drift():
+    """Gate 7 must catch a one-bar timing shift, not just gross divergence.
+
+    This pins two lessons paid for in full. First, the reference must be the
+    PREVIOUS run_states, not the production backtest(): backtest() models cash
+    and integer shares and force-closes at the last bar, so it never agreed —
+    a clean run scored 33.6% against it, a "failure" with nothing failing.
+
+    Second, BAR-LEVEL agreement alone is nearly blind to timing drift. Against
+    an injected lag=1 it moved only 99.327% -> 99.312%, because a shift changes
+    just the two boundary bars per trade out of ~900. Transition agreement
+    collapses to ~2% on the same input. Since a one-bar look-ahead is exactly
+    the defect Stage 0 had to fix in the engine, the gate has to be sensitive
+    to it — so the transition metric is the binding one.
+    """
+    from exit_bakeoff import _run_states_original
+
+    df = _ohlcv(seed=21)
+    rng = np.random.default_rng(8)
+    buy = pd.Series(rng.random(len(df)) < 0.02, index=df.index)
+    sell = pd.Series(rng.random(len(df)) < 0.03, index=df.index)
+
+    def agree(a, b):
+        bars = float((a == b).mean())
+        ta = set(np.flatnonzero(np.diff(a.astype(np.int8), prepend=0)))
+        tb = set(np.flatnonzero(np.diff(b.astype(np.int8), prepend=0)))
+        return bars, len(ta & tb) / max(len(ta | tb), 1)
+
+    old, _ = _run_states_original(df, buy, sell, None, None)
+    new, _ = run_states(df, buy, sell, None, None)
+    bars, trans = agree(new, old)
+    assert bars == 1.0, f"defaults drifted at bar level: {bars:.4%}"
+    assert trans == 1.0, f"defaults drifted at transitions: {trans:.4%}"
+
+    lagged, _ = run_states(df, buy, sell, None, None, lag=1)
+    l_bars, l_trans = agree(lagged, old)
+    # The point of the test: bar-level barely notices, transitions collapse.
+    assert l_bars > 0.95, "fixture too sparse for the bar-level point to hold"
+    assert l_trans < 0.5, (
+        f"transition metric failed to catch a 1-bar shift ({l_trans:.2%}) — "
+        "the gate is blind to the drift class that matters")
+    assert l_trans < bars - 0.4, "transition metric not materially sharper"
+    print("  ✓ test_gate7_detects_timing_drift")
+
+
 def main():
+    test_gate7_detects_timing_drift()
     test_gate3_cannot_pass_unevaluated()
     test_paired_delta_ci_segments()
     test_buy_rules_identical_across_arms()
