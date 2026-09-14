@@ -1,0 +1,104 @@
+"""
+Regression test for the raw-bar persistence (weekly-screen plan, step 9).
+Deterministic, synthetic, no network, no DB.
+
+What it guards:
+  - INSERT OR IGNORE, never REPLACE. daily_bars is point-in-time: a bar once
+    written is never revised. A REPLACE would let yfinance's later revisions
+    overwrite the as-of values the table exists to preserve.
+  - Strict ref_date equality in bar_rows(). A name whose last bar is older
+    than ref_date is stale; one whose last bar is NEWER is a mid-session
+    partial print. Neither is the session's bar.
+  - The index proxy is written under its IDX_ spelling (matches the research
+    price cache), and a row with no open/close is never written.
+"""
+
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+
+import xsection_score as XS  # noqa: E402
+from lib.turso_db import BAR_COLS, daily_bar_statements  # noqa: E402
+
+
+def _frame(dates, seed=1):
+    rng = np.random.default_rng(seed)
+    close = 100 + np.cumsum(rng.normal(0, 1, len(dates)))
+    return pd.DataFrame({
+        "Open": close + rng.normal(0, .3, len(dates)),
+        "High": close + 1, "Low": close - 1, "Close": close,
+        "Volume": rng.integers(1e5, 1e6, len(dates)).astype(float),
+    }, index=pd.DatetimeIndex(dates))
+
+
+class _Raw(dict):
+    """Mimics yf.download(group_by='ticker'): raw[ticker] -> OHLCV frame."""
+
+
+def test_statements_are_insert_or_ignore():
+    rows = [{"date": "2026-09-14", "ticker": "AAPL", "market": "US",
+             "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 10.0}]
+    stmts = daily_bar_statements(rows, now="T")
+    assert len(stmts) == 1
+    sql, args = stmts[0]
+    assert sql.startswith("INSERT OR IGNORE INTO daily_bars"), sql
+    assert "REPLACE" not in sql.upper()
+    assert args[:len(BAR_COLS)] == ["2026-09-14", "AAPL", "US", 1.0, 2.0, 0.5, 1.5, 10.0]
+    assert args[-1] == "T"
+    print("  INSERT OR IGNORE pinned; column order == BAR_COLS + created_at")
+
+
+def test_priceless_rows_are_never_written():
+    rows = [
+        {"date": "2026-09-14", "ticker": "X", "market": "US", "open": None, "close": 1.0},
+        {"date": "2026-09-14", "ticker": "Y", "market": "US", "open": 1.0, "close": None},
+        {"date": None, "ticker": "Z", "market": "US", "open": 1.0, "close": 1.0},
+        {"date": "2026-09-14", "ticker": "", "market": "US", "open": 1.0, "close": 1.0},
+    ]
+    assert daily_bar_statements(rows, now="T") == []
+    print("  rows without open/close/date/ticker are dropped")
+
+
+def test_bar_rows_strict_ref_date():
+    d = pd.bdate_range("2026-09-01", "2026-09-14")
+    raw = _Raw()
+    raw["FRESH"] = _frame(d)                       # last bar == ref_date
+    raw["STALE"] = _frame(d[:-1])                  # last bar one session old
+    raw["AHEAD"] = _frame(d.append(pd.DatetimeIndex(["2026-09-15"])))  # mid-session next bar
+    raw["^GSPC"] = _frame(d, seed=2)
+    raw["EMPTY"] = raw["FRESH"].iloc[0:0]
+    rows = XS.bar_rows(raw, ["FRESH", "STALE", "AHEAD", "EMPTY", "MISSING"],
+                       "^GSPC", "US", "2026-09-14")
+    names = sorted(r["ticker"] for r in rows)
+    assert names == ["FRESH", "IDX_GSPC"], names
+    fresh = next(r for r in rows if r["ticker"] == "FRESH")
+    assert fresh["date"] == "2026-09-14" and fresh["market"] == "US"
+    assert abs(fresh["close"] - float(raw["FRESH"]["Close"].iloc[-1])) < 1e-12
+    assert abs(fresh["open"] - float(raw["FRESH"]["Open"].iloc[-1])) < 1e-12
+    print("  stale, ahead, empty and missing names dropped; index written as IDX_GSPC")
+
+
+def test_bar_rows_ignore_trailing_nan_bar():
+    """yfinance sometimes appends an all-NaN row for today before the close.
+    That row must not make a stale name look fresh, and must not be written."""
+    d = pd.bdate_range("2026-09-01", "2026-09-14")
+    f = _frame(d)
+    f.loc[pd.Timestamp("2026-09-14"), ["Open", "Close"]] = np.nan
+    raw = _Raw(); raw["N"] = f; raw["^GSPC"] = _frame(d)
+    rows = XS.bar_rows(raw, ["N"], "^GSPC", "US", "2026-09-14")
+    assert [r["ticker"] for r in rows] == ["IDX_GSPC"]
+    print("  trailing NaN bar does not count as today's bar")
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        print(f"{fn.__name__} ...")
+        fn()
+    print(f"\nALL {len(fns)} DAILY_BARS TESTS PASS")

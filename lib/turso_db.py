@@ -541,7 +541,30 @@ def init_db():
                 UNIQUE(date, ticker)
             )
         """, None),
+        # ── Raw daily bars (weekly technical screen, step 9) ──
+        #    Open/High/Low/Volume existed nowhere queryable — daily_snapshots
+        #    keeps close_price only — and every collection fetched them and
+        #    threw them away. This table keeps the last bar per name at
+        #    collection time. INSERT OR IGNORE only: a bar, once written, is
+        #    never revised, so the table is point-in-time and live-vs-backtest
+        #    parity can be measured rather than erased. NOT in purge_old_records.
+        ("""
+            CREATE TABLE IF NOT EXISTS daily_bars (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                date        TEXT NOT NULL,
+                ticker      TEXT NOT NULL,
+                market      TEXT NOT NULL,
+                open        REAL,
+                high        REAL,
+                low         REAL,
+                close       REAL,
+                volume      REAL,
+                created_at  TEXT NOT NULL,
+                UNIQUE(date, ticker)
+            )
+        """, None),
         # ── Indexes ──
+        ("CREATE INDEX IF NOT EXISTS idx_bars_market_date ON daily_bars(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_xs_market_date ON xsection_scores(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -616,6 +639,57 @@ def upsert_xsection_scores(rows):
             r.get("n_panel"), now,
         ]))
     execute_batch(stmts)
+
+
+BAR_COLS = ("date", "ticker", "market", "open", "high", "low", "close", "volume")
+
+
+def daily_bar_statements(rows, now=None):
+    """Build the INSERT OR IGNORE statements for daily_bars.
+
+    Separated from the DB call so the contract is testable without Turso:
+    the SQL must be INSERT OR IGNORE (never REPLACE), and the column order is
+    BAR_COLS + created_at. A row missing `date` or `ticker` is skipped, and a
+    row whose open/close is None is skipped too — a bar with no price is not
+    a bar, and writing it would poison the point-in-time record forever.
+    """
+    now = now or datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    sql = ("INSERT OR IGNORE INTO daily_bars "
+           "(date, ticker, market, open, high, low, close, volume, created_at) "
+           "VALUES (?,?,?,?,?,?,?,?,?)")
+    out = []
+    for r in rows or []:
+        if not r.get("date") or not r.get("ticker"):
+            continue
+        if r.get("open") is None or r.get("close") is None:
+            continue
+        out.append((sql, [r.get(c) for c in BAR_COLS] + [now]))
+    return out
+
+
+def upsert_daily_bars(rows):
+    """Persist raw bars. INSERT OR IGNORE by design — see daily_bar_statements."""
+    stmts = daily_bar_statements(rows)
+    if stmts:
+        execute_batch(stmts)
+    return len(stmts)
+
+
+def query_daily_bars(market=None, date_str=None, ticker=None, limit=2000):
+    """Raw bars, newest first. Reader for the screen scorecard / parity check."""
+    sql = "SELECT * FROM daily_bars"
+    clauses, args = [], []
+    if market and market.upper() != "ALL":
+        clauses.append("market = ?"); args.append(market.upper())
+    if date_str:
+        clauses.append("date = ?"); args.append(date_str)
+    if ticker:
+        clauses.append("ticker = ?"); args.append(ticker)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date DESC, ticker ASC LIMIT ?"
+    args.append(int(limit))
+    return _rows_to_dicts(execute(sql, args))
 
 
 def query_xsection_scores(market=None, date_str=None, min_decile=None, limit=500):
