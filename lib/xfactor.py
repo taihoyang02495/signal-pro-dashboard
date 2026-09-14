@@ -171,3 +171,86 @@ def compute_all(close: pd.Series, volume: pd.Series,
         # data instead of assuming it.
         "s21_raw": (close.shift(SKIP) / close.shift(FORM) - 1.0),
     }
+
+
+# ── Short-horizon primitives (weekly technical screen, step 6) ───────────────
+#
+# Pure, causal, no I/O. Every constant is a literature default or a
+# data-sufficiency rail; none is chosen from this data.
+#
+#   REV_N   5   one trading week — Lehmann (1990) weekly reversal; Jegadeesh
+#               (1990) is the monthly version
+#   VOL_REF 50  Gervais, Kaniel & Mingelgrin (2001) reference window for the
+#               high-volume return premium
+#   MAX_N   21  Bali, Cakici & Whitelaw (2011) one-month MAX
+#   ADV_N   20  20-day dollar ADV for the liquidity floor (mean, not median:
+#               participation is against average traded value)
+#   TURN_N  20  turnover reference for the Medhat-Schmeling (2022) split
+#
+# The reference windows are SHIFTED BY ONE BAR so day t's own value never sits
+# in its own baseline (a volume shock measured against a window that contains
+# the shock is understated by construction).
+
+REV_N = 5
+VOL_REF = 50
+MAX_N = 21
+ADV_N = 20
+TURN_N = 20
+
+
+def st_reversal(close: pd.Series, index_close: pd.Series, n: int = REV_N) -> pd.Series:
+    """Index-adjusted n-day return: (C_t/C_{t-n} - 1) - (I_t/I_{t-n} - 1).
+
+    The reversal SIGNAL is the negative of this (ranked ascending, losers on
+    top). Index subtraction instead of a rolling beta: no estimation window,
+    so the panel starts after n bars, and no fitted parameter.
+    """
+    c = close.astype(float)
+    ix = index_close.astype(float).reindex(c.index)
+    return (c / c.shift(n) - 1.0) - (ix / ix.shift(n) - 1.0)
+
+
+def volume_shock(volume: pd.Series, ref: int = VOL_REF) -> pd.Series:
+    """z-score of log volume against the PRIOR ref-day window (shift(1))."""
+    lv = np.log(volume.astype(float).clip(lower=1.0))
+    base = lv.shift(1).rolling(ref)
+    mu, sd = base.mean(), base.std(ddof=0)
+    out = (lv - mu) / sd
+    return out.where(sd > 0)
+
+
+def turnover_ratio(volume: pd.Series, n: int = TURN_N) -> pd.Series:
+    """Today's volume relative to its prior n-day mean — the low/high-turnover
+    split for the RV arm. Shifted reference, like volume_shock."""
+    v = volume.astype(float)
+    base = v.shift(1).rolling(n).mean()
+    return (v / base).where(base > 0)
+
+
+def max_daily_ret(close: pd.Series, n: int = MAX_N) -> pd.Series:
+    """Max single-day return over the trailing n bars (inclusive of t)."""
+    r = close.astype(float).pct_change()
+    return r.rolling(n).max()
+
+
+def adv(close: pd.Series, volume: pd.Series, n: int = ADV_N) -> pd.Series:
+    """Mean daily dollar volume over the trailing n bars, in local currency."""
+    return (close.astype(float) * volume.astype(float)).rolling(n).mean()
+
+
+def realized_sigma(close: pd.Series, n: int = ADV_N) -> pd.Series:
+    """Std of daily returns over the trailing n bars (for the impact term)."""
+    return close.astype(float).pct_change().rolling(n).std(ddof=0)
+
+
+def compute_short(close: pd.Series, volume: pd.Series,
+                  index_close: pd.Series) -> dict:
+    """All short-horizon primitives for one name, aligned on close.index."""
+    return {
+        "rev5": st_reversal(close, index_close),
+        "volz": volume_shock(volume),
+        "turn20": turnover_ratio(volume),
+        "max21": max_daily_ret(close),
+        "adv20": adv(close, volume),
+        "sigma20": realized_sigma(close),
+    }

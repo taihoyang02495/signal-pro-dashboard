@@ -96,3 +96,11 @@ jobs:
         # order), exact cost identity, slot/cap/hold invariants, no look-ahead,
         # hedge only in bear, delisting force-closed, RANDOM book, determinism.
         run: python tests/test_portfolio_sim.py
+      - name: Run short-panel + signal primitives test (weekly screen, steps 6-7)
+        # Causality, signs (losers on top of R, shocks on top of V, RV's
+        # high-turnover half NaN), shifted reference windows, exclusions
+        # recorded not dropped, point-in-time dv60 universe.
+        run: python tests/test_short_panel.py
+      - name: Run clock-tax restrike test (weekly screen, step 5)
+        # c2c_lag0 hit == evaluator.fwd_ret(entry_lag=0) hit; champion book runs.
+        run: python tests/test_restrike.py
