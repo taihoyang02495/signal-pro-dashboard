@@ -50,6 +50,8 @@ import argparse
 import os
 import sys
 
+from datetime import datetime, timezone
+
 import numpy as np
 import pandas as pd
 
@@ -71,6 +73,54 @@ TEST_START = "2026-01-22"
 
 GATE_TURNOVER_MULT = 1.50
 GATE_DSR = 0.5
+
+
+
+# Gate 1 asks "beats E0 in >= 2 of 3 markets". A run covering fewer than two
+# markets cannot evaluate that at all — the honest label is UNEVALUABLE, not
+# "fail". Reporting it as a failure is how the KR-bear run produced a
+# SHIP NOTHING that said nothing about the arms: it failed on the shape of the
+# invocation, not on the evidence.
+GATE1_MIN_MARKETS = 2
+
+
+def _gate1_label(n_pass: int, n_markets: int) -> str:
+    if n_markets < GATE1_MIN_MARKETS:
+        return f"UNEVALUABLE ({n_markets} market)"
+    return "PASS" if n_pass >= GATE1_MIN_MARKETS else "fail"
+
+
+
+LEDGER = "stage2_ledger.csv"
+
+
+def append_ledger(rows: list[dict]) -> str:
+    """Append this run's cells to a cumulative CSV instead of overwriting.
+
+    Every run so far wrote a fresh report and nothing accumulated, so "have we
+    already measured this?" had no answer short of re-reading old artifacts.
+    That is how a re-derivation of data already collected in an earlier run got
+    proposed as new work. One append-only file makes the question a lookup.
+
+    Keyed by (run, window, market, arm, metric) — the run id keeps repeated
+    looks at the same window visible rather than silently merged, which matters
+    because repeated looks are exactly what erodes an out-of-sample claim.
+    """
+    import csv
+    from datetime import datetime, timezone
+
+    P.ensure_dirs()
+    path = os.path.join(P.RESULTS, LEDGER)
+    cols = ["run_id", "logged_at", "window", "market", "arm", "metric", "value"]
+    exists = os.path.exists(path)
+    with open(path, "a", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        if not exists:
+            w.writeheader()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for r in rows:
+            w.writerow({**r, "logged_at": now})
+    return path
 
 
 def position_pnl(df: pd.DataFrame, pos: np.ndarray, ix: pd.Series,
@@ -479,7 +529,7 @@ def main() -> int:
             continue
         p_ = oos_gate.get(a, [])
         L.append(f"| {a} | {', '.join(p_) or 'none'} ({len(p_)}/{len(per_mkt)}) "
-                 f"| {'PASS' if len(p_) >= 2 else 'fail'} |")
+                 f"| {_gate1_label(len(p_), len(per_mkt))} |")
 
     # Gate 1: arm beats E0 with CI-lo > 0 in >= 2 of 3 markets.
     L += ["", "## Gate 1 — beats E0 with CI-lo > 0 in >= 2 markets", "",
@@ -498,7 +548,7 @@ def main() -> int:
                 passing.append(m)
         gate1[a] = passing
         L.append(f"| {a} | {', '.join(passing) or 'none'} ({len(passing)}/"
-                 f"{len(per_mkt)}) | {'PASS' if len(passing) >= 2 else 'fail'} |")
+                 f"{len(per_mkt)}) | {_gate1_label(len(passing), len(per_mkt))} |")
 
     # Gate 3 — regime. A trailing stop shines in trending markets and whipsaws
     # in choppy ones, so a bull-only result proves nothing about the mechanism
@@ -617,11 +667,35 @@ def main() -> int:
                  "but no arm cleared CI-lo > 0 in >= 2 markets. Suggestive is "
                  "not the bar; record it and stop.")
 
+    # Cumulative ledger — see append_ledger().
+    run_id = os.environ.get("GITHUB_RUN_NUMBER") or datetime.now(
+        timezone.utc).strftime("%Y%m%dT%H%M%S")
+    win = f"{args.since}..{args.until or ''}"
+    led = []
+    for m, res in per_mkt.items():
+        for a, r in res.items():
+            if not r:
+                continue
+            for metric in ("mean_net_rel", "sharpe", "max_dd", "round_trips_yr"):
+                led.append({"run_id": run_id, "window": win, "market": m,
+                            "arm": a, "metric": metric,
+                            "value": r.get(metric)})
+            if r.get("bear", {}).get("n"):
+                led.append({"run_id": run_id, "window": win, "market": m,
+                            "arm": a, "metric": "bear_mean",
+                            "value": r["bear"]["mean"]})
+            if r.get("oos", {}).get("n"):
+                led.append({"run_id": run_id, "window": win, "market": m,
+                            "arm": a, "metric": "oos_mean",
+                            "value": r["oos"]["mean"]})
+    lp = append_ledger(led)
+
     out = os.path.join(P.RESULTS, "exit_bakeoff.md")
     with open(out, "w") as fh:
         fh.write("\n".join(L) + "\n")
     print("\n".join(L))
     print(f"\nwrote {out}")
+    print(f"appended {len(led)} rows to {lp}")
     return 0
 
 
