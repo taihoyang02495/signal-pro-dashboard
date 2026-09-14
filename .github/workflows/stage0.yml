@@ -47,11 +47,14 @@ on:
 permissions:
   contents: read
 
-# A second push while a run is in flight should replace it, not race it for
-# the same cache key.
+# Serialize runs so two jobs never race for the same cache key — but QUEUE
+# rather than cancel. The grid build is the expensive step and it is
+# checkpointed per ticker, so letting an in-flight run finish means the next
+# one restores a complete grid and rebuilds nothing. Cancelling would throw
+# away partial work whose only safe landing point is the post-step cache save.
 concurrency:
   group: stage0-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   score-ab:
