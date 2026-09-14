@@ -44,6 +44,10 @@ on:
         description: 'TEST split start (single-shot evaluation)'
         type: string
         default: '2026-01-22'
+      stage2_since:
+        description: 'Stage 2 window start — wider than TEST so Gate 3 has bear days'
+        type: string
+        default: '2022-01-01'
       workers:
         description: 'Parallel price-fetch workers'
         type: string
@@ -151,12 +155,20 @@ jobs:
         # twice over: each run overwrote the previous report (only the last
         # market survived), and Gate 1 is "beats E0 in >= 2 of 3 markets" —
         # a statistic a single-market run cannot compute at all.
+        #
+        # Window: `stage2_since`, deliberately WIDER than the Stage 1 TEST
+        # split. Gate 3 requires bear-regime days, and the TEST window
+        # (2026-01-22 onward) is almost entirely bull — the live cohort runs
+        # bull 500 / bear 33. Evaluating a drawdown-control change on a
+        # bull-only window would pass it on evidence that never tested
+        # drawdowns. The report labels this a regime-robustness check rather
+        # than a second out-of-sample shot, which it is not.
         env:
           MARKETS: ${{ inputs.markets }}
-          TEST_START: ${{ inputs.test_start }}
+          STAGE2_SINCE: ${{ inputs.stage2_since }}
         run: |
           python3 research/harness/exit_bakeoff.py \
-            --market "$MARKETS" --since "$TEST_START"
+            --market "$MARKETS" --since "$STAGE2_SINCE"
 
       - name: Upload reports
         # always(): a bake-off that fails its gate still writes a report, and a

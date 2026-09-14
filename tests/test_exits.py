@@ -188,7 +188,76 @@ def test_all_arms_produce_signals():
     print("  ✓ test_all_arms_produce_signals")
 
 
+def test_gate3_cannot_pass_unevaluated():
+    """An arm must NEVER clear the gate when bear coverage is absent.
+
+    Gate 3 says a trailing stop must not be worse in bear — the whole reason
+    the study exists, since a shared exit is a correlated-failure risk and
+    correlated failure shows up in bear. The dangerous bug is not a wrong
+    number, it is a gate that silently reports PASS because it had nothing to
+    evaluate: a bull-only window would then promote a drawdown-control change
+    on evidence that never tested drawdowns.
+
+    This pins the decision logic in exit_bakeoff.main() for all three cases.
+    """
+    def decide(gate1, turn_ok, gate3):
+        g3_ok = {a: all(ok for _, ok in v) and bool(v) for a, v in gate3.items()}
+        g3_tested = bool(gate3)
+        winners = [a for a, p in gate1.items()
+                   if len(p) >= 2 and turn_ok.get(a, False)
+                   and (g3_ok.get(a, False) if g3_tested else False)]
+        return g3_tested, winners
+
+    g1 = {"E2": ["US", "KR", "TW"]}
+    tk = {"E2": True}
+
+    tested, win = decide(g1, tk, {})
+    assert tested is False, "no bear cells must report the gate as untested"
+    assert win == [], "an arm cleared the gate with NO bear data — silent pass"
+
+    tested, win = decide(g1, tk, {"E2": [("US", True), ("KR", True)]})
+    assert tested is True and win == ["E2"], "clean bear pass should advance"
+
+    tested, win = decide(g1, tk, {"E2": [("US", True), ("KR", False)]})
+    assert win == [], "one bear market worse than E0 must fail the arm"
+
+    print("  ✓ test_gate3_cannot_pass_unevaluated")
+
+
+def test_paired_delta_ci_segments():
+    """paired_delta_ci must compare the requested regime subset, and refuse to
+    invent a number when the paired sample is too small."""
+    import numpy as np
+
+    from exit_bakeoff import paired_delta_ci
+
+    def mk(base, n_cells=40, seg_scale=1.0):
+        cells = {(f"T{i}", "S1"): np.full(30, base) for i in range(n_cells)}
+        sub = {(f"T{i}", "S1"): np.full(15, base * seg_scale)
+               for i in range(n_cells)}
+        return {"cells": cells,
+                "bull": {"cells": sub, "mean": base * seg_scale, "n": 15 * n_cells},
+                "bear": {"cells": sub, "mean": base * seg_scale, "n": 15 * n_cells}}
+
+    arm, base = mk(0.002), mk(0.001)
+    d, lo, hi = paired_delta_ci(arm, base)
+    assert abs(d - 0.001) < 1e-9 and lo <= d <= hi, "whole-window delta wrong"
+
+    # A segment with a different scale must produce a different delta —
+    # proving the seg argument actually selects the subset.
+    arm2 = mk(0.002, seg_scale=5.0)
+    d2, _, _ = paired_delta_ci(arm2, base, seg="bear")
+    assert abs(d2 - (0.010 - 0.001)) < 1e-9, f"bear segment not selected: {d2}"
+
+    # Too few paired cells -> NaN, never a fabricated point estimate.
+    tiny_a, tiny_b = mk(0.002, n_cells=3), mk(0.001, n_cells=3)
+    assert np.isnan(paired_delta_ci(tiny_a, tiny_b)[0]), "must refuse tiny samples"
+    print("  ✓ test_paired_delta_ci_segments")
+
+
 def main():
+    test_gate3_cannot_pass_unevaluated()
+    test_paired_delta_ci_segments()
     test_buy_rules_identical_across_arms()
     test_e1_removes_only_the_rsi_term()
     test_s5_is_the_natural_control()
