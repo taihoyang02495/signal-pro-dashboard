@@ -31,8 +31,27 @@ V3_sharpe / V4_calmar are the decisive controls: if a clean single-metric
 objective ALSO lands at ~6.5, the composite's brokenness is not the
 explanation and the structural finding stands on its own.
 
-Runs entirely offline off the replay grid's persisted score components
-(replay_champion.SCORE_COMPONENTS) — no engine re-run, seconds not hours.
+WHAT "REALIZED FORWARD RANK" MEANS HERE
+---------------------------------------
+At each cursor, pick a champion by in-sample score, then rank all 12 strategies
+by the return each would ACTUALLY have earned over the next ~quarter (its
+in-position flag times the ticker's realized returns), and report where the
+pick landed. Random = 6.5 of 12. This is a port of
+`replay_analysis.q1_snooping`, which is where the 6.2 baseline came from, so
+the two are directly comparable.
+
+It is deliberately not score persistence. Ranking by the score vector at the
+next cursor — which an earlier version of this module did — is close to
+tautological: cursors are 5 trading days apart while the backtest window is
+three years, so consecutive rankings share ~99% of their input and every
+variant scores near rank 1. That number looks like a result and answers
+nothing.
+
+Recomputes score variants offline from the replay grid's persisted components
+(replay_champion.SCORE_COMPONENTS) — no engine re-run. The realized-return
+ranking additionally reads research/data/prices_replay/, and the run aborts
+rather than reporting ranks computed over whatever few tickers happen to be
+cached.
 
 Usage:
     python3 research/harness/score_ab.py [--grid extend_all.csv]
@@ -60,6 +79,12 @@ from lib.signal_pro import CAGR_CAP, score  # noqa: E402
 STRATS = [f"S{i}" for i in range(1, 13)]
 COMPONENTS = ("cagr", "sharpe", "sortino", "calmar", "max_dd",
               "win_rate", "profit_factor", "n_trades")
+
+# Forward-evaluation window, matching replay_analysis.q1_snooping so the 6.2 /
+# 0.064 baselines are comparable: 13 weekly cursors ~ one quarter, sampled
+# every 4th cursor so the windows barely overlap.
+QTR = 13
+DE_OVERLAP = 4
 
 # Pre-registered thresholds — see the module docstring.
 GATE_RANK_BETTER = 5.70
@@ -151,35 +176,90 @@ def rescore(grid: pd.DataFrame, variant: str) -> pd.DataFrame:
 
 # ── metrics ──────────────────────────────────────────────────────────────────
 
-def realized_rank(grid: pd.DataFrame, variant: str) -> dict:
-    """Where the chosen champion actually lands in the NEXT cursor's ranking.
+def attach_forward_returns(grid: pd.DataFrame) -> pd.DataFrame:
+    """Add `fwd_r`: the ticker's return from cursor i to cursor i+1.
 
-    Mirrors replay_analysis.q1_snooping: pick by in-sample score at cursor t,
-    then rank all 12 by their realized score at t+1. Random = 6.5 of 12.
+    Same construction as replay_analysis.load(), so the realized-performance
+    numbers below are computed on the same footing as the 6.2 / 0.064
+    baselines they are compared against.
     """
+    g = grid.copy()
+    g["date"] = pd.to_datetime(g["date"])
+    g = g.sort_values(["ticker", "date"]).reset_index(drop=True)
+    out = pd.Series(np.nan, index=g.index)
+    for t, tg in g.groupby("ticker", sort=False):
+        path = os.path.join(P.PRICES_REPLAY, f"{t}.csv")
+        if not os.path.exists(path):
+            continue
+        px = pd.read_csv(path, index_col=0, parse_dates=True)
+        close = px["Close"] if "Close" in px.columns else px.iloc[:, 0]
+        c = close.reindex(tg["date"]).to_numpy(dtype=float)
+        r = np.full(len(tg), np.nan)
+        if len(c) > 1:
+            r[:-1] = c[1:] / c[:-1] - 1.0
+        out.loc[tg.index] = r
+    g["fwd_r"] = out
+    return g
+
+
+def realized_rank(grid: pd.DataFrame, variant: str) -> dict:
+    """Where the variant's champion lands in the REALIZED forward ranking.
+
+    A faithful port of replay_analysis.q1_snooping, which is what produced the
+    6.2-of-12 baseline: at cursor i, pick by in-sample score; rank all 12 by
+    the return each would actually have earned over the next QTR cursors
+    (its in-position flag times the ticker's realized returns); report where
+    the pick landed. Random = 6.5 of 12.
+
+    This is NOT score persistence. An earlier version of this function ranked
+    by the score vector at cursor i+1, which is close to tautological —
+    consecutive cursors are 5 trading days apart while the backtest window is
+    three years, so ~99% of the window is shared and the ranking barely moves.
+    It would have scored every variant near rank 1 and answered a question
+    nobody asked. The pre-registered thresholds were written against the
+    q1_snooping semantics, so matching it here restores the pre-registration
+    rather than bending it.
+
+    `rho` likewise mirrors the baseline: the WITHIN-(ticker, cursor) Spearman
+    across the 12 strategies, averaged. A pooled correlation of champion score
+    against champion forward return is a different and much weaker statistic,
+    dominated by level differences between tickers.
+    """
+    from scipy.stats import spearmanr
+
+    if "fwd_r" not in grid.columns:
+        raise SystemExit("realized_rank needs fwd_r — call attach_forward_returns first")
+
     g = rescore(grid, variant).sort_values(["ticker", "date"])
-    ranks, ins, fwd = [], [], []
+    ranks, rhos = [], []
     for _, tg in g.groupby("ticker", sort=False):
-        mats = list(tg["_score_mat"])
-        champs = list(tg["champion"])
-        cscore = list(tg["champion_score"])
-        for i in range(len(mats) - 1):
-            nxt = np.asarray(mats[i + 1], dtype=float)
-            if np.all(np.isnan(nxt)):
+        tg = tg.reset_index(drop=True)
+        n = len(tg)
+        if n < QTR + 1:
+            continue
+        fr = np.nan_to_num(tg["fwd_r"].to_numpy(dtype=float))
+        mats = np.asarray(list(tg["_score_mat"]), dtype=float)
+        pos = np.column_stack([
+            tg[f"{s}_pos"].to_numpy(dtype=float) if f"{s}_pos" in tg.columns
+            else np.zeros(n) for s in STRATS])
+        for i in range(0, n - QTR, DE_OVERLAP):
+            w = slice(i, i + QTR)
+            scores = mats[i]
+            if np.isnan(scores).any():
                 continue
-            k = STRATS.index(champs[i])
-            if np.isnan(nxt[k]):
-                continue
-            order = pd.Series(nxt).rank(ascending=False, na_option="bottom")
-            ranks.append(float(order.iloc[k]))
-            ins.append(cscore[i])
-            fwd.append(float(nxt[k]))
+            # What each strategy would actually have earned over the window.
+            realized = np.prod(1.0 + pos[w] * fr[w, None], axis=0) - 1.0
+            rho = spearmanr(scores, realized).correlation
+            if not np.isnan(rho):
+                rhos.append(float(rho))
+            order = pd.Series(realized).rank(ascending=False)
+            ranks.append(float(order.iloc[int(np.argmax(scores))]))
     if not ranks:
         return {"n": 0, "mean_rank": np.nan, "rho": np.nan,
                 "top3": np.nan, "bot3": np.nan}
     r = np.array(ranks)
-    rho = pd.Series(ins).corr(pd.Series(fwd), method="spearman")
-    return {"n": len(r), "mean_rank": float(r.mean()), "rho": float(rho),
+    return {"n": len(r), "mean_rank": float(r.mean()),
+            "rho": float(np.mean(rhos)) if rhos else np.nan,
             "top3": float((r <= 3).mean()), "bot3": float((r >= 10).mean())}
 
 
@@ -198,7 +278,11 @@ def flip_stream(grid: pd.DataFrame, variant: str) -> pd.DataFrame:
     g["prev"] = g.groupby("ticker")["state"].shift(1)
     fl = g[g["prev"].notna() & (g["state"] != g["prev"])].copy()
     fl["to_signal"] = fl["state"]
-    return fl[["date", "ticker", "market", "to_signal"]].reset_index(drop=True)
+    out = fl[["date", "ticker", "market", "to_signal"]].reset_index(drop=True)
+    # attach_forward_returns parses `date`; the evaluator's flip contract is
+    # ISO strings everywhere else, so hand back the same shape it always had.
+    out["date"] = pd.to_datetime(out["date"]).dt.strftime("%Y-%m-%d")
+    return out
 
 
 # ── report ───────────────────────────────────────────────────────────────────
@@ -209,16 +293,32 @@ def main() -> int:
     ap.add_argument("--entry-lag", type=int, default=1,
                     help="evaluator entry lag; 1 is the realistic convention")
     ap.add_argument("--skip-flips", action="store_true",
-                    help="rank metrics only (skips price-dependent evaluation)")
+                    help="rank metrics only (skips the flip-stream comparison)")
+    ap.add_argument("--min-price-coverage", type=float, default=0.80,
+                    help="fail if fewer than this fraction of grid rows get a "
+                         "forward return; a silently empty fwd_r would make "
+                         "every realized rank meaningless rather than absent")
     args = ap.parse_args()
 
-    grid = load_grid(args.grid)
+    grid = attach_forward_returns(load_grid(args.grid))
+    cov = float(grid["fwd_r"].notna().mean())
+    if cov < args.min_price_coverage:
+        raise SystemExit(
+            f"forward-return coverage {cov:.1%} < {args.min_price_coverage:.0%} — "
+            f"price cache at {P.PRICES_REPLAY} is incomplete. The realized-rank "
+            f"metric is computed from prices; running without them would report "
+            f"ranks over a handful of tickers as though they were the panel.")
+
     L = ["# Stage 0 — score-variant A/B", "",
          f"grid `{args.grid}` — {len(grid)} rows, {grid.ticker.nunique()} tickers",
          f"TRAIN < {TRAIN_END} · TEST >= {TEST_START} · entry_lag={args.entry_lag} "
-         f"· CAGR_CAP={CAGR_CAP}", "",
+         f"· CAGR_CAP={CAGR_CAP} · forward-return coverage {cov:.1%}", "",
+         f"Ranking is by REALIZED return over the next {QTR} cursors (~1 quarter), "
+         f"sampled every {DE_OVERLAP}th cursor — the same construction as "
+         "`replay_analysis.q1_snooping`, which is what the baselines below "
+         "came from.", "",
          "Baselines to beat: champion realized forward rank **6.2** of 12 "
-         "(random 6.5); in-sample score -> forward rank rho **0.064**.", "",
+         "(random 6.5); within-(ticker,cursor) score-vs-realized rho **0.064**.", "",
          "## Realized forward rank (lower is better; random = 6.50)", "",
          "| variant | split | n | mean rank | rho | top3 | bottom3 |",
          "|---|---|---:|---:|---:|---:|---:|"]

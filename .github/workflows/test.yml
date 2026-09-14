@@ -70,3 +70,11 @@ jobs:
         # Pins the study's core control: BUY rules must be byte-identical
         # across all five exit arms, or every measured difference is confounded.
         run: python tests/test_exits.py
+      - name: Run score-variant A/B test (Stage 0)
+        # Pins what "realized forward rank" measures. The first implementation
+        # ranked by the SCORE at the next cursor, which is near-tautological
+        # (5-day cursor step, 3-year window) and scores a skill-free selector
+        # at ~1.7 of 12 — it would have reported the selection layer as nearly
+        # perfect. The test separates that statistic from the realized-return
+        # one on the same fixture, and checks both a null and a planted signal.
+        run: python tests/test_score_ab.py
