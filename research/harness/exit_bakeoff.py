@@ -40,7 +40,8 @@ under the shipped v1 score() a smaller drawdown RAISES nothing — the drawdown
 term is sign-inverted, so this study would be scored backwards.
 
 Usage:
-    python3 research/harness/exit_bakeoff.py --market US
+    python3 research/harness/exit_bakeoff.py              # all three markets
+    python3 research/harness/exit_bakeoff.py --market US  # one market
 """
 
 from __future__ import annotations
@@ -105,10 +106,19 @@ def position_pnl(df: pd.DataFrame, pos: np.ndarray, ix: pd.Series,
 
 def run_arm(tickers: list[str], market: str, arm: str,
             since: str | None) -> dict:
+    """Evaluate one exit arm over a market.
+
+    Per-(ticker, strategy) series are kept in a dict rather than concatenated
+    blindly, so arm-vs-E0 comparisons can be PAIRED on the same cell. If a
+    ticker or strategy drops out for one arm but not another, a flat
+    concatenation would silently misalign the two and the bootstrap would be
+    comparing different populations.
+    """
     ix = closes(INDEX_PROXY[market])
     if ix is None:
         return {}
-    rel_all, dds, rts = [], [], []
+    cells: dict[tuple, np.ndarray] = {}
+    dds, rts = [], []
     for t in tickers:
         df = load_ohlcv(t)
         if df is None or len(df) < 300:
@@ -134,20 +144,49 @@ def run_arm(tickers: list[str], market: str, arm: str,
             m = position_pnl(sub, pos, ix, market)
             if not m:
                 continue
-            rel_all.append(m["net_rel_daily"])
+            cells[(t, s)] = m["net_rel_daily"]
             dds.append(m["max_dd"])
             rts.append(m["round_trips_yr"])
-    if not rel_all:
+    if not cells:
         return {}
-    flat = np.concatenate(rel_all)
-    return {"rel": flat, "mean_net_rel": float(np.nanmean(flat)),
+    flat = np.concatenate(list(cells.values()))
+    return {"cells": cells, "rel": flat,
+            "mean_net_rel": float(np.nanmean(flat)),
             "sharpe": sharpe(flat), "max_dd": float(np.nanmean(dds)),
             "round_trips_yr": float(np.nanmean(rts)), "n": len(flat)}
 
 
+def paired_delta_ci(arm_res: dict, base_res: dict,
+                    n_boot: int = 2000, seed: int = 7) -> tuple:
+    """Bootstrap CI on (arm - E0) mean daily net index-relative return.
+
+    Gate 1 requires the delta's CI-lo > 0, which the first version reported no
+    CI for at all — the gate was unevaluable. Resampling is over (ticker,
+    strategy) CELLS, not over days: days within a cell are serially dependent,
+    so a day-level bootstrap would understate the interval badly.
+    """
+    if not arm_res or not base_res:
+        return (float("nan"),) * 3
+    keys = sorted(set(arm_res["cells"]) & set(base_res["cells"]))
+    if len(keys) < 10:
+        return (float("nan"),) * 3
+    d = np.array([np.nanmean(arm_res["cells"][k]) - np.nanmean(base_res["cells"][k])
+                  for k in keys], dtype=float)
+    d = d[~np.isnan(d)]
+    if len(d) < 10:
+        return (float("nan"),) * 3
+    rng = np.random.default_rng(seed)
+    bs = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(n_boot)]
+    return (float(d.mean()), float(np.percentile(bs, 2.5)),
+            float(np.percentile(bs, 97.5)))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--market", default="US", choices=["US", "KR", "TW"])
+    ap.add_argument("--market", default="ALL",
+                    help='"ALL" (default), one market, or a comma list '
+                         '("US,KR"). Gate 1 counts markets, so a single-market '
+                         'run cannot evaluate it.')
     ap.add_argument("--since", default=TEST_START)
     ap.add_argument("--limit", type=int, default=0,
                     help="cap tickers (smoke runs)")
@@ -158,8 +197,19 @@ def main() -> int:
     if args.limit:
         uni = uni[:args.limit]
 
+    KNOWN = ("US", "KR", "TW")
+    req = args.market.strip().upper()
+    if req in ("", "ALL"):
+        markets = list(KNOWN)
+    else:
+        markets = [m.strip() for m in req.split(",") if m.strip()]
+        bad = [m for m in markets if m not in KNOWN]
+        if bad:
+            raise SystemExit(f"unknown market(s): {', '.join(bad)} "
+                             f"(known: {', '.join(KNOWN)})")
+
     L = ["# Stage 2 — exit diversification bake-off", "",
-         f"market={args.market} · TEST >= {args.since} · {len(uni)} tickers × "
+         f"markets={','.join(markets)} · TEST >= {args.since} · "
          f"{len(STRATS)} strategies × {len(EX.ARM_NAMES)} arms · "
          f"trials={N_TRIALS}", "",
          "Buy rules are identical across arms; only the exit varies. Entry-"
@@ -168,57 +218,126 @@ def main() -> int:
          "Pre-registered gate is in the module docstring. SHIP NOTHING if E1 "
          "is worse than E0.", ""]
 
-    if not uni:
+    # All markets in ONE run. Gate 1 is "beats E0 in >= 2 of 3 markets", so a
+    # per-market invocation cannot evaluate it at all — and, writing to a fixed
+    # filename, each market silently overwrote the last.
+    per_mkt: dict[str, dict] = {}
+    for m in markets:
+        uni = [t for t in _universe() if market_of(t) == m]
+        if args.limit:
+            uni = uni[:args.limit]
+        if not uni:
+            L += [f"## {m}", "", "_no cached price data — skipped_", ""]
+            continue
+        res = {a: run_arm(uni, m, a, args.since) for a in EX.ARM_NAMES}
+        if not res.get("E0_production"):
+            L += [f"## {m}", "", "_baseline arm produced no cells — skipped_", ""]
+            continue
+        per_mkt[m] = res
+        base = res["E0_production"]
+
+        L += [f"## {m} — {len(uni)} tickers", "",
+              "| arm | mean net rel (daily) | Sharpe | max DD | round-trips/yr "
+              "| DSR | vs E0 | delta CI |",
+              "|---|---:|---:|---:|---:|---:|---:|---|"]
+        for a in EX.ARM_NAMES:
+            r = res.get(a)
+            if not r:
+                L.append(f"| {a} | — | — | — | — | — | — | — |")
+                continue
+            dsr = deflated_sharpe(r["sharpe"], r["n"], N_TRIALS,
+                                  max(np.nanvar(r["rel"]), 1e-12))
+            d, lo, hi = paired_delta_ci(r, base)
+            ci = "—" if np.isnan(lo) else f"[{lo:+.5f},{hi:+.5f}]"
+            L.append(f"| {a} | {r['mean_net_rel']:+.5f} | {r['sharpe']:+.3f} | "
+                     f"{r['max_dd']:.2f}% | {r['round_trips_yr']:.2f} | "
+                     f"{dsr:.3f} | {d:+.5f} | {ci} |")
+        L.append("")
+
+    if not per_mkt:
         L += ["## Result", "",
-              "**NOT RUN** — no cached price data. Regenerate first:", "",
-              "```", "python3 research/audit/replay_champion.py --mode extend --workers 6",
-              "python3 research/audit/replay_champion.py --mode extend --consolidate", "```"]
+              "**NOT RUN** — no cached price data. Fetch prices first:", "",
+              "```",
+              "python3 research/audit/replay_champion.py --mode prices",
+              "```"]
         out = os.path.join(P.RESULTS, "exit_bakeoff.md")
         with open(out, "w") as fh:
             fh.write("\n".join(L) + "\n")
         print("\n".join(L))
         return 1
 
-    res = {a: run_arm(uni, args.market, a, args.since) for a in EX.ARM_NAMES}
-    base = res.get("E0_production", {})
-
-    L += ["| arm | mean net rel (daily) | Sharpe | max DD | round-trips/yr | DSR | vs E0 |",
-          "|---|---:|---:|---:|---:|---:|---:|"]
-    for a in EX.ARM_NAMES:
-        r = res.get(a)
-        if not r:
-            L.append(f"| {a} | — | — | — | — | — | — |")
+    # Gate: is the shared RSI>78 exit load-bearing? (per market)
+    L += ["## Gate — is the shared RSI>78 exit load-bearing?", "",
+          "| market | E0 | E1 (no RSI) | E1 - E0 | CI | E1 better |",
+          "|---|---:|---:|---:|---|:--:|"]
+    e1_wins = 0
+    for m, res in per_mkt.items():
+        e0, e1 = res["E0_production"], res.get("E1_no_rsi")
+        if not e1:
             continue
-        dsr = deflated_sharpe(r["sharpe"], r["n"], N_TRIALS,
-                              max(np.nanvar(r["rel"]), 1e-12))
-        delta = (r["mean_net_rel"] - base["mean_net_rel"]) if base else np.nan
-        L.append(f"| {a} | {r['mean_net_rel']:+.5f} | {r['sharpe']:+.3f} | "
-                 f"{r['max_dd']:.2f}% | {r['round_trips_yr']:.2f} | {dsr:.3f} | "
-                 f"{delta:+.5f} |")
-
-    e1, e0 = res.get("E1_no_rsi"), base
-    L += ["", "## Gate — is the shared RSI>78 exit load-bearing?", ""]
-    if e1 and e0:
+        d, lo, hi = paired_delta_ci(e1, e0)
         better = e1["mean_net_rel"] > e0["mean_net_rel"]
-        L += [f"- E1 (no RSI exit) mean net rel **{e1['mean_net_rel']:+.5f}** vs "
-              f"E0 **{e0['mean_net_rel']:+.5f}**",
-              "", ("- E1 beats E0 → the shared exit is **costing** money; "
-                   "diversifying exits is worth pursuing."
-                   if better else
-                   "- E1 is worse than E0 → the shared exit is **load-bearing**, "
-                   "the 'single point of failure' framing was wrong. "
-                   "**SHIP NOTHING** — and record this negative, it is valuable.")]
-    else:
-        L.append("- insufficient data to evaluate E1 vs E0")
+        e1_wins += int(better)
+        ci = "—" if np.isnan(lo) else f"[{lo:+.5f},{hi:+.5f}]"
+        L.append(f"| {m} | {e0['mean_net_rel']:+.5f} | {e1['mean_net_rel']:+.5f} "
+                 f"| {d:+.5f} | {ci} | {'yes' if better else 'NO'} |")
 
-    L += ["", "## Turnover gate (<= 1.5x E0)", ""]
+    # Gate 1: arm beats E0 with CI-lo > 0 in >= 2 of 3 markets.
+    L += ["", "## Gate 1 — beats E0 with CI-lo > 0 in >= 2 markets", "",
+          "| arm | markets passing | verdict |", "|---|---|:--:|"]
+    gate1 = {}
     for a in EX.ARM_NAMES:
-        r = res.get(a)
-        if not r or not base:
+        if a == "E0_production":
             continue
-        mult = r["round_trips_yr"] / max(base["round_trips_yr"], 1e-9)
-        L.append(f"- `{a}` {r['round_trips_yr']:.2f}/yr = {mult:.2f}x E0 "
-                 f"{'PASS' if mult <= GATE_TURNOVER_MULT else 'FAIL'}")
+        passing = []
+        for m, res in per_mkt.items():
+            r = res.get(a)
+            if not r:
+                continue
+            _, lo, _ = paired_delta_ci(r, res["E0_production"])
+            if not np.isnan(lo) and lo > 0:
+                passing.append(m)
+        gate1[a] = passing
+        L.append(f"| {a} | {', '.join(passing) or 'none'} ({len(passing)}/"
+                 f"{len(per_mkt)}) | {'PASS' if len(passing) >= 2 else 'fail'} |")
+
+    # Turnover gate, per market.
+    L += ["", "## Turnover gate (<= 1.5x E0)", "",
+          "| arm | " + " | ".join(per_mkt) + " |",
+          "|---|" + "---|" * len(per_mkt)]
+    turn_ok = {}
+    for a in EX.ARM_NAMES:
+        cells, ok = [], True
+        for m, res in per_mkt.items():
+            r, b = res.get(a), res["E0_production"]
+            if not r:
+                cells.append("—")
+                continue
+            mult = r["round_trips_yr"] / max(b["round_trips_yr"], 1e-9)
+            ok = ok and mult <= GATE_TURNOVER_MULT
+            cells.append(f"{mult:.2f}x {'OK' if mult <= GATE_TURNOVER_MULT else 'FAIL'}")
+        turn_ok[a] = ok
+        L.append(f"| {a} | " + " | ".join(cells) + " |")
+
+    # Verdict.
+    winners = [a for a, p in gate1.items()
+               if len(p) >= 2 and turn_ok.get(a, False)]
+    L += ["", "## Verdict", "",
+          f"- E1 beat E0 in **{e1_wins} of {len(per_mkt)}** markets",
+          f"- Arms clearing Gate 1 (CI-lo > 0 in >= 2 markets) AND the turnover "
+          f"gate: **{', '.join(winners) if winners else 'none'}**", ""]
+    if e1_wins == 0:
+        L.append("**SHIP NOTHING** — E1 never beat E0, so the shared RSI exit is "
+                 "load-bearing and the 'single point of failure' framing was "
+                 "wrong. A valuable negative: record it and stop.")
+    elif winners:
+        L.append(f"**ADVANCE** — {', '.join(winners)} cleared the pre-registered "
+                 "gate. Next: confirm on the kr_bear replay for bear-regime "
+                 "power before any cutover.")
+    else:
+        L.append("**SHIP NOTHING** — E1 beating E0 in some markets is suggestive, "
+                 "but no arm cleared CI-lo > 0 in >= 2 markets. Suggestive is "
+                 "not the bar; record it and stop.")
 
     out = os.path.join(P.RESULTS, "exit_bakeoff.md")
     with open(out, "w") as fh:

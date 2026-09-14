@@ -147,14 +147,16 @@ jobs:
 
       - name: Stage 2 — exit diversification bake-off
         if: ${{ inputs.run_stage2 }}
+        # ONE invocation covering every market. Looping per market was wrong
+        # twice over: each run overwrote the previous report (only the last
+        # market survived), and Gate 1 is "beats E0 in >= 2 of 3 markets" —
+        # a statistic a single-market run cannot compute at all.
         env:
           MARKETS: ${{ inputs.markets }}
           TEST_START: ${{ inputs.test_start }}
         run: |
-          for m in $(printf '%s' "$MARKETS" | tr ',' ' '); do
-            python3 research/harness/exit_bakeoff.py \
-              --market "$m" --since "$TEST_START"
-          done
+          python3 research/harness/exit_bakeoff.py \
+            --market "$MARKETS" --since "$TEST_START"
 
       - name: Upload reports
         # always(): a bake-off that fails its gate still writes a report, and a
