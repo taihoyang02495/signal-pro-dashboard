@@ -287,6 +287,48 @@ def flip_stream(grid: pd.DataFrame, variant: str) -> pd.DataFrame:
 
 # ── report ───────────────────────────────────────────────────────────────────
 
+def verdict_for(rank: float, rho: float, ci_pass: int, ci_eval: int) -> str:
+    """Apply the pre-registered rule. Separated from main() so it is testable.
+
+    The rule has THREE conditions, and "two of three" is not a verdict. When
+    the third cannot be evaluated — too few flips in too few markets — the
+    honest answer is INCOMPLETE, not a pass on the strength of the other two.
+    An earlier version could never evaluate it at all (it read compare()'s
+    interval under the wrong keys, so every CI was NaN) and printed
+    "OBJECTIVE WAS THE PROBLEM (pending ...)", which reads as a result.
+    """
+    ranks_ok = rank <= GATE_RANK_BETTER and rho >= GATE_RHO
+    if ranks_ok and ci_eval < 2:
+        return (f"**INCOMPLETE** — V2 clears the rank and rho conditions, but "
+                f"the third (CI-lo > 0 in >= 2 of 3 markets) could be evaluated "
+                f"in only {ci_eval} market(s). Not enough flips to judge. The "
+                f"pre-registered rule is not satisfied, and 'two of three "
+                f"conditions' is not a verdict.")
+    if ranks_ok and ci_pass >= 2:
+        return ("**OBJECTIVE WAS THE PROBLEM** — all three pre-registered "
+                "conditions met; the selection layer is not random under a "
+                "coherent objective.")
+    if ranks_ok:
+        return (f"**AMBIGUOUS** — V2 clears rank and rho but the CI condition "
+                f"passed in only {ci_pass} of {ci_eval} evaluable markets "
+                f"(needs 2). Report, claim nothing, do not gate Stage 1.")
+    if GATE_RANK_STRUCTURAL[0] <= rank <= GATE_RANK_STRUCTURAL[1]:
+        # The written rule is "rank in band AND no market with CI-lo > 0".
+        # With unevaluable CIs the second clause is unverified, not satisfied.
+        if ci_eval < 2:
+            return (f"**STRUCTURAL, PARTIAL** — rank {rank:.3f} is in the "
+                    f"pre-registered band, but the clause 'no market with "
+                    f"CI-lo > 0' could be checked in only {ci_eval} market(s).")
+        if ci_pass == 0:
+            return ("**STRUCTURAL, CONFIRMED** — the finding survives a clean "
+                    "objective. Quote this in the Stage 1 brief.")
+        return (f"**AMBIGUOUS** — rank is in the structural band but {ci_pass} "
+                f"market(s) show CI-lo > 0, which the structural branch "
+                f"excludes.")
+    return "**AMBIGUOUS** — report, claim nothing, do not gate Stage 1."
+
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--grid", default="extend_all.csv")
@@ -331,11 +373,19 @@ def main() -> int:
             L.append(f"| {v} | {sp_name} | {m['n']} | {m['mean_rank']:.3f} | "
                      f"{m['rho']:.4f} | {m['top3']:.1%} | {m['bot3']:.1%} |")
 
+    # Third pre-registered condition: compare(V2, V0) CI-lo > 0 in >= 2 of 3
+    # markets. Tracked as (markets passing, markets that could be judged at
+    # all) so an unevaluable condition is never silently scored as a failure —
+    # the same trap Stage 2's Gate 1 fell into.
+    ci_pass = ci_eval = 0
     if not args.skip_flips:
         try:
             from evaluator import compare, enrich
             L += ["", "## BUY index-relative hit @10d vs V0 (paired bootstrap)", "",
-                  "| variant | market | delta | CI-lo | CI-hi |", "|---|---|---:|---:|---:|"]
+                  "`n<10` on either side is reported as UNEVALUABLE rather than "
+                  "as a failure: too few flips is an absence of evidence.", "",
+                  "| variant | market | delta | CI-lo | CI-hi | n cand | n base |",
+                  "|---|---|---:|---:|---:|---:|---:|"]
             base = enrich(flip_stream(split(grid, "test"), "V0_shipped"),
                           entry_lag=args.entry_lag)
             for v in VARIANTS:
@@ -343,25 +393,27 @@ def main() -> int:
                     continue
                 cand = enrich(flip_stream(split(grid, "test"), v),
                               entry_lag=args.entry_lag)
-                for mkt, d in (compare(cand, base, horizon=10) or {}).items():
-                    L.append(f"| {v} | {mkt} | {d.get('delta', float('nan')):+.4f} | "
-                             f"{d.get('lo', float('nan')):+.4f} | "
-                             f"{d.get('hi', float('nan')):+.4f} |")
+                for mkt, d in sorted((compare(cand, base, horizon=10) or {}).items()):
+                    # compare() returns the interval as a ("ci") TUPLE. Reading
+                    # d["lo"]/d["hi"] — which is what this did — silently yields
+                    # NaN for every market, so the condition below could never
+                    # be met and the verdict always read "pending".
+                    lo, hi = d.get("ci", (np.nan, np.nan))
+                    ok = np.isfinite(lo) and np.isfinite(hi)
+                    if v == "V2_dd_cagr":
+                        ci_eval += int(ok)
+                        ci_pass += int(ok and lo > 0)
+                    cell = (f"{lo:+.4f} | {hi:+.4f}" if ok
+                            else "UNEVALUABLE | UNEVALUABLE")
+                    L.append(f"| {v} | {mkt} | {d.get('delta', np.nan):+.4f} | "
+                             f"{cell} | {d.get('n_c', 0)} | {d.get('n_b', 0)} |")
         except Exception as e:  # price caches absent -> rank table still stands
             L += ["", f"_flip-stream evaluation skipped: {type(e).__name__}: "
                       f"{str(e)[:160]}_"]
 
     v2 = res.get("V2_dd_cagr:test", {})
     rank, rho = v2.get("mean_rank", np.nan), v2.get("rho", np.nan)
-    if rank <= GATE_RANK_BETTER and rho >= GATE_RHO:
-        verdict = ("**OBJECTIVE WAS THE PROBLEM** (pending the >=2-of-3-market "
-                   "CI condition) — the selection layer is not random under a "
-                   "coherent objective.")
-    elif GATE_RANK_STRUCTURAL[0] <= rank <= GATE_RANK_STRUCTURAL[1]:
-        verdict = ("**STRUCTURAL, CONFIRMED** — the finding survives a clean "
-                   "objective. Quote this in the Stage 1 brief.")
-    else:
-        verdict = "**AMBIGUOUS** — report, claim nothing, do not gate Stage 1."
+    verdict = verdict_for(rank, rho, ci_pass, ci_eval)
 
     L += ["", "## Verdict", "",
           f"V2 TEST mean rank **{rank:.3f}**, rho **{rho:.4f}**.", "", verdict, "",

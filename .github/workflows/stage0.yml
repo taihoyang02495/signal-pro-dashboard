@@ -167,14 +167,21 @@ jobs:
         run: |
           python3 research/harness/score_ab.py --entry-lag "$ENTRY_LAG"
 
-      - name: Compress the grid
+      - name: Bundle the inputs for local reruns
         # The whole point of persisting score components was to make future
-        # score variants free. Shipping the grid back as an artifact means the
-        # next variant costs seconds locally and never needs this workflow.
+        # score variants free. That only holds if the inputs are actually in
+        # hand — and the realized-return ranking needs the PRICE cache too, not
+        # just the grid. Shipping both back means the next variant, or the next
+        # fix to this analysis, is a local run in seconds instead of another
+        # round-trip through this workflow. (Three round-trips were spent
+        # finding two defects in the analysis; the second one, an unevaluable
+        # CI silently reported as NaN, would have been caught in a minute with
+        # these files present.)
         if: always()
         run: |
           gzip -9 -c research/data/replay/extend_all.csv > extend_all.csv.gz || true
-          ls -lh extend_all.csv.gz || true
+          tar -czf prices_replay.tar.gz -C research/data prices_replay || true
+          ls -lh extend_all.csv.gz prices_replay.tar.gz || true
 
       - name: Upload results
         if: always()
@@ -184,6 +191,7 @@ jobs:
           path: |
             research/results/score_ab.md
             extend_all.csv.gz
+            prices_replay.tar.gz
           if-no-files-found: warn
           retention-days: 30
 

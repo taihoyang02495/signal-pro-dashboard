@@ -230,6 +230,72 @@ def test_v2_fixes_both_defects():
     print(f"  v1-v2 gap exactly 18.0 at max_dd=-30; v2 clips cagr at {CAGR_CAP}")
 
 
+def test_compare_returns_ci_tuple_not_lo_hi():
+    """Pins the contract score_ab reads.
+
+    evaluator.compare() hands back the interval as a ("ci") TUPLE. score_ab
+    read d["lo"]/d["hi"], keys that do not exist, so every CI came back NaN —
+    and the third pre-registered condition (CI-lo > 0 in >= 2 of 3 markets)
+    could never be evaluated. The report still printed a headline verdict.
+
+    No prices needed: compare() uses a rel_<h>d column when one is present.
+    """
+    from evaluator import compare
+
+    rng = np.random.default_rng(1)
+
+    def frame(n_per_market, shift):
+        rows = []
+        for mkt, n in n_per_market.items():
+            for _ in range(n):
+                rows.append({"market": mkt, "to_signal": "BUY",
+                             "rel_10d": rng.normal(shift, 0.05)})
+        return pd.DataFrame(rows)
+
+    cand = frame({"US": 40, "KR": 40, "TW": 3}, +0.02)
+    base = frame({"US": 40, "KR": 40, "TW": 3}, -0.02)
+    out = compare(cand, base, horizon=10, n_boot=200)
+
+    for mkt, d in out.items():
+        assert "ci" in d, f"{mkt}: compare() no longer returns 'ci'"
+        assert "lo" not in d and "hi" not in d, (
+            f"{mkt}: compare() now also returns lo/hi — score_ab reads d['ci'], "
+            "reconcile the two before trusting either")
+        assert isinstance(d["ci"], tuple) and len(d["ci"]) == 2
+
+    # US and KR have enough flips to judge; TW (n=3) must come back NaN so the
+    # caller can report it as unevaluable rather than as a failure.
+    assert all(np.isfinite(out[m]["ci"][0]) for m in ("US", "KR"))
+    assert not np.isfinite(out["TW"]["ci"][0]), (
+        "a 3-flip market must be unevaluable, not a number")
+    print("  compare() contract pinned; thin market returns NaN, not a value")
+
+
+def test_verdict_requires_all_three_conditions():
+    """'Two of three' is not a verdict.
+
+    With the CI bug present, V2 scored rank 1.719 / rho 0.9644 on real data —
+    clearing two conditions by a wide margin — while the third was NaN in every
+    market. That must not read as a pass.
+    """
+    # rank and rho clear; CI unevaluable everywhere
+    assert SA.verdict_for(1.719, 0.9644, 0, 0).startswith("**INCOMPLETE**")
+    # rank and rho clear; CI evaluable but fails
+    assert SA.verdict_for(5.2, 0.30, 0, 3).startswith("**AMBIGUOUS**")
+    # all three clear
+    assert SA.verdict_for(5.2, 0.30, 2, 3).startswith("**OBJECTIVE WAS THE PROBLEM**")
+    # the structural band, CI clause verifiable and clean
+    assert SA.verdict_for(6.2, 0.06, 0, 3).startswith("**STRUCTURAL, CONFIRMED**")
+    # same rank, but the CI clause could not be checked -> PARTIAL, not CONFIRMED
+    assert SA.verdict_for(6.2, 0.06, 0, 0).startswith("**STRUCTURAL, PARTIAL**")
+    # worse than random falls OUTSIDE the band as written (its upper edge is
+    # 6.50, the random value itself) -> the rule returns AMBIGUOUS
+    assert SA.verdict_for(6.589, 0.0075, 0, 3).startswith("**AMBIGUOUS**")
+    # a rank better than the structural band but rho too low is not a pass
+    assert not SA.verdict_for(5.6, 0.01, 2, 3).startswith("**OBJECTIVE")
+    print("  verdict needs all three conditions; unevaluable reads INCOMPLETE")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
