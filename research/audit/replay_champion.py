@@ -23,6 +23,13 @@ Usage:
   python3 research/audit/replay_champion.py --mode validate
   python3 research/audit/replay_champion.py --mode extend [--workers 6]
   python3 research/audit/replay_champion.py --mode validate --analyze
+  python3 research/audit/replay_champion.py --mode extend --consolidate
+  python3 research/audit/replay_champion.py --mode prices [--markets US,KR,TW]
+
+`--mode prices` populates the OHLCV cache and stops. Stage 1 (panel_bakeoff)
+and Stage 2 (exit_bakeoff) read only prices_replay/*.csv, never the replay
+grid, so they do not need the hours-long `--mode extend` run that used to be
+the only way to get those files.
 """
 
 from __future__ import annotations
@@ -242,6 +249,80 @@ def analyze_validation() -> str:
     return "\n".join(lines)
 
 
+def _price_worker(args):
+    t, is_index = args
+    try:
+        # Index symbols are cached as IDX_GSPC.csv etc. evaluator.closes()
+        # accepts either spelling, but "^" in a filename is awkward on some
+        # filesystems and every other module writes the IDX_ form.
+        name = t.replace("^", "IDX_") if is_index else t
+        path = os.path.join(PRICE_DIR, f"{name}.csv")
+        if os.path.exists(path) and os.path.getsize(path) > 10:
+            return (t, -1, None)          # already cached
+        import yfinance as yf
+        df = yf.download(t, start=PRICE_FETCH_START, auto_adjust=True,
+                         progress=False, multi_level_index=False)
+        if df is None or not len(df):
+            return (t, 0, "empty")
+        os.makedirs(PRICE_DIR, exist_ok=True)
+        df.to_csv(path)
+        return (t, len(df), None)
+    except Exception as e:
+        return (t, 0, str(e)[:120])
+
+
+def fetch_prices(workers: int = 6, markets: tuple = ("US", "KR", "TW")) -> int:
+    """Populate the OHLCV cache WITHOUT running any backtest.
+
+    Stage 1 (panel_bakeoff) and Stage 2 (exit_bakeoff) read only
+    research/data/prices_replay/*.csv — they never touch the replay grid. But
+    until now the only way to populate that cache was `--mode extend`, which
+    also runs ~500 tickers x ~90 cursors x 12 backtests. That made two of the
+    three experiments wait hours on compute neither of them needs.
+
+    This fetches prices (plus the three index proxies) and stops.
+    """
+    sys.path.insert(0, os.path.join(REPO, "research", "harness"))
+    from costs import INDEX_PROXY  # noqa: PLC0415
+
+    uni = universe_from_db()
+    uni = uni[uni.market.isin(markets)]
+    jobs = [(t, False) for t in sorted(uni.ticker.unique())]
+    jobs += [(INDEX_PROXY[m], True) for m in markets if m in INDEX_PROXY]
+
+    print(f"fetching prices for {len(jobs)} symbols "
+          f"(from {PRICE_FETCH_START}, workers={workers}) -> {PRICE_DIR}")
+    os.makedirs(PRICE_DIR, exist_ok=True)
+
+    from multiprocessing import Pool
+    ok = cached = failed = 0
+    with Pool(workers) as pool:
+        for i, (t, n, err) in enumerate(pool.imap_unordered(_price_worker, jobs), 1):
+            if n == -1:
+                cached += 1
+            elif err or n == 0:
+                failed += 1
+                print(f"[{i}/{len(jobs)}] {t}: FAILED ({err})", flush=True)
+            else:
+                ok += 1
+            if i % 25 == 0 or i == len(jobs):
+                print(f"[{i}/{len(jobs)}] fetched={ok} cached={cached} "
+                      f"failed={failed}", flush=True)
+
+    print(f"done. fetched={ok} cached={cached} failed={failed}")
+    # An index proxy missing means the whole panel for that market is dead, so
+    # surface it loudly rather than letting panel.py fail obscurely later.
+    for m in markets:
+        sym = INDEX_PROXY.get(m)
+        if not sym:
+            continue
+        p = os.path.join(PRICE_DIR, f"{sym.replace('^', 'IDX_')}.csv")
+        if not (os.path.exists(p) and os.path.getsize(p) > 10):
+            print(f"WARNING: no index cache for {m} ({sym}) — "
+                  f"panel/exit bakeoffs will skip {m}")
+    return 0 if ok or cached else 1
+
+
 def consolidate(mode: str) -> str:
     """Merge replay/<mode>/*.csv into replay/<mode>_all.csv.
 
@@ -290,14 +371,21 @@ def consolidate(mode: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["validate", "extend", "daily", "kr_bear"],
+    ap.add_argument("--mode",
+                    choices=["validate", "extend", "daily", "kr_bear", "prices"],
                     required=True)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--markets", default="US,KR,TW",
+                    help="prices mode: comma-separated markets to fetch")
     ap.add_argument("--analyze", action="store_true",
                     help="validate mode: compare existing output vs live DB")
     ap.add_argument("--consolidate", action="store_true",
                     help="merge existing per-ticker CSVs into <mode>_all.csv and exit")
     args = ap.parse_args()
+
+    if args.mode == "prices":
+        mkts = tuple(m.strip().upper() for m in args.markets.split(",") if m.strip())
+        return fetch_prices(workers=args.workers, markets=mkts)
 
     out_dir = os.path.join(REPLAY_DIR, args.mode)
     os.makedirs(out_dir, exist_ok=True)
