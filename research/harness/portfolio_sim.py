@@ -72,6 +72,7 @@ class SimConfig:
     slip_mult: float = 1.0
     max_participation: float = XC.MAX_PARTICIPATION
     cooldown: int = 5
+    entry_delay: int = 1             # sessions between the decision close and the fill; 2 = skip a day (microstructure control)
     random_book: bool = False
     seed: int = 7
     markets: tuple = ("US", "KR", "TW")
@@ -368,7 +369,11 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
                         continue
                     if not XC.liquidity_ok(slot_usd, r["adv_usd"], cfg.max_participation):
                         continue
-                    nxt = next_session(cal[m], d)
+                    nxt = d
+                    for _ in range(max(1, int(cfg.entry_delay))):
+                        nxt = next_session(cal[m], nxt)
+                        if nxt is None:
+                            break
                     if nxt is None:
                         continue
                     pending_entries.append(dict(ticker=r["ticker"], market=m, signal_date=d, exec_date=nxt,
@@ -392,14 +397,20 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
                           hedge_notional=sum(hedge_notional.values()),
                           **{f"notional_{m}": sum(pos["shares_usd"] for pos in positions.values() if pos["market"] == m) for m in markets}))
 
-    daily_df = pd.DataFrame(daily).set_index("date")
-    trades_df = pd.DataFrame(trades)
+    if not daily:
+        daily_df = pd.DataFrame(columns=["equity", "ret", "cash", "n_open", "hedge_notional"]).rename_axis("date")
+    else:
+        daily_df = pd.DataFrame(daily).set_index("date")
+    trades_df = pd.DataFrame(trades, columns=["ticker", "market", "signal_date", "entry_date", "entry_px",
+                                              "exit_signal_date", "exit_date", "exit_px", "hold", "gross",
+                                              "cost", "slip", "net", "exit_reason", "participation",
+                                              "regime_at_entry", "flagged"]) if not trades else pd.DataFrame(trades)
     summary = summarize(daily_df, trades_df, cfg)
     return SimResult(daily=daily_df, trades=trades_df, summary=summary, cfg=cfg)
 
 
 def summarize(daily: pd.DataFrame, trades: pd.DataFrame, cfg: SimConfig) -> dict:
-    r = daily["ret"].to_numpy(float)
+    r = daily["ret"].to_numpy(float) if len(daily) else np.array([])
     n_tr = len(trades)
     wins = int((trades["net"] > 0).sum()) if n_tr else 0
     wr, wlo, whi = ST.wilson_ci(wins, n_tr) if n_tr else (np.nan, np.nan, np.nan)

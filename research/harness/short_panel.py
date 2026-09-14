@@ -90,9 +90,15 @@ def regime_for(market: str) -> pd.Series | None:
 
 def build_short_panel(market: str, bars: dict | None = None,
                       start: str | None = None, end: str | None = None,
-                      tickers: list[str] | None = None) -> pd.DataFrame:
+                      tickers: list[str] | None = None,
+                      formation: str = "close") -> pd.DataFrame:
     """Long panel: date|ticker|market|rev5|volz|turn20|max21|adv_usd|sigma20|
-    dv60|has_open|flagged|regime. No scores yet — see arm_scores()."""
+    dv60|has_open|flagged|regime. No scores yet — see arm_scores().
+
+    formation="mid" computes rev5 on (High+Low)/2 instead of Close — the
+    microstructure control: if the reversal edge vanishes when the formation
+    return is measured on midpoints, it was closing-print / bid-ask bounce
+    (Conrad-Gultekin-Kaul 1997), not a tradeable effect."""
     bars = bars if bars is not None else load_bars(market, tickers)
     ixk = INDEX_PROXY[market].replace("^", "IDX_")
     ix = bars[ixk]["Close"]
@@ -106,6 +112,9 @@ def build_short_panel(market: str, bars: dict | None = None,
             continue
         ixa = ix.reindex(df.index)               # index aligned to the name's bars; NO ffill
         f = F.compute_short(df["Close"], df["Volume"], ixa)
+        if formation == "mid" and {"High", "Low"}.issubset(df.columns):
+            mid = (df["High"].astype(float) + df["Low"].astype(float)) / 2.0
+            f["rev5"] = F.st_reversal(mid, ixa)
         dv60 = F.dollar_volume(df["Close"], df["Volume"])
         r1 = df["Close"].pct_change().abs()
         sub = pd.DataFrame({

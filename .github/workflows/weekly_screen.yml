@@ -1,0 +1,175 @@
+name: Weekly screen — clock tax + pre-registered bake-off
+
+# The weekly technical screen's two research artifacts, on GitHub's runners
+# (yfinance egress + TURSO_* secrets, which the agent container lacks):
+#
+#   research/results/restrike_baseline.md   the existing champion on three
+#                                            clocks — the "clock tax"
+#   research/results/open_bakeoff.md        the pre-registered gate, TEST
+#                                            looked at once, verdict in one word
+#
+# Gate text lives in research/results/weekly_screen_prereg.md and was
+# committed before any of this code. Nothing here writes to the DB or the
+# repo; reports come back as an artifact and are committed by hand so they
+# cannot be lost the way the Stage 1 report was.
+#
+# TRIGGER: push on this program's own inputs (the same lever stage0.yml uses —
+# dispatch needs actions:write, which the agent token does not carry), plus
+# workflow_dispatch for a human.
+#
+# CACHE FRESHNESS: the price cache never tops itself up (replay_champion
+# --mode prices skips any existing CSV), so every cached series ends on the
+# day it was first fetched. The "Refresh stale price files" step deletes any
+# CSV whose last bar is older than 10 trading days so the fetch step refetches
+# it; open_bakeoff additionally refuses a TEST verdict on a stale cache.
+
+on:
+  push:
+    branches:
+      - 'claude/resume-signal-project-4ha03'
+      - 'research/weekly-screen**'
+    paths:
+      - '.github/workflows/weekly_screen.yml'
+      - 'research/harness/open_bakeoff.py'
+      - 'research/harness/restrike_baseline.py'
+      - 'research/harness/short_panel.py'
+      - 'research/harness/portfolio_sim.py'
+      - 'research/harness/openclock.py'
+      - 'research/harness/exec_costs.py'
+      - 'research/harness/stats.py'
+      - 'lib/xfactor.py'
+  workflow_dispatch:
+    inputs:
+      n_perm:
+        description: 'Permutation-null runs through the full simulator'
+        type: string
+        default: '200'
+      run_restrike:
+        description: 'Also run the clock-tax restrike'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-screen-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bakeoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      N_PERM: ${{ inputs.n_perm || '200' }}
+      RUN_RESTRIKE: ${{ inputs.run_restrike || 'true' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install deps
+        run: |
+          pip install numpy pandas scipy scikit-learn ta yfinance \
+                      matplotlib seaborn numba exchange_calendars
+
+      - name: Report runner capacity
+        id: cap
+        run: |
+          n=$(nproc); echo "workers=$n" >> "$GITHUB_OUTPUT"; echo "nproc=$n"; free -g | head -2
+
+      # Same key as research.yml / stage0.yml so the warm cache is inherited.
+      - name: Restore price cache
+        uses: actions/cache@v4
+        with:
+          path: research/data/prices_replay
+          key: prices-US-KR-TW-${{ hashFiles('research/harness/costs.py') }}-v1
+          restore-keys: |
+            prices-US-KR-TW-
+            prices-
+
+      - name: Refresh stale price files
+        # A cached CSV whose last bar is > 10 trading days old is deleted so
+        # the fetch step below refetches it from 2018. On a fresh cache this
+        # touches nothing; on a stale one it is the difference between a TEST
+        # verdict and NOT EVALUATED.
+        run: |
+          python3 - <<'PY'
+          import glob, os
+          import numpy as np, pandas as pd
+          d = "research/data/prices_replay"
+          today = pd.Timestamp.utcnow().date()
+          n = 0
+          for p in glob.glob(os.path.join(d, "*.csv")):
+              try:
+                  last = pd.read_csv(p, usecols=[0]).iloc[-1, 0]
+                  last = pd.Timestamp(last).date()
+              except Exception:
+                  os.remove(p); n += 1; continue
+              if np.busday_count(last, today) > 10:
+                  os.remove(p); n += 1
+          print(f"removed {n} stale/unreadable price files")
+          PY
+
+      - name: Fetch prices
+        env:
+          WORKERS: ${{ steps.cap.outputs.workers }}
+        run: |
+          python3 research/audit/replay_champion.py \
+            --mode prices --markets US,KR,TW --workers "$WORKERS"
+
+      # The replay grid is optional here: restrike uses it if present (it is
+      # cached by stage0.yml under this key) and falls back to live flips.
+      - name: Restore replay grid (optional)
+        uses: actions/cache/restore@v4
+        with:
+          path: research/data/replay/extend
+          key: replay-extend-v1-never
+          restore-keys: |
+            replay-extend-v1-
+
+      - name: Consolidate replay grid if present
+        run: |
+          if ls research/data/replay/extend/*.csv >/dev/null 2>&1; then
+            python3 research/audit/replay_champion.py --mode extend --consolidate
+          else
+            echo "no replay grid cached — restrike will use live flips only"
+          fi
+
+      - name: Clock-tax restrike
+        if: ${{ env.RUN_RESTRIKE == 'true' }}
+        continue-on-error: true
+        run: |
+          python3 research/harness/restrike_baseline.py
+
+      - name: Pre-registered bake-off (TEST looked at once)
+        run: |
+          python3 research/harness/open_bakeoff.py --n-perm "$N_PERM"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-screen-results
+          path: |
+            research/results/restrike_baseline.md
+            research/results/open_bakeoff.md
+            research/results/open_bakeoff.json
+            research/results/open_bakeoff_ledger.csv
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            for f in research/results/restrike_baseline.md research/results/open_bakeoff.md; do
+              if [ -f "$f" ]; then echo "<details><summary>$(basename "$f")</summary>"; echo; cat "$f"; echo; echo "</details>"; echo; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

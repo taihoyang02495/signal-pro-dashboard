@@ -104,3 +104,8 @@ jobs:
       - name: Run clock-tax restrike test (weekly screen, step 5)
         # c2c_lag0 hit == evaluator.fwd_ret(entry_lag=0) hit; champion book runs.
         run: python tests/test_restrike.py
+      - name: Run pre-registered bake-off controls (weekly screen, step 8)
+        # Synthetic null -> SHIP NOTHING with the canary collapsing; synthetic
+        # positive (conditional planted effect, unconditional drift preserved)
+        # -> E1/E2/E3 detect it and the canary still collapses.
+        run: python tests/test_open_bakeoff.py
