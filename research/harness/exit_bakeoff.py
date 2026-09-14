@@ -237,6 +237,95 @@ def paired_delta_ci(arm_res: dict, base_res: dict,
             float(np.percentile(bs, 97.5)))
 
 
+def _run_states_original(df, buy, sell, stop, max_hold):
+    """Frozen copy of run_states as it was BEFORE the Stage 2 changes.
+
+    Gate 7 asks whether editing run_states altered its behaviour, so the
+    reference has to be the previous implementation — not the production
+    backtest(). Two earlier attempts at this gate used backtest() as the
+    reference and were simply wrong: backtest() models cash and integer share
+    sizing (it can decline a trade run_states takes) and force-closes any open
+    position at the last bar, so the two were never expected to agree. Measured
+    against it, a clean run scored 33.6% transition agreement — a "failure"
+    with nothing failing.
+
+    Kept verbatim, deliberately un-refactored: its value is being the old code.
+    """
+    import numpy as _np
+    idx = df.index
+    p_ = df["Close"].to_numpy(float)
+    b = buy.reindex(idx).fillna(False).to_numpy(bool)
+    sl = sell.reindex(idx).fillna(False).to_numpy(bool)
+    n = len(p_)
+    pos = _np.zeros(n, dtype=_np.int8)
+    in_pos = False
+    entry_p = 0.0
+    held = 0
+    entries = []
+    for i in range(n):
+        if _np.isnan(p_[i]):
+            pos[i] = 1 if in_pos else 0
+            continue
+        if not in_pos and b[i]:
+            in_pos, entry_p, held = True, p_[i], 0
+            entries.append(idx[i])
+        elif in_pos:
+            held += 1
+            exit_now = sl[i]
+            if stop is not None and p_[i] <= entry_p * (1.0 + stop):
+                exit_now = True
+            if max_hold is not None and held >= max_hold:
+                exit_now = True
+            if exit_now:
+                in_pos = False
+        pos[i] = 1 if in_pos else 0
+    return pos, entries
+
+
+def anchor_no_drift(tickers: list[str], n_max: int = 25) -> dict:
+    """Gate 7 — current run_states vs its pre-change self, on default args.
+
+    With lag=0 and trail_atr=None the new code must be byte-identical in
+    behaviour to the old. Anything less than 100% is real drift, and every
+    Stage 2 number would inherit it.
+    """
+    bars = match = 0
+    tr_union = tr_inter = 0
+    bad = []
+    for t in tickers[:n_max]:
+        df = load_ohlcv(t)
+        if df is None or len(df) < 300:
+            continue
+        try:
+            I = EX.indicators(df)
+        except Exception:
+            continue
+        for s in STRATS:
+            for arm in EX.ARM_NAMES:
+                # Only arms the OLD signature could express: no trailing stop.
+                sig = EX.strategy_signals(df, s, arm, I=I)
+                if sig["trail_atr"] is not None:
+                    continue
+                new_pos, _ = run_states(df, sig["buy"], sig["sell"],
+                                        sig["stop"], sig["max_hold"])
+                old_pos, _ = _run_states_original(df, sig["buy"], sig["sell"],
+                                                  sig["stop"], sig["max_hold"])
+                eq = int((new_pos == old_pos).sum())
+                bars += len(df)
+                match += eq
+                a = set(np.flatnonzero(np.diff(new_pos, prepend=0)))
+                b_ = set(np.flatnonzero(np.diff(old_pos, prepend=0)))
+                tr_union += len(a | b_)
+                tr_inter += len(a & b_)
+                if eq != len(df):
+                    bad.append((t, s, arm, eq / len(df)))
+    if not bars:
+        return {"n": 0, "match": float("nan"), "trans_match": float("nan"),
+                "bad": []}
+    return {"n": bars, "match": match / bars,
+            "trans_match": tr_inter / max(tr_union, 1), "bad": bad[:5]}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", default="ALL",
@@ -434,6 +523,33 @@ def main() -> int:
             L.append(f"| {m} | {nb} | {a} | {r['bear']['mean']:+.5f} | "
                      f"{base['bear']['mean']:+.5f} | {d:+.5f} | {ci} | "
                      f"{'yes' if ok else 'NO'} |")
+
+    # Gate 7 — did editing run_states change its behaviour?
+    L += ["", "## Gate 7 — run_states drift (vs its pre-change self)", "",
+          "_Reference is the PREVIOUS run_states implementation, not the "
+          "production backtest(). backtest() models cash and integer share "
+          "sizing and force-closes at the last bar, so it was never expected "
+          "to agree — two earlier attempts used it and scored 33.6% on a clean "
+          "run. With default args (lag=0, no trailing stop) the new code must "
+          "be behaviourally identical to the old, so anything below 100% is "
+          "real drift._", ""]
+    try:
+        uni_all = [t for t in _universe() if market_of(t) in per_mkt]
+        a = anchor_no_drift(uni_all)
+        if a["n"]:
+            ok = a["match"] >= 1.0 and a["trans_match"] >= 1.0
+            L += [f"- bar-level match: **{a['match']:.4%}** over {a['n']:,} bars",
+                  f"- entry/exit bar match: **{a['trans_match']:.4%}**",
+                  f"- verdict: **{'PASS — zero drift' if ok else 'FAIL — drift present'}**"]
+            if a["bad"]:
+                L += ["", "Divergent pairs:", ""]
+                L += [f"  - `{t}` {s} / {arm}: {m:.4%}" for t, s, arm, m in a["bad"]]
+                L += ["", "_Every Stage 2 number above inherits this gap. Treat "
+                      "the results as unverified until it is explained._"]
+        else:
+            L.append("- _no comparable pairs — gate NOT evaluated_")
+    except Exception as e:
+        L.append(f"- _gate could not run: {type(e).__name__}: {str(e)[:120]}_")
 
     # Turnover gate, per market.
     L += ["", "## Turnover gate (<= 1.5x E0)", "",
