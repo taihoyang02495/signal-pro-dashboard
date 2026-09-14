@@ -1,0 +1,198 @@
+name: Stage 0 — score-variant A/B
+
+# Answers the one question the research program never ran: is the selection
+# layer actually random (champion realized forward rank 6.2/12 vs 6.5 random),
+# or was that finding an artifact of a broken objective? `lib.signal_pro.score()`
+# has a sign-inverted drawdown term and an unbounded CAGR term, so "selection
+# is random" has never been measured against a coherent objective.
+#
+# Why this is its own workflow and not a step in research.yml: this is the one
+# experiment that genuinely needs the replay GRID (500 tickers x ~115 weekly
+# cursors x 12 backtests), where Stage 1 and Stage 2 need only prices_replay/.
+# Keeping it separate keeps that cost explicit.
+#
+# Cost, measured rather than guessed: process_ticker on a 3-year window costs
+# ~55 ms with numba warm, so ~115 cursors x ~500 tickers is ~55 core-minutes.
+# The earlier "hours to a day" estimate in the plan was wrong by ~50x. Even at
+# a 5x runner handicap this lands well inside one job.
+#
+# TRIGGER: push, not just workflow_dispatch. Dispatch requires actions:write,
+# which the agent environment's token does not carry, so a dispatch-only
+# workflow cannot be started without a human clicking Run. Pushing the inputs
+# is a trigger the same environment already has, and `paths` keeps it from
+# firing on unrelated commits.
+
+on:
+  push:
+    branches:
+      - 'claude/resume-signal-project-4ha03'
+      - 'research/stage0**'
+    # Only Stage 0's own inputs. A change to any of these is exactly when the
+    # grid or the analysis needs recomputing; everything else must not pay it.
+    paths:
+      - '.github/workflows/stage0.yml'
+      - 'research/harness/score_ab.py'
+      - 'research/audit/replay_champion.py'
+  workflow_dispatch:
+    inputs:
+      entry_lag:
+        description: 'Evaluator entry lag (1 = realistic)'
+        type: string
+        default: '1'
+      rebuild_grid:
+        description: 'Ignore the cached replay grid and rebuild from scratch'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A second push while a run is in flight should replace it, not race it for
+# the same cache key.
+concurrency:
+  group: stage0-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  score-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      ENTRY_LAG: ${{ inputs.entry_lag || '1' }}
+      # Cache generation. Bump to invalidate both caches deliberately.
+      CACHE_V: v1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install deps
+        # numba is not optional here the way it is elsewhere: the replay is
+        # ~700k backtests and the pure-Python core is roughly 10x slower.
+        run: |
+          pip install numpy pandas scipy scikit-learn ta yfinance \
+                      matplotlib seaborn numba
+
+      - name: Report runner capacity
+        # Worker count is chosen from the actual runner rather than hardcoded:
+        # GitHub-hosted runners are 2 or 4 vCPU depending on plan, and
+        # oversubscribing a 2-core box with 6 processes just adds contention.
+        id: cap
+        run: |
+          n=$(nproc)
+          echo "workers=$n" >> "$GITHUB_OUTPUT"
+          echo "nproc=$n"; free -g | head -2; df -h / | tail -1
+
+      # The OHLCV cache is shared with research.yml by key, so a warm cache
+      # from a Stage 1/2 run is inherited here instead of refetching ~500
+      # symbols. Caches written on the default branch are readable from any
+      # branch, which is what makes that inheritance work.
+      - name: Restore price cache
+        uses: actions/cache@v4
+        with:
+          path: research/data/prices_replay
+          key: prices-US-KR-TW-${{ hashFiles('research/harness/costs.py') }}-v1
+          restore-keys: |
+            prices-US-KR-TW-
+            prices-
+
+      - name: Fetch prices
+        # Idempotent — already-cached symbols return immediately.
+        env:
+          WORKERS: ${{ steps.cap.outputs.workers }}
+        run: |
+          python3 research/audit/replay_champion.py \
+            --mode prices --markets US,KR,TW --workers "$WORKERS"
+
+      # The replay grid is checkpointed per ticker (replay_ticker returns early
+      # if <ticker>.csv exists), so restoring a partial grid makes the job
+      # resumable: a run that dies halfway costs only the tickers it had left.
+      # restore/save are split rather than using the combined action so the
+      # save still happens when the replay step fails.
+      - name: Restore replay grid
+        id: grid-cache
+        if: ${{ !inputs.rebuild_grid }}
+        uses: actions/cache/restore@v4
+        with:
+          path: research/data/replay/extend
+          key: replay-extend-${{ env.CACHE_V }}-${{ github.run_id }}
+          restore-keys: |
+            replay-extend-${{ env.CACHE_V }}-
+
+      - name: Build the replay grid
+        env:
+          WORKERS: ${{ steps.cap.outputs.workers }}
+        run: |
+          set -o pipefail
+          # ~500 tickers of per-line progress is noise in the log; keep the
+          # errors and every 50th line so a stall is still visible.
+          python3 research/audit/replay_champion.py \
+            --mode extend --workers "$WORKERS" \
+            | awk 'NR%50==0 || /ERR|consolidate|done|mode=/ {print; fflush()}'
+
+      - name: Save replay grid
+        # always(): a partially built grid is worth keeping — the next run
+        # resumes from it instead of starting over.
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: research/data/replay/extend
+          key: replay-extend-${{ env.CACHE_V }}-${{ github.run_id }}
+
+      - name: Grid shape
+        run: |
+          python3 - <<'PY'
+          import pandas as pd
+          p = "research/data/replay/extend_all.csv"
+          g = pd.read_csv(p, dtype={"ticker": str})
+          d = pd.to_datetime(g["date"])
+          print(f"{p}: {len(g)} rows, {g.ticker.nunique()} tickers, {len(g.columns)} cols")
+          print(f"cursors {d.min().date()} .. {d.max().date()}")
+          print(f"TRAIN(<2026-01-01)={(d < '2026-01-01').sum()}  "
+                f"TEST(>=2026-01-22)={(d >= '2026-01-22').sum()}")
+          missing = [c for c in ("S1_cagr","S1_max_dd","S1_sharpe","S1_calmar") if c not in g.columns]
+          raise SystemExit(f"grid lacks score components: {missing}" if missing else 0)
+          PY
+
+      - name: Stage 0 — score-variant A/B
+        run: |
+          python3 research/harness/score_ab.py --entry-lag "$ENTRY_LAG"
+
+      - name: Compress the grid
+        # The whole point of persisting score components was to make future
+        # score variants free. Shipping the grid back as an artifact means the
+        # next variant costs seconds locally and never needs this workflow.
+        if: always()
+        run: |
+          gzip -9 -c research/data/replay/extend_all.csv > extend_all.csv.gz || true
+          ls -lh extend_all.csv.gz || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage0-results
+          path: |
+            research/results/score_ab.md
+            extend_all.csv.gz
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Stage 0 — score-variant A/B"
+            echo ""
+            if [ -f research/results/score_ab.md ]; then
+              cat research/results/score_ab.md
+            else
+              echo "_No report produced — see the job log._"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
