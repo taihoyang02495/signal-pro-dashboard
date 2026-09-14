@@ -117,7 +117,19 @@ def run_arm(tickers: list[str], market: str, arm: str,
     ix = closes(INDEX_PROXY[market])
     if ix is None:
         return {}
+
+    # Causal bull/bear tag (index close vs its trailing 200d SMA) — the same
+    # definition lib/selection.regime and the rest of the harness use, so the
+    # bear subset here means what it means everywhere else.
+    try:
+        from regime_tag import regime_series
+        reg = regime_series(market)
+    except Exception:
+        reg = pd.Series(dtype=object)
+
     cells: dict[tuple, np.ndarray] = {}
+    bull_cells: dict[tuple, np.ndarray] = {}
+    bear_cells: dict[tuple, np.ndarray] = {}
     dds, rts = [], []
     for t in tickers:
         df = load_ohlcv(t)
@@ -144,20 +156,36 @@ def run_arm(tickers: list[str], market: str, arm: str,
             m = position_pnl(sub, pos, ix, market)
             if not m:
                 continue
-            cells[(t, s)] = m["net_rel_daily"]
+            daily = m["net_rel_daily"]
+            cells[(t, s)] = daily
+            if len(reg):
+                tags = reg.reindex(sub.index.normalize()).to_numpy()
+                bull_m, bear_m = (tags == "bull"), (tags == "bear")
+                if bull_m.any():
+                    bull_cells[(t, s)] = daily[bull_m]
+                if bear_m.any():
+                    bear_cells[(t, s)] = daily[bear_m]
             dds.append(m["max_dd"])
             rts.append(m["round_trips_yr"])
     if not cells:
         return {}
     flat = np.concatenate(list(cells.values()))
+
+    def _seg(c):
+        if not c:
+            return {"cells": {}, "mean": float("nan"), "n": 0}
+        f = np.concatenate(list(c.values()))
+        return {"cells": c, "mean": float(np.nanmean(f)), "n": len(f)}
+
     return {"cells": cells, "rel": flat,
             "mean_net_rel": float(np.nanmean(flat)),
             "sharpe": sharpe(flat), "max_dd": float(np.nanmean(dds)),
-            "round_trips_yr": float(np.nanmean(rts)), "n": len(flat)}
+            "round_trips_yr": float(np.nanmean(rts)), "n": len(flat),
+            "bull": _seg(bull_cells), "bear": _seg(bear_cells)}
 
 
 def paired_delta_ci(arm_res: dict, base_res: dict,
-                    n_boot: int = 2000, seed: int = 7) -> tuple:
+                    n_boot: int = 2000, seed: int = 7, seg: str | None = None) -> tuple:
     """Bootstrap CI on (arm - E0) mean daily net index-relative return.
 
     Gate 1 requires the delta's CI-lo > 0, which the first version reported no
@@ -167,11 +195,14 @@ def paired_delta_ci(arm_res: dict, base_res: dict,
     """
     if not arm_res or not base_res:
         return (float("nan"),) * 3
-    keys = sorted(set(arm_res["cells"]) & set(base_res["cells"]))
+    # seg=None compares the whole window; "bull"/"bear" compares that subset,
+    # which is how Gate 3 is evaluated.
+    a = arm_res["cells"] if seg is None else arm_res.get(seg, {}).get("cells", {})
+    b = base_res["cells"] if seg is None else base_res.get(seg, {}).get("cells", {})
+    keys = sorted(set(a) & set(b))
     if len(keys) < 10:
         return (float("nan"),) * 3
-    d = np.array([np.nanmean(arm_res["cells"][k]) - np.nanmean(base_res["cells"][k])
-                  for k in keys], dtype=float)
+    d = np.array([np.nanmean(a[k]) - np.nanmean(b[k]) for k in keys], dtype=float)
     d = d[~np.isnan(d)]
     if len(d) < 10:
         return (float("nan"),) * 3
@@ -301,6 +332,39 @@ def main() -> int:
         L.append(f"| {a} | {', '.join(passing) or 'none'} ({len(passing)}/"
                  f"{len(per_mkt)}) | {'PASS' if len(passing) >= 2 else 'fail'} |")
 
+    # Gate 3 — regime. A trailing stop shines in trending markets and whipsaws
+    # in choppy ones, so a bull-only result proves nothing about the mechanism
+    # this study exists to test: a shared exit is a CORRELATED-FAILURE risk, and
+    # correlated failure shows up in bear.
+    L += ["", "## Gate 3 — bear-regime subset (must NOT be worse than E0)", "",
+          "_Bull/bear per market from the index close vs its trailing 200d SMA "
+          "(causal), the same definition used elsewhere in the harness. This is "
+          "a REGIME-ROBUSTNESS check over the evaluated window, not a second "
+          "out-of-sample shot — treating it as one would be a second bite at "
+          "the same data._", "",
+          "| market | bear days | arm | bear mean | E0 bear mean | delta | CI | not worse |",
+          "|---|---:|---|---:|---:|---:|---|:--:|"]
+    gate3 = {}
+    for m, res in per_mkt.items():
+        base = res["E0_production"]
+        nb = base.get("bear", {}).get("n", 0)
+        if not nb:
+            L.append(f"| {m} | 0 | — | — | — | — | — | n/a |")
+            continue
+        for a in EX.ARM_NAMES:
+            if a == "E0_production":
+                continue
+            r = res.get(a)
+            if not r or not r.get("bear", {}).get("n"):
+                continue
+            d, lo, hi = paired_delta_ci(r, base, seg="bear")
+            ok = (not np.isnan(d)) and d >= 0
+            gate3.setdefault(a, []).append((m, ok))
+            ci = "—" if np.isnan(lo) else f"[{lo:+.5f},{hi:+.5f}]"
+            L.append(f"| {m} | {nb} | {a} | {r['bear']['mean']:+.5f} | "
+                     f"{base['bear']['mean']:+.5f} | {d:+.5f} | {ci} | "
+                     f"{'yes' if ok else 'NO'} |")
+
     # Turnover gate, per market.
     L += ["", "## Turnover gate (<= 1.5x E0)", "",
           "| arm | " + " | ".join(per_mkt) + " |",
@@ -319,13 +383,27 @@ def main() -> int:
         turn_ok[a] = ok
         L.append(f"| {a} | " + " | ".join(cells) + " |")
 
-    # Verdict.
+    # Verdict. Gate 3 is a hard requirement: an arm that inverts in bear fails
+    # regardless of how good its pooled numbers look.
+    g3_ok = {a: all(ok for _, ok in v) and bool(v) for a, v in gate3.items()}
+    g3_tested = bool(gate3)
     winners = [a for a, p in gate1.items()
-               if len(p) >= 2 and turn_ok.get(a, False)]
+               if len(p) >= 2 and turn_ok.get(a, False)
+               and (g3_ok.get(a, False) if g3_tested else False)]
     L += ["", "## Verdict", "",
           f"- E1 beat E0 in **{e1_wins} of {len(per_mkt)}** markets",
-          f"- Arms clearing Gate 1 (CI-lo > 0 in >= 2 markets) AND the turnover "
-          f"gate: **{', '.join(winners) if winners else 'none'}**", ""]
+          f"- Gate 1 (CI-lo > 0 in >= 2 markets): "
+          f"**{', '.join(a for a, p in gate1.items() if len(p) >= 2) or 'none'}**",
+          f"- Gate 3 (not worse in bear, every market with bear days): "
+          + (f"**{', '.join(a for a, ok in g3_ok.items() if ok) or 'none'}**"
+             if g3_tested else "**NOT EVALUATED — no bear days in this window**"),
+          f"- Clearing Gate 1 AND turnover AND Gate 3: "
+          f"**{', '.join(winners) if winners else 'none'}**", ""]
+    if not g3_tested:
+        L += ["_Gate 3 could not be evaluated: the window contains no bear days "
+              "for any market. Re-run with an earlier `--since` (the price cache "
+              "starts 2018) so the 2022 drawdowns are covered. Until then no arm "
+              "can clear the full gate, whatever the pooled numbers show._", ""]
     if e1_wins == 0:
         L.append("**SHIP NOTHING** — E1 never beat E0, so the shared RSI exit is "
                  "load-bearing and the 'single point of failure' framing was "
