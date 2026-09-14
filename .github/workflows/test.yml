@@ -5,14 +5,15 @@ name: Engine tests
 on:
   push:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py',
-            'scripts/performance_tracker.py',
-            'scripts/preliminary_research.py', 'tests/**', '.github/workflows/test.yml']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'scripts/performance_tracker.py', 'scripts/xsection_score.py',
+            'scripts/preliminary_research.py', 'research/harness/**',
+            'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py',
-            'scripts/performance_tracker.py',
-            'scripts/preliminary_research.py', 'tests/**']
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'scripts/performance_tracker.py', 'scripts/xsection_score.py',
+            'scripts/preliminary_research.py', 'research/harness/**', 'tests/**']
   workflow_dispatch:
 
 permissions:
@@ -34,7 +35,16 @@ jobs:
         # module load, so `from lib.signal_pro import ...` needs ALL of them
         # present — otherwise the import raises ModuleNotFoundError and the test
         # is red before any assertion runs (the original failure mode).
-        run: pip install numpy pandas ta yfinance matplotlib seaborn
+        #
+        # scipy: research/harness/signal_eval.relative_metrics does a deferred
+        # `from scipy.stats import spearmanr`. Because the import is inside the
+        # function, importing signal_eval succeeds and the failure only surfaces
+        # when a test actually computes a rank-IC — which is exactly what
+        # test_xfactor.test_scramble_canary_semantics does. That test exercises
+        # the REAL relative_metrics on purpose (the canary bug it pins was in how
+        # that function is driven), so a scipy-free reimplementation would defeat
+        # it. Keep scipy here rather than weakening the test.
+        run: pip install numpy pandas ta yfinance matplotlib seaborn scipy
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
       - name: Run digest signal-stats regression test
@@ -50,3 +60,13 @@ jobs:
         # Pure stdlib + injected fetch — no network, no SEC_EDGAR_USER_AGENT
         # needed. Guards the fail-soft contract the digest relies on.
         run: python tests/test_edgar_catalysts.py
+      - name: Run cross-sectional factor test (Stage 1)
+        # Synthetic panels with a KNOWN beta, so beta recovery, residual-
+        # momentum sign and — most importantly — causality (truncating the
+        # series must not change past values) are all checked without any
+        # cached market data.
+        run: python tests/test_xfactor.py
+      - name: Run exit-diversification test (Stage 2)
+        # Pins the study's core control: BUY rules must be byte-identical
+        # across all five exit arms, or every measured difference is confounded.
+        run: python tests/test_exits.py

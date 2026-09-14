@@ -44,9 +44,10 @@ from lib.selection import N_CONFIRM, binary_state, classify_flip  # noqa: E402
 from costs import INDEX_PROXY  # noqa: E402
 from evaluator import closes, fwd_ret  # noqa: E402
 
-LOCAL_DB = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
-TURSO_DIR = os.path.join(REPO, "research", "data", "turso")
-RESULTS = os.path.join(REPO, "research", "results")
+import paths as P  # noqa: E402
+
+TURSO_DIR = os.path.join(P.DATA, "turso")
+RESULTS = P.RESULTS
 
 # Gate-3 targets (decision doc §4)
 WHIPSAW_TARGET = {"KR": 0.13, "TW": 0.08, "US": 0.04}
@@ -54,14 +55,12 @@ RELHIT_BASELINE = {"US": 0.591, "KR": 0.401, "TW": 0.596}
 
 
 def load_local(market: str):
-    con = sqlite3.connect(LOCAL_DB)
-    fl = pd.read_sql_query(
+    fl = P.query(
         "SELECT date, ticker, from_signal, to_signal FROM inflection_events "
-        "WHERE market=? ORDER BY ticker, date", con, params=[market])
-    sn = pd.read_sql_query(
+        "WHERE market=? ORDER BY ticker, date", [market])
+    sn = P.query(
         "SELECT date, ticker, signal, current_signal_type FROM daily_snapshots "
-        "WHERE market=? ORDER BY ticker, date", con, params=[market])
-    con.close()
+        "WHERE market=? ORDER BY ticker, date", [market])
     return fl, sn
 
 

@@ -38,6 +38,11 @@ PRICE_DIRS = [
 
 _price_cache: dict[str, pd.Series | None] = {}
 
+# Bars between the flip date and the assumed entry bar. 0 reproduces every
+# published baseline (same-bar entry, matching the v1 engine); 1 is the
+# realistic convention. Set HARNESS_ENTRY_LAG=1 to re-strike a whole run.
+ENTRY_LAG = int(os.environ.get("HARNESS_ENTRY_LAG", "0"))
+
 
 def closes(ticker: str) -> pd.Series | None:
     """Daily adjusted closes from whichever research cache has the ticker."""
@@ -55,10 +60,27 @@ def closes(ticker: str) -> pd.Series | None:
     return None
 
 
-def fwd_ret(ticker: str, d: str, h: int) -> float:
+def fwd_ret(ticker: str, d: str, h: int, entry_lag: int | None = None) -> float:
+    """Forward return over h trading days from the entry bar.
+
+    entry_lag shifts the ENTRY bar, and it matters more than it looks:
+
+      0 — enter at the close of the flip date itself. This is what the engine
+          did (same-bar fill) and it is optimistic, because every indicator
+          that produced the flip is built from that same close. Every number
+          published by this program (LIVE base hit 51.0%, Confidence AUC 0.564,
+          champion rel-hit US 59.1%) is struck at 0.
+      1 — enter at the NEXT close, which is what you could actually transact.
+
+    Default follows the ENTRY_LAG module constant (env HARNESS_ENTRY_LAG),
+    itself defaulting to 0 so existing baselines reproduce untouched. New work
+    should run at 1 — but the candidate AND its baseline must use the same
+    value, or the candidate loses on an artifact rather than on merit.
+    """
     s = closes(ticker)
     if s is None:
         return np.nan
+    lag = ENTRY_LAG if entry_lag is None else entry_lag
     idx = s.index.normalize()
     ts = pd.Timestamp(str(d))
     pos = idx.searchsorted(ts)
@@ -68,19 +90,24 @@ def fwd_ret(ticker: str, d: str, h: int) -> float:
     # cache that starts later than the flip) and the return would be bogus
     if pos >= len(idx) or (idx[pos] - ts).days > 7:
         return np.nan
-    if pos + h >= len(s):
+    pos += lag
+    if pos + h >= len(s) or pos >= len(s):
         return np.nan
     return float(s.iloc[pos + h] / s.iloc[pos] - 1.0)
 
 
-def enrich(flips: pd.DataFrame) -> pd.DataFrame:
-    """Add forward-return / relative / net columns + days_to_reversal."""
+def enrich(flips: pd.DataFrame, entry_lag: int | None = None) -> pd.DataFrame:
+    """Add forward-return / relative / net columns + days_to_reversal.
+
+    entry_lag is threaded to fwd_ret for BOTH the stock and its index, so the
+    index-relative figure stays a like-for-like difference.
+    """
     f = flips.copy().sort_values(["ticker", "date"]).reset_index(drop=True)
     for h in HORIZONS_D:
         fr, rel, net = [], [], []
         for _, r in f.iterrows():
-            x = fwd_ret(r["ticker"], r["date"], h)
-            ix = fwd_ret(INDEX_PROXY[r["market"]], r["date"], h)
+            x = fwd_ret(r["ticker"], r["date"], h, entry_lag)
+            ix = fwd_ret(INDEX_PROXY[r["market"]], r["date"], h, entry_lag)
             fr.append(x)
             rel.append(x - ix if not (np.isnan(x) or np.isnan(ix)) else np.nan)
             net.append(x - ROUND_TRIP_COST[r["market"]] if not np.isnan(x) else np.nan)

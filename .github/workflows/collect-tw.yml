@@ -247,3 +247,14 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/shadow_emit.py --market TW
+
+      # Stage 1 cross-sectional panel scoring (research/harness/panel.py,
+      # lib/xfactor.py): residual momentum + low idiosyncratic vol + residual
+      # consistency, equal-weighted into a per-(date, market) composite and
+      # written to xsection_scores. SHADOW ONLY — nothing reads this table for
+      # a trading decision until research/harness/panel_bakeoff.py clears its
+      # pre-registered gate. Failure-isolated exactly like shadow_emit above.
+      - name: cross-sectional panel scoring (shadow)
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/xsection_score.py --market TW

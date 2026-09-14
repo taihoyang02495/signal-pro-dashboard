@@ -60,6 +60,47 @@ except ImportError:
 # ── MODULE-LEVEL CONSTANTS ───────────────────────────────────────────────────
 COMMISSION = 0.001             # 0.10% per side
 
+# Engine semantics are versioned so the v1 numbers stay reproducible. Every
+# published research figure (A2 reproduction, champion rel-hit, Confidence AUC)
+# was struck under "v1"; changing them in place would silently invalidate the
+# committed anchor in research/results/a2_q3_flips.csv.
+#
+#   v1 — as shipped: drawdown term sign-inverted, CAGR unbounded, same-bar fill,
+#        flat 0.10%/side commission everywhere.
+#   v2 — drawdown penalises, CAGR clipped, signal→fill lag of 1 bar, per-market
+#        round-trip costs.
+ENGINE_VERSION = "v1"
+
+# score() v2 clips CAGR before weighting. Unbounded in-sample CAGR let a single
+# blow-up dominate the composite entirely — an observed .TW score of 126,824,
+# where the 2.0*cagr term alone swamped every other component. The display cap
+# in lib/digest_renderer._fmt_score (500) only ever hid this; ranking used raw.
+CAGR_CAP = 100.0
+
+# Per-side commission and the extra sell-side tax, by market. Sourced from
+# research/harness/costs.py, which had the correct table all along but was
+# imported by the harness only — production charged a flat 0.10%/side, i.e.
+# 0.20% round trip everywhere, understating KR by 2x and TW by 2.5x.
+COMMISSION_BY_MARKET = {"US": 0.0010, "KR": 0.0010, "TW": 0.0010}
+SELL_TAX_BY_MARKET = {"US": 0.0000, "KR": 0.0020, "TW": 0.0030}
+
+
+def market_of(ticker: str) -> str:
+    """US / KR / TW from the ticker suffix (matches lib.universe_builder)."""
+    t = (ticker or "").upper()
+    if t.endswith((".KS", ".KQ")):
+        return "KR"
+    if t.endswith((".TW", ".TWO")):
+        return "TW"
+    return "US"
+
+
+def costs_for(market: str) -> tuple[float, float]:
+    """(per_side_commission, extra_sell_side_tax) for a market."""
+    m = (market or "US").upper()
+    return (COMMISSION_BY_MARKET.get(m, COMMISSION),
+            SELL_TAX_BY_MARKET.get(m, 0.0))
+
 # ── INDICATOR HELPERS ────────────────────────────────────────────────────────
 def sma(s, n):
     return s.rolling(n).mean()
@@ -85,6 +126,21 @@ def bollinger(s, n=20, k=2):
 def realized_vol(s, n=20):
     """Annualized realized volatility over n trading days."""
     return s.pct_change().rolling(n).std() * np.sqrt(252)
+
+def atr(high, low, close, n=14):
+    """Wilder's Average True Range.
+
+    Lives here rather than in the research harness so candidates.py can import
+    it from production alongside ema/rsi/bollinger/sma — the harness reuses the
+    production helpers specifically so indicator math cannot drift between
+    research and live. Used by the Stage 2 Chandelier exit study.
+    """
+    pc = close.shift(1)
+    tr = pd.concat([(high - low).abs(),
+                    (high - pc).abs(),
+                    (low - pc).abs()], axis=1).max(axis=1)
+    # Wilder smoothing == EMA with alpha = 1/n
+    return tr.ewm(alpha=1.0 / n, adjust=False).mean()
 
 def _rolling_percentile_rank_py(vol_arr, n_long):
     """Pure-Python fallback for rolling percentile rank."""
@@ -129,7 +185,8 @@ def realized_vol_percentile(s, n_short=20, n_long=252):
 
 
 # ── BACKTEST ENGINE ──────────────────────────────────────────────────────────
-def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
+def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission,
+                      sell_extra, lag):
     """Core backtest loop operating on numpy arrays only.
 
     Returns:
@@ -166,7 +223,17 @@ def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
             continue
         prev_p = p
 
-        if not in_pos and buy_arr[i] and cash > 0.0:
+        # Signal is read from bar j = i - lag but filled at bar i's close.
+        # lag=0 reproduces v1 (fill at the very close that produced the
+        # signal — a one-bar look-ahead, since every indicator is built from
+        # that same close). lag=1 is the realistic convention: you see the
+        # close, then transact at the next one.
+        j = i - lag
+        if j < 0:
+            equity[i] = cash + shares * p
+            continue
+
+        if not in_pos and buy_arr[j] and cash > 0.0:
             cost = p * (1.0 + commission)
             s = np.int64(cash / cost)  # floor division
             if s > 0:
@@ -181,8 +248,8 @@ def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
                 trade_pnl[n_trades] = np.nan
                 n_trades += 1
 
-        elif in_pos and sell_arr[i] and shares > 0:
-            proceeds = p * shares * (1.0 - commission)
+        elif in_pos and sell_arr[j] and shares > 0:
+            proceeds = p * shares * (1.0 - commission - sell_extra)
             pnl = proceeds - entry_p * shares * (1.0 + commission)
             cash += proceeds
             trade_idx[n_trades] = i
@@ -200,7 +267,7 @@ def _backtest_core_py(prices, buy_arr, sell_arr, initial_cash, commission):
     if in_pos and shares > 0:
         p = prices[n - 1]
         if not np.isnan(p):
-            proceeds = p * shares * (1.0 - commission)
+            proceeds = p * shares * (1.0 - commission - sell_extra)
             pnl = proceeds - entry_p * shares * (1.0 + commission)
             cash += proceeds
             trade_idx[n_trades] = n - 1
@@ -225,7 +292,26 @@ else:
 _ACTION_MAP = {0: "BUY", 1: "SELL", 2: "SELL(final)"}
 
 
-def backtest(df, signals, label, initial_cash):
+def backtest(df, signals, label, initial_cash, lag=None, commission=None,
+             sell_extra=None, market=None):
+    """Run one strategy's signals through the position/PnL engine.
+
+    lag        bars between signal and fill. None -> 0 for v1, 1 for v2.
+    commission per-side rate. None -> per-market under v2, flat COMMISSION under v1.
+    sell_extra extra sell-side tax (KR 0.20%, TW 0.30%). None -> as above.
+    market     "US"/"KR"/"TW"; only consulted when commission/sell_extra are None.
+    """
+    v2 = (ENGINE_VERSION or "v1").lower() != "v1"
+    if lag is None:
+        lag = 1 if v2 else 0
+    if commission is None or sell_extra is None:
+        if v2:
+            c, se = costs_for(market or "US")
+        else:
+            c, se = COMMISSION, 0.0
+        commission = c if commission is None else commission
+        sell_extra = se if sell_extra is None else sell_extra
+
     prices = df["Close"].squeeze().values.astype(np.float64)
     dates  = df.index
     n      = len(prices)
@@ -236,7 +322,8 @@ def backtest(df, signals, label, initial_cash):
     # Run core loop (JIT-compiled when numba available)
     (equity_arr, t_idx, t_action, t_price, t_shares, t_pnl,
      n_trades_raw) = _backtest_core_jit(prices, buy_arr, sell_arr,
-                                         float(initial_cash), COMMISSION)
+                                         float(initial_cash), float(commission),
+                                         float(sell_extra), int(lag))
 
     # Reconstruct pandas objects from numpy arrays
     eq = pd.Series(equity_arr, index=dates)
@@ -303,11 +390,26 @@ def backtest(df, signals, label, initial_cash):
                 expectancy=expectancy, final_equity=eq.iloc[-1])
 
 
-def buy_and_hold(df, initial_cash):
+def buy_and_hold(df, initial_cash, commission=None, sell_extra=None, market=None):
+    """Buy-and-hold benchmark.
+
+    v1 charged NO commission here while every strategy paid it, quietly
+    favouring B&H in the comparison that the research program leans on
+    ("buy-and-hold beats the champion on Sharpe"). v2 charges one round trip
+    so the two sides are measured on the same terms.
+    """
+    v2 = (ENGINE_VERSION or "v1").lower() != "v1"
+    if commission is None or sell_extra is None:
+        c, se = costs_for(market or "US") if v2 else (0.0, 0.0)
+        commission = c if commission is None else commission
+        sell_extra = se if sell_extra is None else sell_extra
+
     prices    = df["Close"].squeeze()
-    shares    = int(initial_cash // float(prices.iloc[0]))
-    cash_left = initial_cash - shares * float(prices.iloc[0])
-    eq        = prices * shares + cash_left
+    entry     = float(prices.iloc[0]) * (1.0 + commission)
+    shares    = int(initial_cash // entry)
+    cash_left = initial_cash - shares * entry
+    # Mark to market net of the eventual sell-side cost.
+    eq        = prices * shares * (1.0 - commission - sell_extra) + cash_left
     years     = (df.index[-1] - df.index[0]).days / 365.25
     daily_ret = eq.pct_change().dropna()
     sharpe    = ((daily_ret.mean() / daily_ret.std()) * np.sqrt(252)
@@ -328,21 +430,50 @@ def buy_and_hold(df, initial_cash):
 
 
 # ── COMPOSITE SCORE (balanced) ───────────────────────────────────────────────
-def score(r):
+def score(r, version=None):
     """
     Balanced composite: return + risk-adjusted + drawdown + trade quality.
     Penalises strategies with <3 trades (statistically unreliable).
     Caps Calmar at 5.0 to prevent extreme values from tiny drawdowns.
+
+    version="v1" reproduces the shipped formula exactly. version="v2" fixes two
+    defects in it; `None` follows the module-level ENGINE_VERSION.
+
+    The v1 defects, both of which act directly on champion selection because
+    `best` is an argmax over this function:
+
+    1. DRAWDOWN SIGN INVERTED. `max_dd` is built in backtest() as
+       ((eq - cummax)/cummax).min() * 100, so it is always <= 0. The term
+       `max_dd * (-0.3)` therefore ADDS to the score, and adds more the worse
+       the drawdown gets: a -30% drawdown contributes +9, a -10% one +3. The
+       selector actively prefers deeper drawdowns. v2 uses -0.3 * abs(max_dd),
+       which is what the docstring always claimed.
+       (tests/test_signal_pro.py never caught this because it passed a
+       positive max_dd=20.0, a value backtest() cannot produce.)
+
+    2. CAGR UNBOUNDED. In-sample CAGR on a thin/illiquid name can reach
+       thousands of percent; at weight 2.0 the term swamps everything else and
+       the composite degenerates into "highest in-sample CAGR". v2 clips to
+       +/-CAGR_CAP before weighting.
     """
+    v = (version or ENGINE_VERSION).lower()
     pf_pts = (np.log1p(min(r["profit_factor"], 50)) * 10
               if r["profit_factor"] not in (None, np.inf) else 18)
     calmar_capped = min(r["calmar"], 5.0)
-    raw = (r["cagr"]     *  2.0 +
+
+    if v == "v1":
+        cagr_term = r["cagr"] * 2.0
+        dd_term = r["max_dd"] * (-0.3)
+    else:
+        cagr_term = float(np.clip(r["cagr"], -CAGR_CAP, CAGR_CAP)) * 2.0
+        dd_term = -0.3 * abs(r["max_dd"])
+
+    raw = (cagr_term +
            r["sharpe"]   * 18.0 +
            r["sortino"]  * 12.0 +
            calmar_capped *  8.0 +
            r["win_rate"] *  0.4 +
-           r["max_dd"]   * (-0.3) +
+           dd_term +
            pf_pts)
     # Penalty for too few trades: < 3 round-trips are not statistically meaningful
     if r["n_trades"] < 3:
