@@ -43,6 +43,27 @@ neither defect. The pre-registration said, before any of this was run:
 They land at 6.559 and 6.609. That inference was registered in advance, so it
 is available to be drawn now.
 
+## A second, independent framing agrees
+
+The rank statistic works on the strategy ranking. The flip stream works on what
+each variant would actually have emitted as BUY signals, scored on
+index-relative hit at 10 days against `V0_shipped`, paired bootstrap, TEST only:
+
+| variant | US | KR | TW |
+|---|---|---|---|
+| V1_dd_fixed | +0.0052 [−0.0654, +0.0812] | +0.0043 [−0.0882, +0.0988] | −0.0158 [−0.1078, +0.0753] |
+| **V2_dd_cagr** | +0.0040 [−0.0640, +0.0772] | +0.0065 [−0.0899, +0.0980] | −0.0158 [−0.1078, +0.0753] |
+| V3_sharpe | −0.0084 [−0.0765, +0.0670] | +0.0114 [−0.0906, +0.1097] | +0.0040 [−0.0914, +0.0998] |
+| V4_calmar | +0.0083 [−0.0681, +0.0871] | −0.0156 [−0.1156, +0.0909] | −0.0091 [−0.1060, +0.0927] |
+
+**All twelve intervals straddle zero.** Cell sizes are 132–383 flips per side,
+so these are genuinely evaluated, not thin cells reported as absence. No variant
+beats the shipped objective anywhere, and the third pre-registered condition
+(CI-lo > 0 in ≥ 2 of 3 markets) fails on evidence rather than on a missing
+number — which is what it did before the NaN defect below was fixed.
+
+Two different statistics, built on different machinery, land in the same place.
+
 ## TRAIN vs TEST
 
 V2 is 6.384 in TRAIN — mildly better than random — and 6.589 in TEST. The
@@ -147,10 +168,27 @@ direction (Stage 1), which is what the pre-registration said it would be — wit
 the caveat that Stage 1 itself already reported SHIP NOTHING on its own gate.
 Being right about where the edge is *not* is not the same as finding it.
 
-Reproduce locally in seconds — the run's artifact carries both inputs:
+## Reproducing this without GitHub Actions
+
+The run's artifact carries both inputs, and the report above was regenerated
+from them locally in **67 seconds**, byte-identical to the CI output:
 
 ```
-tar xzf prices_replay.tar.gz -C research/data
-gunzip -c extend_all.csv.gz > research/data/replay/extend_all.csv
-python3 research/harness/score_ab.py --entry-lag 1
+mkdir -p /tmp/stage0/replay
+tar  xzf prices_replay.tar.gz -C /tmp/stage0
+gunzip -c extend_all.csv.gz > /tmp/stage0/replay/extend_all.csv
+SIGNAL_PRO_RESEARCH_DATA=/tmp/stage0 \
+  python3 research/harness/score_ab.py --entry-lag 1
 ```
+
+This is why the artifact ships the price cache and not just the grid: the
+realized-return ranking needs prices, so without them "persisting score
+components makes future variants free" was not actually true. Three CI
+round-trips were spent finding two defects in this analysis; with these files
+in hand the second would have taken a minute.
+
+Making that work required one further fix. `evaluator.PRICE_DIRS` was
+hard-coded to the repo path and ignored `paths.py`, so with the data anywhere
+else `score_ab` found its prices and computed ranks while `evaluator` found
+none and returned n=0 for every market — in the same report, with no error.
+It now resolves through `paths.py` like everything else.

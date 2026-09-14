@@ -1,7 +1,7 @@
 # Phase 1b — Method Briefs
 
 **Program**: Signal Pro Screening Improvement | **Date**: 2026-06-12 | **Author**: Code
-Each brief follows the fixed template: *What it fixes → Mechanism → Evidence → Fit to constraints → How we'd test it → Verdict.* Verdicts are conditioned on the Phase 1a internal evidence (1,168 live flips + 38k replay observations): selection layer ≈ random (champion forward rank 6.2/12), score→forward ρ ≈ 0, equal-weight ensemble Sharpe 0.57-0.61 vs champion 0.38-0.43, strategies nearly independent (eff. N 10.4), whipsaw 27% KR / 12% TW / 5% US, KR BUYs beta-only, SELLs non-predictive.
+Each brief follows the fixed template: *What it fixes → Mechanism → Evidence → Fit to constraints → How we'd test it → Verdict.* Verdicts are conditioned on the Phase 1a internal evidence (1,168 live flips + 38k replay observations): selection layer ≈ random (champion forward rank 6.2/12), score→forward ρ ≈ 0 — **re-tested 2026-09-14 against a fixed `score()` and confirmed**: with the sign-inverted drawdown term and the unbounded CAGR term both repaired, TEST forward rank is 6.589 vs 6.500 random, and the zero-parameter controls (Sharpe 6.559, Calmar 6.609) land there too, so the broken objective was not the cause (`results/stage0_decision.md`); equal-weight ensemble Sharpe 0.57-0.61 vs champion 0.38-0.43, strategies nearly independent (eff. N 10.4), whipsaw 27% KR / 12% TW / 5% US, KR BUYs beta-only, SELLs non-predictive.
 
 Constraints every verdict respects: GitHub Actions ≤30 min/market; yfinance daily bars; digest interface additive-only; 1-person maintenance; production untouched until shadow mode.
 
