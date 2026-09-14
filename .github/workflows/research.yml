@@ -83,6 +83,18 @@ jobs:
           pip install numpy pandas scipy scikit-learn ta yfinance \
                       matplotlib seaborn numba
 
+      # Cache keys may not contain commas, but `markets` arrives as "US,KR,TW".
+      # Build a sanitised slug instead of interpolating the raw input. The
+      # character filter also means a hand-typed input cannot inject anything
+      # into the key.
+      - name: Compute cache key slug
+        id: slug
+        env:
+          MARKETS: ${{ inputs.markets }}
+        run: |
+          slug=$(printf '%s' "$MARKETS" | tr ',' '-' | tr -cd 'A-Za-z0-9-')
+          echo "markets=${slug:-US-KR-TW}" >> "$GITHUB_OUTPUT"
+
       # The OHLCV cache is deterministic and slow to rebuild. Caching it makes
       # a re-run (e.g. to try different factor legs) start in seconds rather
       # than refetching ~500 symbols.
@@ -91,18 +103,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: research/data/prices_replay
-          key: prices-${{ inputs.markets }}-${{ hashFiles('research/harness/costs.py') }}-v1
+          key: prices-${{ steps.slug.outputs.markets }}-${{ hashFiles('research/harness/costs.py') }}-v1
           restore-keys: |
-            prices-${{ inputs.markets }}-
+            prices-${{ steps.slug.outputs.markets }}-
 
       - name: Fetch prices
         # Idempotent: already-cached symbols are skipped, so this is a no-op
         # on a cache hit and a top-up when the universe has grown.
+        # Inputs go through env rather than ${{ }} interpolation so nothing
+        # from the dispatch form can be evaluated by the shell.
+        env:
+          MARKETS: ${{ inputs.markets }}
+          WORKERS: ${{ inputs.workers }}
         run: |
           python3 research/audit/replay_champion.py \
-            --mode prices \
-            --markets "${{ inputs.markets }}" \
-            --workers "${{ inputs.workers }}"
+            --mode prices --markets "$MARKETS" --workers "$WORKERS"
 
       - name: Validate the size proxy
         # Pre-registered bar: Spearman(rank(dv60), rank(market_cap)) >= 0.70 on
@@ -111,25 +126,34 @@ jobs:
         # Informational — a failure means size neutralization should be dropped
         # and reported, not that the run is invalid.
         continue-on-error: true
+        env:
+          MARKETS: ${{ inputs.markets }}
         run: |
-          for m in $(echo "${{ inputs.markets }}" | tr ',' ' '); do
+          for m in $(printf '%s' "$MARKETS" | tr ',' ' '); do
             python3 research/harness/panel.py --market "$m" --self-test
           done
 
       - name: Stage 1 — cross-sectional composite bake-off
         if: ${{ inputs.run_stage1 }}
+        env:
+          PANEL_START: ${{ inputs.panel_start }}
+          TEST_START: ${{ inputs.test_start }}
+          ENTRY_LAG: ${{ inputs.entry_lag }}
         run: |
           python3 research/harness/panel_bakeoff.py \
-            --start "${{ inputs.panel_start }}" \
-            --test-start "${{ inputs.test_start }}" \
-            --entry-lag "${{ inputs.entry_lag }}"
+            --start "$PANEL_START" \
+            --test-start "$TEST_START" \
+            --entry-lag "$ENTRY_LAG"
 
       - name: Stage 2 — exit diversification bake-off
         if: ${{ inputs.run_stage2 }}
+        env:
+          MARKETS: ${{ inputs.markets }}
+          TEST_START: ${{ inputs.test_start }}
         run: |
-          for m in $(echo "${{ inputs.markets }}" | tr ',' ' '); do
+          for m in $(printf '%s' "$MARKETS" | tr ',' ' '); do
             python3 research/harness/exit_bakeoff.py \
-              --market "$m" --since "${{ inputs.test_start }}"
+              --market "$m" --since "$TEST_START"
           done
 
       - name: Upload reports
@@ -147,11 +171,15 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          MARKETS: ${{ inputs.markets }}
+          ENTRY_LAG: ${{ inputs.entry_lag }}
+          TEST_START: ${{ inputs.test_start }}
         run: |
           {
             echo "## Research bake-off results"
             echo ""
-            echo "markets \`${{ inputs.markets }}\` · entry_lag \`${{ inputs.entry_lag }}\` · TEST >= \`${{ inputs.test_start }}\`"
+            echo "markets \`$MARKETS\` · entry_lag \`$ENTRY_LAG\` · TEST >= \`$TEST_START\`"
             echo ""
             for f in research/results/panel_bakeoff.md research/results/exit_bakeoff.md; do
               if [ -f "$f" ]; then
