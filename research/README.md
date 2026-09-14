@@ -11,6 +11,7 @@ gitignored and regenerable.
 | A1 — live flip forward-return audit | `audit/forward_returns_audit.py` | `results/live_audit_<date>.md` + summary CSV | ✅ 2026-06-12 (US+KR, 1,046 flips) |
 | A2 — historical mechanism replay (2y) | `audit/replay_champion.py` + `audit/replay_analysis.py` | `results/a2_replay_analysis.md` | ✅ 2026-06-12 (38k obs; selection layer ≈ random; ensemble > champion) |
 | A3 — strategy correlation map | (falls out of A2) | `results/a3_strategy_correlation.csv` | ✅ 2026-06-12 (eff. N = 10.4 of 12) |
+| Stage 0 — score-variant A/B (does A2's premise survive a fixed `score()`?) | `harness/score_ab.py` | `results/score_ab.md` + `results/stage0_decision.md` | ✅ 2026-09-14 (53,925 obs; **yes** — every variant at random on TEST, incl. two clean single-metric controls) |
 | 1b — method briefs | `methods/BRIEFS.md` | specs `02b-method-briefs.md` | ✅ 2026-06-12 (12 techniques; B7/B10 rejected) |
 | 1c — decision document (Gate 1) | — | specs `03-decision-document.md` | ✅ 2026-06-12 — AWAITING USER SIGN-OFF |
 

@@ -29,11 +29,19 @@ HARNESS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HARNESS))
 sys.path.insert(0, HARNESS)
 
+import paths as P  # noqa: E402
 from costs import HORIZONS_D, INDEX_PROXY, ROUND_TRIP_COST  # noqa: E402
 
+# Resolved through paths.py, not hard-coded to the repo. These were literal
+# repo paths, which silently disagreed with every other module the moment
+# SIGNAL_PRO_RESEARCH_DATA pointed the data elsewhere: score_ab found its
+# prices and computed ranks while evaluator found none and returned n=0 for
+# every market — no error, just empty tables in the same report.
+# P.DATA defaults to <repo>/research/data, so this is identical when the
+# variable is unset.
 PRICE_DIRS = [
-    os.path.join(REPO, "research", "data", "prices_replay"),
-    os.path.join(REPO, "research", "data", "prices"),
+    P.PRICES_REPLAY,
+    P.PRICES,
 ]
 
 _price_cache: dict[str, pd.Series | None] = {}
