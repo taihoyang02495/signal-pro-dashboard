@@ -91,3 +91,8 @@ jobs:
         run: python tests/test_stats.py
       - name: Run execution-cost model test (weekly screen, step 3)
         run: python tests/test_exec_costs.py
+      - name: Run portfolio simulator test (weekly screen, step 4)
+        # Null (noise -> ~random), power curve (planted effects detected in
+        # order), exact cost identity, slot/cap/hold invariants, no look-ahead,
+        # hedge only in bear, delisting force-closed, RANDOM book, determinism.
+        run: python tests/test_portfolio_sim.py
