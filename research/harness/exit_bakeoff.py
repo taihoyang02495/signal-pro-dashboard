@@ -105,7 +105,7 @@ def position_pnl(df: pd.DataFrame, pos: np.ndarray, ix: pd.Series,
 
 
 def run_arm(tickers: list[str], market: str, arm: str,
-            since: str | None) -> dict:
+            since: str | None, oos_since: str | None = None) -> dict:
     """Evaluate one exit arm over a market.
 
     Per-(ticker, strategy) series are kept in a dict rather than concatenated
@@ -128,9 +128,12 @@ def run_arm(tickers: list[str], market: str, arm: str,
         reg = pd.Series(dtype=object)
 
     cells: dict[tuple, np.ndarray] = {}
+    cell_dates: dict[tuple, np.ndarray] = {}
     bull_cells: dict[tuple, np.ndarray] = {}
     bear_cells: dict[tuple, np.ndarray] = {}
-    dds, rts = [], []
+    oos_cells: dict[tuple, np.ndarray] = {}
+    bear_dates: set = set()
+    dds, rts, oos_dd, oos_rt = [], [], [], []
     for t in tickers:
         df = load_ohlcv(t)
         if df is None or len(df) < 300:
@@ -157,7 +160,9 @@ def run_arm(tickers: list[str], market: str, arm: str,
             if not m:
                 continue
             daily = m["net_rel_daily"]
+            dates = sub.index.normalize().to_numpy()
             cells[(t, s)] = daily
+            cell_dates[(t, s)] = dates
             if len(reg):
                 tags = reg.reindex(sub.index.normalize()).to_numpy()
                 bull_m, bear_m = (tags == "bull"), (tags == "bear")
@@ -165,23 +170,43 @@ def run_arm(tickers: list[str], market: str, arm: str,
                     bull_cells[(t, s)] = daily[bull_m]
                 if bear_m.any():
                     bear_cells[(t, s)] = daily[bear_m]
+                    bear_dates.update(pd.DatetimeIndex(dates[bear_m]))
+            # OOS slice: the single-shot TEST window, carved from the same pass.
+            if oos_since is not None:
+                oos_m = dates >= np.datetime64(pd.Timestamp(oos_since))
+                if oos_m.any():
+                    oos_cells[(t, s)] = daily[oos_m]
+                    oos_dd.append(m["max_dd"])
+                    oos_rt.append(m["round_trips_yr"])
             dds.append(m["max_dd"])
             rts.append(m["round_trips_yr"])
     if not cells:
         return {}
     flat = np.concatenate(list(cells.values()))
 
-    def _seg(c):
+    def _seg(c, dd=None, rt=None):
         if not c:
             return {"cells": {}, "mean": float("nan"), "n": 0}
         f = np.concatenate(list(c.values()))
-        return {"cells": c, "mean": float(np.nanmean(f)), "n": len(f)}
+        out = {"cells": c, "mean": float(np.nanmean(f)), "n": len(f),
+               "sharpe": sharpe(f)}
+        if dd:
+            out["max_dd"] = float(np.nanmean(dd))
+        if rt:
+            out["round_trips_yr"] = float(np.nanmean(rt))
+        return out
 
     return {"cells": cells, "rel": flat,
             "mean_net_rel": float(np.nanmean(flat)),
             "sharpe": sharpe(flat), "max_dd": float(np.nanmean(dds)),
             "round_trips_yr": float(np.nanmean(rts)), "n": len(flat),
-            "bull": _seg(bull_cells), "bear": _seg(bear_cells)}
+            "bull": _seg(bull_cells), "bear": _seg(bear_cells),
+            # Distinct TRADING DAYS that were bear — not the sum of per-cell
+            # observations. The first version reported the latter and called it
+            # "bear days", which read as ~1.1M for a ~1000-day window because it
+            # was really days x tickers x strategies.
+            "bear_days": len(bear_dates),
+            "oos": _seg(oos_cells, oos_dd, oos_rt)}
 
 
 def paired_delta_ci(arm_res: dict, base_res: dict,
@@ -218,7 +243,10 @@ def main() -> int:
                     help='"ALL" (default), one market, or a comma list '
                          '("US,KR"). Gate 1 counts markets, so a single-market '
                          'run cannot evaluate it.')
-    ap.add_argument("--since", default=TEST_START)
+    ap.add_argument("--since", default="2022-01-01",
+                    help="full evaluation window start (context + Gate 3)")
+    ap.add_argument("--oos-since", default=TEST_START,
+                    help="TEST split — the untouched single-shot window")
     ap.add_argument("--limit", type=int, default=0,
                     help="cap tickers (smoke runs)")
     args = ap.parse_args()
@@ -260,7 +288,8 @@ def main() -> int:
         if not uni:
             L += [f"## {m}", "", "_no cached price data — skipped_", ""]
             continue
-        res = {a: run_arm(uni, m, a, args.since) for a in EX.ARM_NAMES}
+        res = {a: run_arm(uni, m, a, args.since, args.oos_since)
+               for a in EX.ARM_NAMES}
         if not res.get("E0_production"):
             L += [f"## {m}", "", "_baseline arm produced no cells — skipped_", ""]
             continue
@@ -313,6 +342,47 @@ def main() -> int:
         L.append(f"| {m} | {e0['mean_net_rel']:+.5f} | {e1['mean_net_rel']:+.5f} "
                  f"| {d:+.5f} | {ci} | {'yes' if better else 'NO'} |")
 
+    # ── OOS single shot ────────────────────────────────────────────────
+    # The headline. Everything above this point is the FULL window, which
+    # overlaps data already inspected; only this slice is untouched.
+    L += ["", "## OOS single shot — TEST >= " + str(args.oos_since), "",
+          "_The full-window tables above overlap data already looked at, so "
+          "they are context, not evidence. This slice is the out-of-sample "
+          "result and the one the verdict turns on._", "",
+          "| market | arm | mean net rel | Sharpe | max DD | delta vs E0 | CI | DSR |",
+          "|---|---|---:|---:|---:|---:|---|---:|"]
+    oos_gate = {}
+    for m, res in per_mkt.items():
+        base = res["E0_production"]
+        if not base.get("oos", {}).get("n"):
+            L.append(f"| {m} | — | _no OOS rows_ | — | — | — | — | — |")
+            continue
+        for a in EX.ARM_NAMES:
+            r = res.get(a)
+            if not r or not r.get("oos", {}).get("n"):
+                continue
+            o = r["oos"]
+            d, lo, hi = paired_delta_ci(r, base, seg="oos")
+            dsr = deflated_sharpe(o.get("sharpe", float("nan")), o["n"],
+                                  N_TRIALS, max(np.nanvar(
+                                      np.concatenate(list(o["cells"].values()))), 1e-12))
+            if a != "E0_production" and not np.isnan(lo) and lo > 0:
+                oos_gate.setdefault(a, []).append(m)
+            ci = "—" if np.isnan(lo) else f"[{lo:+.5f},{hi:+.5f}]"
+            L.append(f"| {m} | {a} | {o['mean']:+.5f} | "
+                     f"{o.get('sharpe', float('nan')):+.3f} | "
+                     f"{o.get('max_dd', float('nan')):.2f}% | {d:+.5f} | {ci} | "
+                     f"{dsr:.3f} |")
+
+    L += ["", "### OOS Gate 1 — beats E0 with CI-lo > 0 in >= 2 markets", "",
+          "| arm | markets passing | verdict |", "|---|---|:--:|"]
+    for a in EX.ARM_NAMES:
+        if a == "E0_production":
+            continue
+        p_ = oos_gate.get(a, [])
+        L.append(f"| {a} | {', '.join(p_) or 'none'} ({len(p_)}/{len(per_mkt)}) "
+                 f"| {'PASS' if len(p_) >= 2 else 'fail'} |")
+
     # Gate 1: arm beats E0 with CI-lo > 0 in >= 2 of 3 markets.
     L += ["", "## Gate 1 — beats E0 with CI-lo > 0 in >= 2 markets", "",
           "| arm | markets passing | verdict |", "|---|---|:--:|"]
@@ -347,7 +417,7 @@ def main() -> int:
     gate3 = {}
     for m, res in per_mkt.items():
         base = res["E0_production"]
-        nb = base.get("bear", {}).get("n", 0)
+        nb = base.get("bear_days", 0)          # distinct trading days
         if not nb:
             L.append(f"| {m} | 0 | — | — | — | — | — | n/a |")
             continue
@@ -387,9 +457,12 @@ def main() -> int:
     # regardless of how good its pooled numbers look.
     g3_ok = {a: all(ok for _, ok in v) and bool(v) for a, v in gate3.items()}
     g3_tested = bool(gate3)
+    # OOS is the binding condition: an arm that only works on data already
+    # inspected has not been validated, however good the full-window table looks.
     winners = [a for a, p in gate1.items()
                if len(p) >= 2 and turn_ok.get(a, False)
-               and (g3_ok.get(a, False) if g3_tested else False)]
+               and (g3_ok.get(a, False) if g3_tested else False)
+               and len(oos_gate.get(a, [])) >= 2]
     L += ["", "## Verdict", "",
           f"- E1 beat E0 in **{e1_wins} of {len(per_mkt)}** markets",
           f"- Gate 1 (CI-lo > 0 in >= 2 markets): "
@@ -397,7 +470,9 @@ def main() -> int:
           f"- Gate 3 (not worse in bear, every market with bear days): "
           + (f"**{', '.join(a for a, ok in g3_ok.items() if ok) or 'none'}**"
              if g3_tested else "**NOT EVALUATED — no bear days in this window**"),
-          f"- Clearing Gate 1 AND turnover AND Gate 3: "
+          f"- OOS Gate 1 (untouched TEST window): "
+          f"**{', '.join(a for a, p in oos_gate.items() if len(p) >= 2) or 'none'}**",
+          f"- Clearing OOS AND full-window Gate 1 AND turnover AND Gate 3: "
           f"**{', '.join(winners) if winners else 'none'}**", ""]
     if not g3_tested:
         L += ["_Gate 3 could not be evaluated: the window contains no bear days "

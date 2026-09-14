@@ -166,9 +166,12 @@ jobs:
         env:
           MARKETS: ${{ inputs.markets }}
           STAGE2_SINCE: ${{ inputs.stage2_since }}
+          TEST_START: ${{ inputs.test_start }}
         run: |
           python3 research/harness/exit_bakeoff.py \
-            --market "$MARKETS" --since "$STAGE2_SINCE"
+            --market "$MARKETS" \
+            --since "$STAGE2_SINCE" \
+            --oos-since "$TEST_START"
 
       - name: Upload reports
         # always(): a bake-off that fails its gate still writes a report, and a
