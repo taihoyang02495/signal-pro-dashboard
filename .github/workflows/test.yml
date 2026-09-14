@@ -35,7 +35,16 @@ jobs:
         # module load, so `from lib.signal_pro import ...` needs ALL of them
         # present — otherwise the import raises ModuleNotFoundError and the test
         # is red before any assertion runs (the original failure mode).
-        run: pip install numpy pandas ta yfinance matplotlib seaborn
+        #
+        # scipy: research/harness/signal_eval.relative_metrics does a deferred
+        # `from scipy.stats import spearmanr`. Because the import is inside the
+        # function, importing signal_eval succeeds and the failure only surfaces
+        # when a test actually computes a rank-IC — which is exactly what
+        # test_xfactor.test_scramble_canary_semantics does. That test exercises
+        # the REAL relative_metrics on purpose (the canary bug it pins was in how
+        # that function is driven), so a scipy-free reimplementation would defeat
+        # it. Keep scipy here rather than weakening the test.
+        run: pip install numpy pandas ta yfinance matplotlib seaborn scipy
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
       - name: Run digest signal-stats regression test
