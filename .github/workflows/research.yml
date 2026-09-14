@@ -48,6 +48,18 @@ on:
         description: 'Stage 2 window start — wider than TEST so Gate 3 has bear days'
         type: string
         default: '2022-01-01'
+      run_bear:
+        description: 'Also run Stage 2 over the KR bear window (2021-10..2023-01)'
+        type: boolean
+        default: true
+      bear_since:
+        description: 'KR bear window start'
+        type: string
+        default: '2021-10-01'
+      bear_until:
+        description: 'KR bear window end'
+        type: string
+        default: '2023-01-31'
       workers:
         description: 'Parallel price-fetch workers'
         type: string
@@ -173,6 +185,41 @@ jobs:
             --since "$STAGE2_SINCE" \
             --oos-since "$TEST_START"
 
+      - name: Stage 2 — KR bear window
+        if: ${{ inputs.run_stage2 && inputs.run_bear }}
+        # The 2021-10..2023-01 KR drawdown (-29%), isolated.
+        #
+        # NOT `replay_champion --mode kr_bear`: that mode exists for the
+        # champion-selection / persistence studies, reruns the full engine per
+        # ticker per cursor (hours), and starts its cursors at 2022-01 — after
+        # this drawdown begins. exit_bakeoff reads only prices_replay/*.csv and
+        # never touches the replay grid, so windowing the exit study is both
+        # the faster and the more direct answer. The price cache already
+        # reaches back to 2018.
+        #
+        # Writes to its own file so it cannot overwrite the main report.
+        env:
+          BEAR_SINCE: ${{ inputs.bear_since }}
+          BEAR_UNTIL: ${{ inputs.bear_until }}
+        run: |
+          # exit_bakeoff.py always writes exit_bakeoff.md, so stash the main
+          # report first and put it back afterwards. Letting this step simply
+          # rename the file would destroy the main run's output — the exact
+          # overwrite bug that lost the US and KR results the first time.
+          set -eu
+          MAIN=research/results/exit_bakeoff.md
+          STASH="$RUNNER_TEMP/exit_bakeoff_main.md"
+          [ -f "$MAIN" ] && cp "$MAIN" "$STASH"
+          python3 research/harness/exit_bakeoff.py \
+            --market KR \
+            --since "$BEAR_SINCE" \
+            --until "$BEAR_UNTIL" \
+            --oos-since "$BEAR_UNTIL"
+          mv "$MAIN" research/results/exit_bakeoff_krbear.md
+          [ -f "$STASH" ] && cp "$STASH" "$MAIN"
+          echo "wrote exit_bakeoff_krbear.md; main report preserved"
+          ls -la research/results/*.md
+
       - name: Upload reports
         # always(): a bake-off that fails its gate still writes a report, and a
         # negative result is the point of the exercise.
@@ -183,6 +230,7 @@ jobs:
           path: |
             research/results/panel_bakeoff.md
             research/results/exit_bakeoff.md
+            research/results/exit_bakeoff_krbear.md
           if-no-files-found: warn
           retention-days: 30
 
@@ -198,7 +246,7 @@ jobs:
             echo ""
             echo "markets \`$MARKETS\` · entry_lag \`$ENTRY_LAG\` · TEST >= \`$TEST_START\`"
             echo ""
-            for f in research/results/panel_bakeoff.md research/results/exit_bakeoff.md; do
+            for f in research/results/panel_bakeoff.md research/results/exit_bakeoff.md research/results/exit_bakeoff_krbear.md; do
               if [ -f "$f" ]; then
                 echo "<details><summary>$(basename "$f")</summary>"
                 echo ""

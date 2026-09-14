@@ -105,7 +105,8 @@ def position_pnl(df: pd.DataFrame, pos: np.ndarray, ix: pd.Series,
 
 
 def run_arm(tickers: list[str], market: str, arm: str,
-            since: str | None, oos_since: str | None = None) -> dict:
+            since: str | None, oos_since: str | None = None,
+            until: str | None = None) -> dict:
     """Evaluate one exit arm over a market.
 
     Per-(ticker, strategy) series are kept in a dict rather than concatenated
@@ -151,11 +152,14 @@ def run_arm(tickers: list[str], market: str, arm: str,
             except Exception:
                 continue
             sub = df
+            mask = np.ones(len(df), dtype=bool)
             if since:
-                mask = df.index >= pd.Timestamp(since)
-                if mask.sum() < 30:
-                    continue
-                pos, sub = pos[mask], df[mask]
+                mask &= np.asarray(df.index >= pd.Timestamp(since))
+            if until:
+                mask &= np.asarray(df.index <= pd.Timestamp(until))
+            if mask.sum() < 30:
+                continue
+            pos, sub = pos[mask], df[mask]
             m = position_pnl(sub, pos, ix, market)
             if not m:
                 continue
@@ -336,6 +340,10 @@ def main() -> int:
                     help="full evaluation window start (context + Gate 3)")
     ap.add_argument("--oos-since", default=TEST_START,
                     help="TEST split — the untouched single-shot window")
+    ap.add_argument("--until", default=None,
+                    help="window END (exclusive of later bars). Use with "
+                         "--since to isolate a regime, e.g. the 2021-10..2023-01 "
+                         "KR bear, which --since alone cannot bound.")
     ap.add_argument("--limit", type=int, default=0,
                     help="cap tickers (smoke runs)")
     args = ap.parse_args()
@@ -357,7 +365,8 @@ def main() -> int:
                              f"(known: {', '.join(KNOWN)})")
 
     L = ["# Stage 2 — exit diversification bake-off", "",
-         f"markets={','.join(markets)} · TEST >= {args.since} · "
+         f"markets={','.join(markets)} · window {args.since}"
+         + (f" .. {args.until}" if args.until else " ..") + " · "
          f"{len(STRATS)} strategies × {len(EX.ARM_NAMES)} arms · "
          f"trials={N_TRIALS}", "",
          "Buy rules are identical across arms; only the exit varies. Entry-"
@@ -377,7 +386,7 @@ def main() -> int:
         if not uni:
             L += [f"## {m}", "", "_no cached price data — skipped_", ""]
             continue
-        res = {a: run_arm(uni, m, a, args.since, args.oos_since)
+        res = {a: run_arm(uni, m, a, args.since, args.oos_since, args.until)
                for a in EX.ARM_NAMES}
         if not res.get("E0_production"):
             L += [f"## {m}", "", "_baseline arm produced no cells — skipped_", ""]
