@@ -109,3 +109,8 @@ jobs:
         # positive (conditional planted effect, unconditional drift preserved)
         # -> E1/E2/E3 detect it and the canary still collapses.
         run: python tests/test_open_bakeoff.py
+      - name: Run KR alt-data library test (monthly KR book, step A)
+        # Statement builder (INSERT OR IGNORE), empty-cross-section-as-failure
+        # with an injected fetch, adjustment factor on a synthetic split,
+        # ticker mapping round trip, point-in-time universe.
+        run: python tests/test_kr_data.py

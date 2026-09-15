@@ -1,0 +1,139 @@
+name: KR alt-data — spike + backfill (pykrx)
+
+# Builds the point-in-time KR dataset the monthly KR book is pre-registered
+# on (research/results/monthly_kr_prereg.md): daily OHLCV with KRX's own
+# change, investor net-buy, market cap + shares, KRX-stamped fundamentals,
+# and a month-end universe that includes names later delisted.
+#
+# Jobs: spike (A0: five facts about pykrx) -> universe (month-ends) ->
+# families (matrix by year, max-parallel 3 to stay polite with KRX).
+# CSVs are cached by (year, lib/kr_data.py hash) and uploaded as artifacts;
+# Turso gets only the point-in-time-universe rows. A backfill job FAILS on
+# any empty cross-section — completeness is the point.
+#
+# Trigger: push on this program's own inputs (the agent token cannot
+# dispatch) + workflow_dispatch for humans.
+
+on:
+  push:
+    branches:
+      - 'claude/resume-signal-project-4ha03'
+      - 'research/monthly-kr**'
+    paths:
+      - '.github/workflows/kr_altdata_backfill.yml'
+      - 'lib/kr_data.py'
+      - 'scripts/kr_altdata_backfill.py'
+      - 'scripts/kr_altdata_spike.py'
+  workflow_dispatch:
+    inputs:
+      years:
+        description: 'Comma-separated years to backfill'
+        type: string
+        default: '2017,2018,2019,2020,2021,2022,2023,2024,2025,2026'
+      families:
+        description: 'Families'
+        type: string
+        default: 'ohlcv,mcap,fund,flows'
+      to_turso:
+        description: 'Also write point-in-time-universe rows to Turso'
+        type: boolean
+        default: true
+      run_spike:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kr-altdata-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PY_DEPS: 'numpy pandas exchange_calendars pykrx>=1.2.8,<1.3'
+
+jobs:
+  spike:
+    if: ${{ github.event_name == 'push' || inputs.run_spike }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KRX_ID: ${{ secrets.KRX_ID }}
+      KRX_PW: ${{ secrets.KRX_PW }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11', cache: 'pip' }
+      - run: pip install $PY_DEPS matplotlib
+      - name: A0 spike
+        run: python3 scripts/kr_altdata_spike.py --out research/results/kr_altdata_spike.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: kr-spike, path: research/results/kr_altdata_spike.md, retention-days: 30 }
+      - if: always()
+        run: cat research/results/kr_altdata_spike.md >> "$GITHUB_STEP_SUMMARY" || true
+
+  universe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KRX_ID: ${{ secrets.KRX_ID }}
+      KRX_PW: ${{ secrets.KRX_PW }}
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      TO_TURSO: ${{ inputs.to_turso == false && '' || '--to-turso' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11', cache: 'pip' }
+      - run: pip install $PY_DEPS matplotlib
+      - name: Restore universe cache
+        id: ucache
+        uses: actions/cache@v4
+        with:
+          path: research/data/altdata/kr/universe_pit.csv
+          key: altdata-kr-universe-v1-${{ hashFiles('lib/kr_data.py') }}
+      - name: Build point-in-time universe (month-ends 2016-12 -> today)
+        if: steps.ucache.outputs.cache-hit != 'true'
+        run: python3 scripts/kr_altdata_backfill.py --universe --start 2016-12-01 $TO_TURSO
+      - uses: actions/upload-artifact@v4
+        with: { name: kr-universe, path: research/data/altdata/kr/universe_pit.csv, retention-days: 30 }
+
+  families:
+    needs: universe
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        year: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+    env:
+      KRX_ID: ${{ secrets.KRX_ID }}
+      KRX_PW: ${{ secrets.KRX_PW }}
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      FAMILIES: ${{ inputs.families || 'ohlcv,mcap,fund,flows' }}
+      TO_TURSO: ${{ inputs.to_turso == false && '' || '--to-turso' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11', cache: 'pip' }
+      - run: pip install $PY_DEPS matplotlib
+      - uses: actions/download-artifact@v4
+        with: { name: kr-universe, path: research/data/altdata/kr/ }
+      - name: Restore year cache
+        id: ycache
+        uses: actions/cache@v4
+        with:
+          path: research/data/altdata/kr/*_${{ matrix.year }}.csv
+          key: altdata-kr-${{ matrix.year }}-v1-${{ hashFiles('lib/kr_data.py') }}
+      - name: Backfill ${{ matrix.year }}
+        run: |
+          python3 scripts/kr_altdata_backfill.py --year ${{ matrix.year }} --families "$FAMILIES" $TO_TURSO
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kr-altdata-${{ matrix.year }}
+          path: research/data/altdata/kr/*_${{ matrix.year }}.csv
+          retention-days: 30
