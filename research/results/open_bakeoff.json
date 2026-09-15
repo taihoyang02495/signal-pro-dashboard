@@ -1,0 +1,58 @@
+{
+ "verdict": "SHIP NOTHING",
+ "run_id": "20260915T000945Z-30635b0",
+ "gate": {
+  "B1": {
+   "pass": true,
+   "detail": "win 0.612 [0.545,0.676] n=209"
+  },
+  "B2": {
+   "pass": true,
+   "detail": "Sharpe +1.83 [-0.45,+4.29]"
+  },
+  "B3": {
+   "pass": false,
+   "detail": "DD TEST -13.7% / TRAIN -24.8%"
+  },
+  "E1": {
+   "pass": false,
+   "detail": "vs RANDOM daily +0.00004 [-0.00241,+0.00232]"
+  },
+  "E2": {
+   "pass": false,
+   "detail": "vs index o2o -0.00048 [-0.00295,+0.00208]"
+  },
+  "E3": {
+   "pass": false,
+   "detail": "Sharpe +1.83 vs null 95th pct +2.15 (n_perm=200)"
+  },
+  "E4": {
+   "pass": false,
+   "detail": "skip1: vs RANDOM [-0.00325,+0.00169]; mid: vs RANDOM [-0.00284,+0.00215]"
+  },
+  "E5": {
+   "pass": false,
+   "detail": "slip2: vsRANDOM lo -0.00268, vsIndex lo -0.00319; floor1: vsRANDOM lo -0.00246, vsIndex lo -0.00278"
+  },
+  "E6": {
+   "pass": false,
+   "detail": "null mean win 0.486, mean Sharpe +0.73"
+  },
+  "E7": {
+   "pass": false,
+   "detail": "DSR 0.507; primary null-p 0.104; BH keeps primary: False"
+  },
+  "E8": {
+   "pass": false,
+   "detail": "US: bear mean +0.00036 over 418 days; KR: bear mean -0.00081 over 837 days; TW: bear mean -0.00112 over 439 days | TEST bear days {'US': 13, 'KR': 2, 'TW': 0}"
+  },
+  "E9": {
+   "pass": true,
+   "detail": "fills at <=2% ADV: 1.000; share of dates with >= 30 eligible: US 1.00, KR 1.00, TW 1.00"
+  },
+  "E10": {
+   "pass": false,
+   "detail": "quality US ix 0.000/names 0.007, KR ix 0.001/names 0.047, TW ix 0.000/names 0.083 | freshness US 2026-09-11 (1 td), KR 2026-09-14 (0 td), TW 2026-09-14 (0 td)"
+  }
+ }
+}
