@@ -124,3 +124,8 @@ jobs:
         # month-end universe; exclusions recorded; COMPOSITE == mean(FLOW,
         # VALUE, LOWVOL) with MOM excluded; kr_bars split-adjusted from chg_pct.
         run: python tests/test_kr_panel.py
+      - name: Run KR gate v2 controls (monthly KR book, step D)
+        # Synthetic null -> SHIP NOTHING; synthetic positive (conditional
+        # planted effect, three delisted names) -> W1/W2 detect, the delisted
+        # exit path executes, IR above the permutation null.
+        run: python tests/test_kr_bakeoff.py

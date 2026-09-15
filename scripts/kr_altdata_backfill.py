@@ -149,8 +149,25 @@ def build_universe(start: str, end: str, top_k: int, to_turso: bool, sleep: floa
     return 0
 
 
+def build_index(start: str, end: str) -> int:
+    """KOSPI index OHLCV (pykrx code 1001) -> altdata/kr/index_kospi.csv, the
+    benchmark series and the regime input for the bake-off."""
+    from pykrx import stock
+    os.makedirs(ALT, exist_ok=True)
+    df = stock.get_index_ohlcv_by_date(start.replace("-", ""), end.replace("-", ""), K.INDEX_CODES["KOSPI"])
+    if df is None or not len(df):
+        raise SystemExit("KOSPI index fetch returned empty")
+    out = df.rename(columns={"시가": "Open", "고가": "High", "저가": "Low", "종가": "Close", "거래량": "Volume", "거래대금": "Value"})
+    out.index.name = "Date"
+    path = os.path.join(ALT, "index_kospi.csv")
+    out.to_csv(path)
+    print(f"wrote {path}: {len(out)} bars {out.index.min().date()} .. {out.index.max().date()}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--index", action="store_true", help="fetch KOSPI index OHLCV")
     ap.add_argument("--year", type=int)
     ap.add_argument("--families", default="ohlcv,mcap,fund,flows")
     ap.add_argument("--universe", action="store_true")
@@ -160,6 +177,8 @@ def main() -> int:
     ap.add_argument("--to-turso", action="store_true")
     ap.add_argument("--sleep", type=float, default=K.POLITE_SLEEP)
     args = ap.parse_args()
+    if args.index:
+        return build_index(args.start, args.end)
     if args.universe:
         return build_universe(args.start, args.end, args.top_k, args.to_turso, args.sleep)
     if args.year is None:

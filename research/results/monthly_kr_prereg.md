@@ -106,9 +106,11 @@ Paired deltas resample the aligned difference. IR = annualised mean / std of
   window's drift)
 - **W5** W1 and W2 still hold at slippage ×2 and at a 1%-of-ADV floor
 - **W6** mean turnover per rebalance ≤ 0.40 AND cost drag ≤ 5%/yr
-- **W7** DSR > 0.5 with arms = every (arm × fold) cell; the primary survives
-  Benjamini-Hochberg q = 0.10 over those cells' bootstrap p-values plus its
-  own permutation p
+- **W7** DSR > 0.5 with arms = every pooled-level trial (the five arms'
+  base books and the primary's six variants; *amended, see A1 below —
+  originally "every (arm × fold) cell"*); the primary survives
+  Benjamini-Hochberg q = 0.10 over the (arm × fold) cells' bootstrap
+  p-values plus its own permutation p
 - **W8** on pooled bear days (KOSPI < 200-day SMA) the book's EXCESS over
   KOSPI has mean ≥ 0 (absolute ≥ 0 is not required of a long-only,
   unhedged book); CI printed
@@ -159,3 +161,18 @@ modelled slippage within 2× of the user's fills. **L3 (12 months)**: IR > 0.5
 point estimate, ≥ 7 of 12 months above the RANDOM median, DD ≤ 20%. No
 CI-lo > 0 clause at 12 months — it would be unpassable and would be
 pretending.
+
+## Amendments (each dated; none after a real-data run)
+
+**A1 — 2026-09-15, before any real-data run** (the KR backfill had not yet
+produced a dataset; the only runs were the synthetic null and positive
+controls). W7's deflation set was specified as "every (arm × fold) cell".
+Those cells hold ~1/8 of the pooled sample, so their dispersion is ~√8
+wider than that of the pooled statistic being judged; the expected maximum
+built from them deflated a planted IR of +4.7 (W1–W5 all passing) to DSR
+0.000 on the positive control. A deflation set must consist of statistics
+of the same kind and sample size as the one judged. W7 now deflates over
+the eleven pooled-level trials (five arms' base books, six primary
+variants); the (arm × fold) cells remain in the BH set unchanged. No
+threshold moved. Anything found after a real-data run is a new
+pre-registration, not an amendment.

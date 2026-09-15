@@ -96,8 +96,15 @@ jobs:
       - name: Build point-in-time universe (month-ends 2016-12 -> today)
         if: steps.ucache.outputs.cache-hit != 'true'
         run: python3 scripts/kr_altdata_backfill.py --universe --start 2016-12-01 $TO_TURSO
+      - name: KOSPI index OHLCV (benchmark + regime)
+        run: python3 scripts/kr_altdata_backfill.py --index --start 2017-01-01
       - uses: actions/upload-artifact@v4
-        with: { name: kr-universe, path: research/data/altdata/kr/universe_pit.csv, retention-days: 30 }
+        with:
+          name: kr-universe
+          path: |
+            research/data/altdata/kr/universe_pit.csv
+            research/data/altdata/kr/index_kospi.csv
+          retention-days: 30
 
   families:
     needs: universe

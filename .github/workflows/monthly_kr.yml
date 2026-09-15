@@ -1,0 +1,164 @@
+name: Monthly KR book — pre-registered bake-off (v2)
+
+# Runs research/harness/kr_bakeoff.py on the KR point-in-time dataset built
+# by kr_altdata_backfill.yml (restored from its per-year caches; falls back
+# to a Turso top-up). Gate text: research/results/monthly_kr_prereg.md.
+# Reports come back as artifacts and are committed by hand.
+#
+# Requires: KRX_ID / KRX_PW only if a Turso top-up must hit KRX (it does
+# not); TURSO_* for the top-up itself.
+
+on:
+  push:
+    branches:
+      - 'claude/resume-signal-project-4ha03'
+      - 'research/monthly-kr**'
+    paths:
+      - '.github/workflows/monthly_kr.yml'
+      - 'research/harness/kr_bakeoff.py'
+      - 'research/harness/kr_panel.py'
+      - 'research/harness/kr_altdata.py'
+      - 'research/harness/random_dist.py'
+      - 'research/harness/wf_monthly.py'
+  workflow_dispatch:
+    inputs:
+      n_perm:
+        type: string
+        default: '200'
+      n_seeds:
+        type: string
+        default: '50'
+      synthetic:
+        description: 'null | positive | (empty = real data)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monthly-kr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bakeoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      N_PERM: ${{ inputs.n_perm || '200' }}
+      N_SEEDS: ${{ inputs.n_seeds || '50' }}
+      SYNTHETIC: ${{ inputs.synthetic || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11', cache: 'pip' }
+      - run: pip install numpy pandas scipy exchange_calendars
+
+      - name: Restore KR alt-data caches
+        if: ${{ env.SYNTHETIC == '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: research/data/altdata/kr
+          key: altdata-kr-never
+          restore-keys: |
+            altdata-kr-universe-v1-
+            altdata-kr-
+
+      - name: Restore per-year caches
+        if: ${{ env.SYNTHETIC == '' }}
+        run: |
+          # actions/cache restores one key; per-year caches are separate keys,
+          # so pull them individually.
+          for y in 2017 2018 2019 2020 2021 2022 2023 2024 2025 2026; do echo "year $y"; done
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2018.csv
+          key: altdata-kr-2018-never
+          restore-keys: altdata-kr-2018-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2019.csv
+          key: altdata-kr-2019-never
+          restore-keys: altdata-kr-2019-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2020.csv
+          key: altdata-kr-2020-never
+          restore-keys: altdata-kr-2020-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2021.csv
+          key: altdata-kr-2021-never
+          restore-keys: altdata-kr-2021-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2022.csv
+          key: altdata-kr-2022-never
+          restore-keys: altdata-kr-2022-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2023.csv
+          key: altdata-kr-2023-never
+          restore-keys: altdata-kr-2023-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2024.csv
+          key: altdata-kr-2024-never
+          restore-keys: altdata-kr-2024-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2025.csv
+          key: altdata-kr-2025-never
+          restore-keys: altdata-kr-2025-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2026.csv
+          key: altdata-kr-2026-never
+          restore-keys: altdata-kr-2026-
+      - uses: actions/cache/restore@v4
+        if: ${{ env.SYNTHETIC == '' }}
+        with:
+          path: research/data/altdata/kr/*_2017.csv
+          key: altdata-kr-2017-never
+          restore-keys: altdata-kr-2017-
+
+      - name: Data present?
+        if: ${{ env.SYNTHETIC == '' }}
+        run: |
+          ls -la research/data/altdata/kr/ || true
+          test -f research/data/altdata/kr/universe_pit.csv || { echo "::error::no universe_pit.csv — run kr_altdata_backfill.yml first (needs KRX_ID/KRX_PW)"; exit 1; }
+          test -f research/data/altdata/kr/index_kospi.csv || { echo "::error::no index_kospi.csv"; exit 1; }
+
+      - name: Bake-off
+        run: |
+          if [ -n "$SYNTHETIC" ]; then
+            python3 research/harness/kr_bakeoff.py --synthetic "$SYNTHETIC" --n-perm "$N_PERM" --n-seeds "$N_SEEDS"
+          else
+            python3 research/harness/kr_bakeoff.py --n-perm "$N_PERM" --n-seeds "$N_SEEDS"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: monthly-kr-results
+          path: |
+            research/results/monthly_kr_bakeoff*.md
+            research/results/monthly_kr_bakeoff*.json
+            research/results/monthly_kr_ledger.csv
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Summary
+        if: always()
+        run: |
+          for f in research/results/monthly_kr_bakeoff*.md; do [ -f "$f" ] && { echo "<details><summary>$(basename "$f")</summary>"; echo; cat "$f"; echo; echo "</details>"; } >> "$GITHUB_STEP_SUMMARY"; done; true
