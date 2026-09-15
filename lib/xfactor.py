@@ -254,3 +254,77 @@ def compute_short(close: pd.Series, volume: pd.Series,
         "adv20": adv(close, volume),
         "sigma20": realized_sigma(close),
     }
+
+
+# ── KR monthly-book legs (research/results/monthly_kr_prereg.md) ─────────────
+#
+# Pure, causal, literature defaults. Inputs are per-name daily Series
+# aligned on the same index; KRX-stamped fundamentals (BPS/EPS/DPS) are
+# point-in-time as published (annual-basis, stale-but-PIT — see the prereg).
+#
+#   FLOW_N  (20, 60)  foreign / institutional net buy summed over 1 and 3
+#                     months, scaled by market cap
+#   VOL_N   252       one-year realized vol (Blitz–van Vliet use 3y; data
+#                     starts 2017, so 1y — stated, not tuned)
+#   HIGH_N  252       George–Hwang 52-week high
+
+FLOW_N = (20, 60)
+VOL_N = 252
+HIGH_N = 252
+
+
+def book_to_price(bps: pd.Series, close: pd.Series) -> pd.Series:
+    """B/P = BPS / close; non-positive book -> NaN (not a 'cheap' name)."""
+    b = bps.astype(float).where(bps.astype(float) > 0)
+    return b / close.astype(float)
+
+
+def earnings_yield(eps: pd.Series, close: pd.Series) -> pd.Series:
+    """E/P = EPS / close, SIGN KEPT: loss-makers rank at the bottom."""
+    return eps.astype(float) / close.astype(float)
+
+
+def div_yield(dps: pd.Series, close: pd.Series) -> pd.Series:
+    return dps.astype(float).clip(lower=0) / close.astype(float)
+
+
+def flow_ratio(net_krw: pd.Series, mcap: pd.Series, n: int) -> pd.Series:
+    """Rolling n-day sum of net buy (KRW) / market cap (KRW)."""
+    return net_krw.astype(float).rolling(n, min_periods=n).sum() / mcap.astype(float)
+
+
+def total_vol(close: pd.Series, n: int = VOL_N) -> pd.Series:
+    """Annualised std of daily returns over n bars (the LOWVOL leg is −this)."""
+    return close.astype(float).pct_change().rolling(n, min_periods=int(n * 0.8)).std(ddof=0) * np.sqrt(252)
+
+
+def high52(close: pd.Series, high: pd.Series, n: int = HIGH_N) -> pd.Series:
+    """close / rolling max(high, n) — proximity to the 52-week high."""
+    return close.astype(float) / high.astype(float).rolling(n, min_periods=int(n * 0.8)).max()
+
+
+def log_mcap(mcap: pd.Series) -> pd.Series:
+    return np.log(mcap.astype(float).where(mcap.astype(float) > 0))
+
+
+def compute_kr(close: pd.Series, high: pd.Series, volume: pd.Series, mcap: pd.Series,
+               bps: pd.Series, eps: pd.Series, dps: pd.Series,
+               foreign_net: pd.Series, inst_net: pd.Series) -> dict:
+    """All KR legs for one name, aligned on close.index. Raw values only;
+    ranking happens within the date cross-section in kr_panel."""
+    f = {
+        "bp": book_to_price(bps, close),
+        "ep": earnings_yield(eps, close),
+        "dy": div_yield(dps, close),
+        "flow_f20": flow_ratio(foreign_net, mcap, FLOW_N[0]),
+        "flow_f60": flow_ratio(foreign_net, mcap, FLOW_N[1]),
+        "flow_i60": flow_ratio(inst_net, mcap, FLOW_N[1]),
+        "vol252": total_vol(close),
+        "high52": high52(close, high),
+        "mom": close.astype(float).shift(SKIP) / close.astype(float).shift(FORM) - 1.0,
+        "log_mcap": log_mcap(mcap),
+        "adv20": adv(close, volume),
+        "sigma20": realized_sigma(close),
+        "max21": max_daily_ret(close),
+    }
+    return f

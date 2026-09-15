@@ -119,3 +119,8 @@ jobs:
         # round trips), fraction cap, hold cap with re-entry, IR, folds ==
         # sequential_folds, RANDOM 50-seed distribution, null / planted effect.
         run: python tests/test_portfolio_sim_monthly.py
+      - name: Run KR legs + panel test (monthly KR book, step C)
+        # Legs causal and signed; rows only on decision dates; previous-
+        # month-end universe; exclusions recorded; COMPOSITE == mean(FLOW,
+        # VALUE, LOWVOL) with MOM excluded; kr_bars split-adjusted from chg_pct.
+        run: python tests/test_kr_panel.py
