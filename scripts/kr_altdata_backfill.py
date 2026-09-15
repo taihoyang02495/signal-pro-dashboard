@@ -165,6 +165,29 @@ def build_index(start: str, end: str) -> int:
     return 0
 
 
+def preflight(sleep: float) -> bool:
+    """One cross-section from the most recent session, a single attempt.
+
+    KRX gates its data endpoints behind a (free) login; anonymous calls from
+    a GitHub runner come back as non-JSON, which pykrx turns into empty
+    frames. Without this check a backfill job spends its whole timeout
+    retrying empties. Fails fast with an actionable message instead.
+    """
+    last = sessions("2016-12-01", date.today().isoformat())[-1]
+    try:
+        K.fetch_xs("mcap", last, "KOSPI", retries=1, sleep=sleep)
+        return True
+    except K.KRXEmptyError as e:
+        has_login = bool(os.environ.get("KRX_ID")) and bool(os.environ.get("KRX_PW"))
+        hint = ("KRX_ID/KRX_PW are set but the cross-section is still empty: check the account "
+                "at data.krx.co.kr or whether KRX changed its login flow"
+                if has_login else
+                "repository secrets KRX_ID / KRX_PW are not set: register a free account at "
+                "data.krx.co.kr and add both as GitHub Actions secrets")
+        print(f"::error::KRX preflight failed ({e}). {hint}", file=sys.stderr)
+        return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", action="store_true", help="fetch KOSPI index OHLCV")
@@ -177,6 +200,8 @@ def main() -> int:
     ap.add_argument("--to-turso", action="store_true")
     ap.add_argument("--sleep", type=float, default=K.POLITE_SLEEP)
     args = ap.parse_args()
+    if not preflight(args.sleep):
+        return 2
     if args.index:
         return build_index(args.start, args.end)
     if args.universe:
