@@ -114,3 +114,8 @@ jobs:
         # with an injected fetch, adjustment factor on a synthetic split,
         # ticker mapping round trip, point-in-time universe.
         run: python tests/test_kr_data.py
+      - name: Run monthly rebalance simulator test (monthly KR book, step B)
+        # Rebalance-date semantics, hold-through (frozen scores -> zero
+        # round trips), fraction cap, hold cap with re-entry, IR, folds ==
+        # sequential_folds, RANDOM 50-seed distribution, null / planted effect.
+        run: python tests/test_portfolio_sim_monthly.py

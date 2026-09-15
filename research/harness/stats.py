@@ -201,3 +201,37 @@ def dsr_from_arms(sr: float, n: int, arm_sharpes, skew: float = 0.0,
     denom = np.sqrt(max(1e-12, 1 - skew * sr + (kurt - 1) / 4.0 * sr * sr))
     z = (sr - sr0) * np.sqrt(n - 1) / denom
     return _norm_cdf(z)
+
+
+# ── information ratio & effective sample (monthly KR book) ───────────────────
+
+def information_ratio(port, bench, periods: int = 252) -> float:
+    """Annualised mean/std of (port − bench) on the shared index. NaN if the
+    difference has no variance or fewer than 2 observations."""
+    sa, sb = pd.Series(port), pd.Series(bench)
+    if isinstance(port, pd.Series) and isinstance(bench, pd.Series):
+        sa, sb = sa.align(sb, join="inner")
+    d = (sa.to_numpy(float) - sb.to_numpy(float))
+    d = d[np.isfinite(d)]
+    if len(d) < 2:
+        return np.nan
+    sd = d.std(ddof=1)
+    return float(d.mean() / sd * np.sqrt(periods)) if sd > 0 else np.nan
+
+
+def ir_block_ci(port, bench, block: int = 21, n_boot: int = 2000, seed: int = 7, periods: int = 252):
+    """(IR, lo, hi) by circular block bootstrap over the DIFFERENCE series."""
+    sa, sb = pd.Series(port), pd.Series(bench)
+    if isinstance(port, pd.Series) and isinstance(bench, pd.Series):
+        sa, sb = sa.align(sb, join="inner")
+    d = (sa.to_numpy(float) - sb.to_numpy(float))
+    d = d[np.isfinite(d)]
+    stat = lambda x: (x.mean() / x.std(ddof=1) * np.sqrt(periods)) if len(x) > 1 and x.std(ddof=1) > 0 else np.nan
+    pt, lo, hi, _ = block_boot_ci(d, stat, block=block, n_boot=n_boot, seed=seed)
+    return (pt, lo, hi)
+
+
+def effective_blocks(n: int, block: int) -> float:
+    """n / block — the honest count of independent pieces behind a block CI.
+    Printed on every CI so an 8-block interval cannot pose as an 8,000-obs one."""
+    return float(n) / max(1, int(block))

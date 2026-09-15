@@ -37,12 +37,17 @@ def main() -> int:
     args = ap.parse_args()
     from pykrx import stock
 
-    L = ["# pykrx spike (A0)", "", f"login env: KRX_ID={'set' if os.environ.get('KRX_ID') else 'unset'}", ""]
+    L = ["# pykrx spike (A0)", "", f"login env: KRX_ID={'set' if os.environ.get('KRX_ID') else 'unset'}", "",
+         "_If every probe below is empty/ERR and KRX_ID is unset, KRX is gating these endpoints behind a login "
+         "from this network: register a free data.krx.co.kr account and add KRX_ID / KRX_PW as repository secrets._", ""]
 
     # (i) delisted history
     L += ["## (i) delisted names: OHLCV history via get_market_ohlcv_by_date(adjusted=True)", "",
           "| ticker | rows 2018-2024 | first | last |", "|---|---:|---|---|"]
-    listed_now = set(stock.get_market_ticker_list(args.date, "ALL"))
+    try:
+        listed_now = set(stock.get_market_ticker_list(args.date, "ALL"))
+    except Exception as e:
+        listed_now = set(); L.append(f"_ticker list ERR {type(e).__name__}: {e}_")
     for t in DELISTED_PROBE:
         try:
             df = stock.get_market_ohlcv_by_date("20180101", "20241231", t, adjusted=True)
@@ -61,17 +66,23 @@ def main() -> int:
     # (ii) ohlcv cross-section columns
     L += ["", "## (ii) OHLCV cross-section columns", ""]
     for board in K.BOARDS:
-        raw = stock.get_market_ohlcv_by_ticker(args.date, board)
-        L.append(f"- {board}: {len(raw)} rows, columns {list(raw.columns)}")
+        try:
+            raw = stock.get_market_ohlcv_by_ticker(args.date, board)
+            L.append(f"- {board}: {len(raw) if raw is not None else 0} rows, columns {list(raw.columns) if raw is not None else []}")
+        except Exception as e:
+            L.append(f"- {board}: ERR {type(e).__name__}: {e}")
         time.sleep(0.5)
 
     # (iii) flows per investor
     L += ["", "## (iii) net-buy cross-sections per investor", "", "| board | investor | rows | sum 순매수거래대금 |", "|---|---|---:|---:|"]
     for board in K.BOARDS:
         for stem, label in K.INVESTORS.items():
-            raw = stock.get_market_net_purchases_of_equities_by_ticker(args.date, args.date, board, label)
-            col = "순매수거래대금"
-            L.append(f"| {board} | {label} | {len(raw)} | {raw[col].sum() if len(raw) and col in raw else 'n/a'} |")
+            try:
+                raw = stock.get_market_net_purchases_of_equities_by_ticker(args.date, args.date, board, label)
+                col = "순매수거래대금"
+                L.append(f"| {board} | {label} | {len(raw) if raw is not None else 0} | {raw[col].sum() if raw is not None and len(raw) and col in raw else 'n/a'} |")
+            except Exception as e:
+                L.append(f"| {board} | {label} | ERR | {type(e).__name__} |")
             time.sleep(0.5)
 
     # (iv) fundamentals step timing for a large cap

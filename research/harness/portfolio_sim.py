@@ -76,6 +76,17 @@ class SimConfig:
     random_book: bool = False
     seed: int = 7
     markets: tuple = ("US", "KR", "TW")
+    # ── rebalance mode (monthly KR book; research/results/monthly_kr_prereg.md) ──
+    # exit_rule="rebalance": decisions ONLY on rebalance dates (last session of
+    # each month on the master calendar). A held name still in the target set
+    # is KEPT — no round trip. Sells = held − target (once min_hold_rebalances
+    # is met) ∪ names at hold_rebalances. Buys = target − held into the freed
+    # slots. cooldown is ignored in this mode.
+    rebalance: str = "monthly"
+    hold_rebalances: int | None = None      # None = hold while in the target set
+    min_hold_rebalances: int = 1
+    max_per_market_frac: float | None = None  # fraction of top_n; overrides max_per_market when set
+    size_at_entry: str = "fixed"            # "fixed" (capital/top_n) | "equity" (equity at decision / top_n)
 
 
 @dataclass
@@ -108,6 +119,15 @@ def market_calendars(bars: dict, markets) -> dict:
 def next_session(cal: pd.DatetimeIndex, t) -> pd.Timestamp | None:
     pos = cal.searchsorted(pd.Timestamp(t), side="right")
     return cal[pos] if pos < len(cal) else None
+
+
+def rebalance_dates(master: pd.DatetimeIndex, rule: str = "monthly") -> set:
+    """Decision dates: the last session of each calendar month (or quarter)."""
+    if rule not in ("monthly", "quarterly"):
+        raise ValueError(rule)
+    s = master.to_series()
+    key = master.to_period("M" if rule == "monthly" else "Q")
+    return set(s.groupby(key).max())
 
 
 def permute_scores_within_xs(panel: pd.DataFrame, seed: int) -> pd.DataFrame:
@@ -183,6 +203,11 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
         return len(idx) == 0 or idx[-1] < pd.Timestamp(d)
 
     slot_usd = cfg.capital_usd / cfg.top_n
+    cap_per_m = cfg.max_per_market
+    if cfg.max_per_market_frac is not None:
+        cap_per_m = cfg.top_n if len(markets) == 1 else int(np.ceil(cfg.max_per_market_frac * cfg.top_n))
+    rebal = rebalance_dates(master, cfg.rebalance) if cfg.exit_rule == "rebalance" else set()
+    rebal_turnover: list[float] = []
     cash = cfg.capital_usd
     positions: dict[str, dict] = {}         # ticker -> position
     pending_entries: list[dict] = []
@@ -222,16 +247,17 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
                     if nxt is not None:
                         o["exec_date"] = nxt; still_pending.append(o)
                 continue
-            slip = XC.slippage_side(slot_usd, o["adv_usd"], o["sigma20"], m, mult=cfg.slip_mult)
+            size = float(o.get("slot_usd", slot_usd))
+            slip = XC.slippage_side(size, o["adv_usd"], o["sigma20"], m, mult=cfg.slip_mult)
             if not np.isfinite(slip):
                 slip = XC.HALF_SPREAD[m] * cfg.slip_mult
             fill = XC.entry_fill(px, slip)
-            comm = XC.per_side_commission(m) * slot_usd
-            cash -= slot_usd + comm
+            comm = XC.per_side_commission(m) * size
+            cash -= size + comm
             positions[t] = dict(ticker=t, market=m, signal_date=o["signal_date"], entry_date=d,
-                                entry_px=fill, raw_open=px, shares_usd=slot_usd, last_mark=fill,
-                                slip_in=slip * slot_usd, comm_in=comm, hold=0,
-                                participation=(slot_usd / o["adv_usd"]) if np.isfinite(o["adv_usd"]) and o["adv_usd"] > 0 else np.nan,
+                                entry_px=fill, raw_open=px, shares_usd=size, last_mark=fill,
+                                slip_in=slip * size, comm_in=comm, hold=0, rebalances_held=0,
+                                participation=(size / o["adv_usd"]) if np.isfinite(o["adv_usd"]) and o["adv_usd"] > 0 else np.nan,
                                 regime_at_entry=o["regime"], flagged=o.get("flagged", False),
                                 exit_pending=False)
         pending_entries = still_pending
@@ -257,7 +283,7 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
                 forced = True
                 if not np.isfinite(px):
                     px = pos["last_mark"]
-            slip = XC.slippage_side(slot_usd, o["adv_usd"], o["sigma20"], m, mult=cfg.slip_mult)
+            slip = XC.slippage_side(pos["shares_usd"], o["adv_usd"], o["sigma20"], m, mult=cfg.slip_mult)
             if not np.isfinite(slip):
                 slip = XC.HALF_SPREAD[m] * cfg.slip_mult
             if forced:
@@ -281,7 +307,8 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
             trades.append(dict(
                 ticker=t, market=m, signal_date=pos["signal_date"], entry_date=pos["entry_date"],
                 entry_px=pos["entry_px"], exit_signal_date=o["signal_date"], exit_date=d,
-                exit_px=fill, hold=pos["hold"], gross=gross_r, cost=cost_r, slip=slip_r,
+                exit_px=fill, hold=pos["hold"], rebalances_held=pos.get("rebalances_held", 0),
+                gross=gross_r, cost=cost_r, slip=slip_r,
                 net=net_r, exit_reason=o["reason"] + ("+forced" if forced else ""),
                 participation=pos["participation"], regime_at_entry=pos["regime_at_entry"],
                 flagged=pos["flagged"]))
@@ -311,9 +338,97 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
         for t, pos in positions.items():
             if bar_pos(t, d) is not None:
                 pos["hold"] += 1
+        # 3r. rebalance mode: decisions only on rebalance dates; hold-through
+        if cfg.exit_rule == "rebalance":
+            is_rb = d in rebal
+            pending_tickers = {o["ticker"] for o in pending_exits}
+            # delisting can happen any day
+            for t, pos in list(positions.items()):
+                if t in pending_tickers:
+                    continue
+                m = pos["market"]
+                nxt = next_session(cal[m], d)
+                if bar_pos(t, d) is None and bars_ended_before(t, nxt or d):
+                    if nxt is None:
+                        continue
+                    pending_exits.append(dict(ticker=t, signal_date=d, exec_date=nxt, reason="delisted",
+                                              carried=0, adv_usd=np.nan, sigma20=np.nan))
+                    pos["exit_pending"] = True
+                    pending_tickers.add(t)
+            if is_rb and g is not None:
+                for pos in positions.values():
+                    pos["rebalances_held"] = pos.get("rebalances_held", 0) + 1
+                held_ok = {t for t, pos in positions.items() if t not in pending_tickers}
+                book_notional = sum(positions[t]["shares_usd"] for t in held_ok)
+                # forced sells first: hold cap
+                sells = {t for t in held_ok if cfg.hold_rebalances is not None
+                         and positions[t]["rebalances_held"] >= cfg.hold_rebalances}
+                # target set from today's cross-section, held names kept in place
+                c = g[g["eligible"].astype(bool) & g["score_pct"].notna()]
+                if cfg.random_book:
+                    rng = np.random.default_rng(_date_seed(cfg.seed, d))
+                    c = c.iloc[rng.permutation(len(c))]
+                else:
+                    c = c.sort_values(["score_pct", "score_z", "ticker"], ascending=[False, False, True])
+                target, per_m = [], {m: 0 for m in markets}
+                size_now = (prev_equity / cfg.top_n) if cfg.size_at_entry == "equity" else slot_usd
+                for _, r in c.iterrows():
+                    if len(target) >= cfg.top_n:
+                        break
+                    t, m = r["ticker"], r["market"]
+                    if t in sells:
+                        continue
+                    if per_m.get(m, 0) >= cap_per_m:
+                        continue
+                    if t not in held_ok and not XC.liquidity_ok(size_now, r["adv_usd"], cfg.max_participation):
+                        continue
+                    target.append(t); per_m[m] = per_m.get(m, 0) + 1
+                tset = set(target)
+                for t in held_ok:
+                    if t in tset or t in sells:
+                        continue
+                    if positions[t]["rebalances_held"] >= cfg.min_hold_rebalances:
+                        sells.add(t)
+                sold_notional = 0.0
+                for t in sells:
+                    m = positions[t]["market"]
+                    nxt = next_session(cal[m], d)
+                    if nxt is None:
+                        continue
+                    row = g[g["ticker"] == t]
+                    adv = float(row["adv_usd"].iloc[0]) if len(row) else np.nan
+                    sig = float(row["sigma20"].iloc[0]) if len(row) else np.nan
+                    reason = "hold_cap" if (cfg.hold_rebalances is not None and positions[t]["rebalances_held"] >= cfg.hold_rebalances) else "rebalance"
+                    pending_exits.append(dict(ticker=t, signal_date=d, exec_date=nxt, reason=reason,
+                                              carried=0, adv_usd=adv, sigma20=sig))
+                    positions[t]["exit_pending"] = True
+                    sold_notional += positions[t]["shares_usd"]
+                rebal_turnover.append(sold_notional / book_notional if book_notional > 0 else np.nan)
+                keep = (held_ok - sells)
+                free = cfg.top_n - len(keep)
+                for t in target:
+                    if free <= 0:
+                        break
+                    if t in keep:
+                        continue
+                    r = c[c["ticker"] == t].iloc[0]
+                    m = r["market"]
+                    nxt = d
+                    for _ in range(max(1, int(cfg.entry_delay))):
+                        nxt = next_session(cal[m], nxt)
+                        if nxt is None:
+                            break
+                    if nxt is None:
+                        continue
+                    pending_entries.append(dict(ticker=t, market=m, signal_date=d, exec_date=nxt, carried=0,
+                                                adv_usd=float(r["adv_usd"]), sigma20=float(r["sigma20"]),
+                                                regime=str(r["regime"]), flagged=bool(r.get("flagged", False)),
+                                                slot_usd=size_now))
+                    free -= 1
+            g = None                          # skip the rolling 3b/3c below
         # 3b. exits
         pending_tickers = {o["ticker"] for o in pending_exits}
-        for t, pos in list(positions.items()):
+        for t, pos in (list(positions.items()) if cfg.exit_rule != "rebalance" else []):
             if t in pending_tickers:
                 continue
             m = pos["market"]
@@ -365,7 +480,7 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
                     if free <= 0:
                         break
                     m = r["market"]
-                    if per_m.get(m, 0) >= cfg.max_per_market:
+                    if per_m.get(m, 0) >= cap_per_m:
                         continue
                     if not XC.liquidity_ok(slot_usd, r["adv_usd"], cfg.max_participation):
                         continue
@@ -399,10 +514,12 @@ def simulate(panel: pd.DataFrame, bars: dict, cfg: SimConfig | None = None) -> S
 
     if not daily:
         daily_df = pd.DataFrame(columns=["equity", "ret", "cash", "n_open", "hedge_notional"]).rename_axis("date")
+        daily_df.attrs["rebal_turnover"] = rebal_turnover
     else:
         daily_df = pd.DataFrame(daily).set_index("date")
+    daily_df.attrs["rebal_turnover"] = rebal_turnover
     trades_df = pd.DataFrame(trades, columns=["ticker", "market", "signal_date", "entry_date", "entry_px",
-                                              "exit_signal_date", "exit_date", "exit_px", "hold", "gross",
+                                              "exit_signal_date", "exit_date", "exit_px", "hold", "rebalances_held", "gross",
                                               "cost", "slip", "net", "exit_reason", "participation",
                                               "regime_at_entry", "flagged"]) if not trades else pd.DataFrame(trades)
     summary = summarize(daily_df, trades_df, cfg)
@@ -427,4 +544,7 @@ def summarize(daily: pd.DataFrame, trades: pd.DataFrame, cfg: SimConfig) -> dict
         round_trips_per_slot_year=gross_turnover,
         forced_exits=int(trades["exit_reason"].str.contains("forced|delisted").sum()) if n_tr else 0,
         avg_hold=float(trades["hold"].mean()) if n_tr else np.nan,
+        n_rebalances=len(daily.attrs.get("rebal_turnover", [])),
+        turnover_per_rebalance=float(np.nanmean(daily.attrs["rebal_turnover"])) if daily.attrs.get("rebal_turnover") else np.nan,
+        avg_hold_rebalances=float(trades["rebalances_held"].mean()) if n_tr and "rebalances_held" in trades else np.nan,
     )
