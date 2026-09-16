@@ -70,7 +70,8 @@ def backfill_year(year: int, families: list[str], to_turso: bool, universe_csv: 
         u = pd.read_csv(universe_csv, dtype={"ticker": str})
         u["date"] = pd.to_datetime(u["date"])
         uni = u
-        from lib.turso_db import log_kr_ingest, upsert_kr
+        from lib.turso_db import init_db, log_kr_ingest, upsert_kr
+        init_db()                                   # idempotent; the kr_* tables are new
     failures = []
     for fam in families:
         path = _csv(fam, year)
@@ -143,7 +144,8 @@ def build_universe(start: str, end: str, top_k: int, to_turso: bool, sleep: floa
     out.to_csv(path, index=False)
     print(f"wrote {path}: {len(out)} rows, {out['date'].nunique()} month-ends")
     if to_turso and len(out):
-        from lib.turso_db import upsert_kr
+        from lib.turso_db import init_db, upsert_kr
+        init_db()                                   # idempotent; the kr_* tables are new
         n = upsert_kr("universe", out.to_dict("records"))
         print(f"turso kr_universe_pit: {n} statements")
     return 0

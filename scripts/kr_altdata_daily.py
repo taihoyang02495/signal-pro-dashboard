@@ -36,7 +36,8 @@ def main() -> int:
             print(f"[kr_alt] {ref} is not an XKRX session — nothing to do")
             return 0
         if not args.dry_run:
-            from lib.turso_db import log_kr_ingest, upsert_kr
+            from lib.turso_db import init_db, log_kr_ingest, upsert_kr
+            init_db()                               # idempotent; the kr_* tables are new
         total = 0
         for fam in K.FAMILIES:
             for board in K.BOARDS:
