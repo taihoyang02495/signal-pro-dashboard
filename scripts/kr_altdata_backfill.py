@@ -50,10 +50,15 @@ def _csv(family: str, year: int) -> str:
 
 
 def _existing_dates(path: str) -> set[str]:
+    """Dates already complete in the CSV: BOTH boards present. A job killed
+    between the KOSPI and KOSDAQ writes of one date leaves that date half
+    done; counting it as done would drop the KOSDAQ half for good."""
     if not os.path.exists(path):
         return set()
     try:
-        return set(pd.read_csv(path, usecols=["date"])["date"].astype(str))
+        d = pd.read_csv(path, usecols=["date", "board"])
+        n = d.drop_duplicates().groupby("date")["board"].nunique()
+        return set(n[n >= len(K.BOARDS)].index.astype(str))
     except Exception:
         return set()
 
