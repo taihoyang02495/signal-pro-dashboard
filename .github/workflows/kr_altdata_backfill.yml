@@ -65,6 +65,12 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.11', cache: 'pip' }
       - run: pip install $PY_DEPS matplotlib
+      - name: KRX secrets present? (names only, values never printed)
+        run: |
+          for v in KRX_ID KRX_PW; do
+            val="${!v}"
+            if [ -z "$val" ]; then echo "::warning::$v is EMPTY - add it under Settings > Secrets and variables > Actions > Secrets (Repository secrets, exact upper-case name)"; else echo "$v: set (${#val} chars)"; fi
+          done
       - name: A0 spike
         run: python3 scripts/kr_altdata_spike.py --out research/results/kr_altdata_spike.md
       - uses: actions/upload-artifact@v4
@@ -87,6 +93,12 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.11', cache: 'pip' }
       - run: pip install $PY_DEPS matplotlib
+      - name: KRX secrets present? (names only, values never printed)
+        run: |
+          for v in KRX_ID KRX_PW; do
+            val="${!v}"
+            if [ -z "$val" ]; then echo "::warning::$v is EMPTY - add it under Settings > Secrets and variables > Actions > Secrets (Repository secrets, exact upper-case name)"; else echo "$v: set (${#val} chars)"; fi
+          done
       - name: Restore universe cache
         id: ucache
         uses: actions/cache@v4
@@ -127,6 +139,12 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.11', cache: 'pip' }
       - run: pip install $PY_DEPS matplotlib
+      - name: KRX secrets present? (names only, values never printed)
+        run: |
+          for v in KRX_ID KRX_PW; do
+            val="${!v}"
+            if [ -z "$val" ]; then echo "::warning::$v is EMPTY - add it under Settings > Secrets and variables > Actions > Secrets (Repository secrets, exact upper-case name)"; else echo "$v: set (${#val} chars)"; fi
+          done
       - uses: actions/download-artifact@v4
         with: { name: kr-universe, path: research/data/altdata/kr/ }
       - name: Restore year cache
