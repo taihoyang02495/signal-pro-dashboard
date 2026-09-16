@@ -39,6 +39,10 @@ def main() -> int:
             from lib.turso_db import init_db, log_kr_ingest, upsert_kr
             init_db()                               # idempotent; the kr_* tables are new
         total = 0
+        probe = K.fetch_xs("ohlcv", ref, "KOSPI")
+        if K.is_phantom_session(probe):
+            print(f"[kr_alt] {ref}: zero volume across KOSPI — a holiday the calendar does not know; nothing to do")
+            return 0
         for fam in K.FAMILIES:
             for board in K.BOARDS:
                 try:

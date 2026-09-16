@@ -124,6 +124,17 @@ def test_mapping_and_pit_universe():
     print("  yf <-> KRX mapping round-trips; pit_universe = top-k ∪ index members")
 
 
+def test_phantom_session_detected():
+    """A holiday the calendar does not know: KRX echoes stale prices with zero
+    volume everywhere. Real sessions have volume; empty/None are not phantoms."""
+    real = _xs(800, "ohlcv")
+    assert K.is_phantom_session(K._normalize("ohlcv", real, "20260602", "KOSPI")) is False
+    ph = real.copy(); ph["거래량"] = 0
+    assert K.is_phantom_session(K._normalize("ohlcv", ph, "20260603", "KOSPI")) is True
+    assert K.is_phantom_session(None) is False and K.is_phantom_session(pd.DataFrame()) is False
+    print("  phantom session: zero-volume cross-section flagged; real / empty not")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

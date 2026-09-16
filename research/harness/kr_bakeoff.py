@@ -173,6 +173,8 @@ def real_world(start: str) -> dict:
     M = KA.load_long("mcap", start=pd.Timestamp(start) - pd.Timedelta(days=500), turso_topup=True)
     Fd = KA.load_long("fund", start=pd.Timestamp(start) - pd.Timedelta(days=500), turso_topup=True)
     Fl = KA.load_long("flows", start=pd.Timestamp(start) - pd.Timedelta(days=500), turso_topup=True)
+    keep = set(O["date"].unique())                  # ohlcv defines the sessions (phantoms dropped there)
+    M, Fd, Fl = (x[x["date"].isin(keep)] for x in (M, Fd, Fl))
     uni = KA.universe_pit()
     ix_path = os.path.join(KA.ALT, "index_kospi.csv")
     IX = pd.read_csv(ix_path, index_col=0, parse_dates=True) if os.path.exists(ix_path) else None

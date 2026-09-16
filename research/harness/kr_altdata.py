@@ -63,6 +63,15 @@ def load_long(family: str, start: str | None = None, end: str | None = None,
     # A resumed backfill can re-append one board of a date whose other board
     # had failed; keep the last write per (date, ticker).
     df = df.drop_duplicates(subset=["date", "ticker"], keep="last")
+    if "volume" in df.columns:
+        # Holidays the exchange calendar does not know come back from KRX as
+        # the previous session's prices with zero volume everywhere; they are
+        # not sessions and must not become bars or decision dates.
+        vol = df.groupby("date")["volume"].sum()
+        phantom = set(vol[vol == 0].index)
+        if phantom:
+            print(f"[kr_altdata] dropping {len(phantom)} phantom session(s): {sorted(phantom)[:5]}")
+            df = df[~df["date"].isin(phantom)]
     df["date"] = pd.to_datetime(df["date"])
     if start:
         df = df[df["date"] >= pd.Timestamp(start)]

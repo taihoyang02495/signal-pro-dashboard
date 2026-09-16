@@ -139,6 +139,29 @@ def test_kr_bars_adjusted_and_keyed():
     print("  kr_bars: .KS/.KQ keys + IDX_KS11; 2:1 split adjusted from KRX chg_pct; raw close kept")
 
 
+def test_loader_drops_phantom_sessions():
+    """load_long must drop dates whose whole cross-section has zero volume
+    (calendar-unknown holidays echoed by KRX) so they never become bars or
+    decision dates; duplicate (date, ticker) rows from a resumed backfill
+    keep the last write."""
+    os.makedirs(KA.ALT, exist_ok=True)
+    days = pd.bdate_range("2026-06-01", periods=4)
+    rows = []
+    for d in days:
+        for t in ("000001", "000002"):
+            vol = 0 if d == pd.Timestamp("2026-06-03") else 1000
+            rows.append(dict(date=d.strftime("%Y-%m-%d"), ticker=t, board="KOSPI", open=10, high=11, low=9, close=10, volume=vol, value_krw=1e4, chg_pct=0.0))
+    rows.append(dict(date="2026-06-01", ticker="000001", board="KOSPI", open=10, high=11, low=9, close=99, volume=5, value_krw=1e4, chg_pct=0.0))  # duplicate, later write
+    pd.DataFrame(rows).to_csv(os.path.join(KA.ALT, "ohlcv_2026.csv"), index=False)
+    O = KA.load_long("ohlcv")
+    assert pd.Timestamp("2026-06-03") not in set(O["date"]), "phantom session survived"
+    assert O["date"].nunique() == 3
+    dup = O[(O["date"] == pd.Timestamp("2026-06-01")) & (O["ticker"] == "000001")]
+    assert len(dup) == 1 and float(dup["close"].iloc[0]) == 99.0
+    os.remove(os.path.join(KA.ALT, "ohlcv_2026.csv"))
+    print("  loader: phantom zero-volume session dropped; duplicate keeps the last write")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

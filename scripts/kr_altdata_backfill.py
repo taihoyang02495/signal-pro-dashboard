@@ -45,6 +45,19 @@ def sessions(start: str, end: str) -> pd.DatetimeIndex:
     return cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
 
 
+def _phantom_dates(ohlcv_csv: str) -> set[str]:
+    """Dates already in the OHLCV CSV whose cross-section has zero volume:
+    market holidays the calendar does not know (see kr_data.is_phantom_session)."""
+    if not os.path.exists(ohlcv_csv):
+        return set()
+    try:
+        d = pd.read_csv(ohlcv_csv, usecols=["date", "volume"])
+        v = d.groupby("date")["volume"].sum()
+        return set(v[v == 0].index.astype(str))
+    except Exception:
+        return set()
+
+
 def _csv(family: str, year: int) -> str:
     return os.path.join(ALT, f"{family}_{year}.csv")
 
@@ -78,23 +91,30 @@ def backfill_year(year: int, families: list[str], to_turso: bool, universe_csv: 
         from lib.turso_db import init_db, log_kr_ingest, upsert_kr
         init_db()                                   # idempotent; the kr_* tables are new
     failures = []
+    phantom = _phantom_dates(_csv("ohlcv", year))   # holidays the calendar does not know
     for fam in families:
         path = _csv(fam, year)
         have = _existing_dates(path)
         for d in ses:
             ds = d.strftime("%Y-%m-%d")
-            if ds in have:
+            if ds in have or ds in phantom:
                 continue
             for board in K.BOARDS:
                 try:
                     df = K.fetch_xs(fam, d, board, sleep=sleep)
                 except K.KRXEmptyError as e:
+                    if ds in phantom:               # the other board just proved it a holiday
+                        break
                     failures.append(str(e))
                     if to_turso:
                         log_kr_ingest(ds, fam, board, 0, "FAIL", str(e))
                     continue
                 if df is None:
                     continue
+                if fam == "ohlcv" and K.is_phantom_session(df):
+                    print(f"[ohlcv {ds}] phantom session (zero volume) — holiday, skipped", flush=True)
+                    phantom.add(ds)
+                    break
                 out = df.reset_index()
                 out.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
                 if to_turso:
@@ -105,14 +125,15 @@ def backfill_year(year: int, families: list[str], to_turso: bool, universe_csv: 
                     log_kr_ingest(ds, fam, board, n, "ok")
                 time.sleep(sleep)
             print(f"[{fam} {ds}] done", flush=True)
-    for fam in families:                            # a resumed year may hold a board twice
+    for fam in families:                            # a resumed year may hold a board twice, or phantom rows
         path = _csv(fam, year)
         if os.path.exists(path):
             full = pd.read_csv(path, dtype={"ticker": str})
             dd = full.drop_duplicates(subset=["date", "ticker", "board"], keep="last")
+            dd = dd[~dd["date"].astype(str).isin(phantom)]
             if len(dd) < len(full):
                 dd.to_csv(path, index=False)
-                print(f"[{fam} {year}] dropped {len(full) - len(dd)} duplicate rows", flush=True)
+                print(f"[{fam} {year}] dropped {len(full) - len(dd)} duplicate/phantom rows", flush=True)
     if failures:
         print(f"\n{len(failures)} EMPTY cross-sections:\n  " + "\n  ".join(failures[:50]), file=sys.stderr)
         return 1

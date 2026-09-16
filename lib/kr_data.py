@@ -178,6 +178,18 @@ def fetch_xs(family: str, d, board: str, fetch=None, retries: int = RETRIES,
     raise KRXEmptyError(last_err or f"{family}/{board}/{ds}: empty")
 
 
+def is_phantom_session(ohlcv_xs: pd.DataFrame) -> bool:
+    """True when an OHLCV cross-section is a market holiday the calendar does
+    not know: KRX answers such a date with the previous session's prices,
+    zero volume everywhere and no investor flows (2026-06-03, the local-
+    election day, and 2026-07-17 were both missing from exchange_calendars
+    4.13). A genuine session has non-zero volume in almost every name."""
+    if ohlcv_xs is None or not len(ohlcv_xs) or "volume" not in ohlcv_xs.columns:
+        return False
+    v = pd.to_numeric(ohlcv_xs["volume"], errors="coerce").fillna(0.0)
+    return bool(v.sum() == 0)
+
+
 # ── point-in-time universe ────────────────────────────────────────────────────
 
 def pit_universe(mcap_xs: pd.DataFrame, kospi200: list | set, kosdaq150: list | set,
