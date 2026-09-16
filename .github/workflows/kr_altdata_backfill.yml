@@ -155,13 +155,13 @@ jobs:
         with:
           path: research/data/altdata/kr/*_${{ matrix.year }}.csv
           key: altdata-kr-${{ matrix.year }}-v1-${{ hashFiles('lib/kr_data.py') }}
-      - name: Resume from the latest artifact of a previous run (cache miss only)
+      - name: Resume from the largest artifact of a previous run (cache miss only; a complete year is the largest)
         if: steps.ycache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=kr-altdata-${{ matrix.year }}&per_page=10" \
-               --jq '[.artifacts[] | select(.expired==false)] | sort_by(.created_at) | last | .id // empty')
+               --jq '[.artifacts[] | select(.expired==false)] | sort_by(.size_in_bytes) | last | .id // empty')
           if [ -n "$id" ]; then
             echo "resuming from artifact $id"
             gh api "repos/${{ github.repository }}/actions/artifacts/$id/zip" > /tmp/prev.zip
