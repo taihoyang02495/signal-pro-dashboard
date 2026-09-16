@@ -105,6 +105,14 @@ def backfill_year(year: int, families: list[str], to_turso: bool, universe_csv: 
                     log_kr_ingest(ds, fam, board, n, "ok")
                 time.sleep(sleep)
             print(f"[{fam} {ds}] done", flush=True)
+    for fam in families:                            # a resumed year may hold a board twice
+        path = _csv(fam, year)
+        if os.path.exists(path):
+            full = pd.read_csv(path, dtype={"ticker": str})
+            dd = full.drop_duplicates(subset=["date", "ticker", "board"], keep="last")
+            if len(dd) < len(full):
+                dd.to_csv(path, index=False)
+                print(f"[{fam} {year}] dropped {len(full) - len(dd)} duplicate rows", flush=True)
     if failures:
         print(f"\n{len(failures)} EMPTY cross-sections:\n  " + "\n  ".join(failures[:50]), file=sys.stderr)
         return 1

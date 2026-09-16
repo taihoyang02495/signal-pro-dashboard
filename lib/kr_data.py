@@ -43,7 +43,13 @@ INDEX_CODES = {"KOSPI": "1001", "KOSPI200": "1028", "KOSDAQ150": "2203"}
 
 # Data-sufficiency rails: a real KRX cross-section has far more rows than
 # this; fewer means a partial or error page, not a thin day.
-MIN_ROWS = {"KOSPI": 700, "KOSDAQ": 1200}
+# Rails for "a cross-section came back": below this the frame is treated as
+# a failed fetch (pykrx swallows errors into empty/short frames). KOSDAQ had
+# 1,212 listed names in Jan 2017 and the fundamentals table carries ~1,194
+# of them (no PER/PBR row for some), so 1,200 flagged every early-2017
+# session; 1,000 keeps a true empty/partial reply (0 or a few hundred rows)
+# distinguishable from a full one.
+MIN_ROWS = {"KOSPI": 700, "KOSDAQ": 1000}
 POLITE_SLEEP = 0.4
 RETRIES = 3
 

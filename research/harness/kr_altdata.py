@@ -60,6 +60,9 @@ def load_long(family: str, start: str | None = None, end: str | None = None,
     if not len(df):
         return df
     df["ticker"] = df["ticker"].astype(str).str.zfill(6)
+    # A resumed backfill can re-append one board of a date whose other board
+    # had failed; keep the last write per (date, ticker).
+    df = df.drop_duplicates(subset=["date", "ticker"], keep="last")
     df["date"] = pd.to_datetime(df["date"])
     if start:
         df = df[df["date"] >= pd.Timestamp(start)]
