@@ -176,3 +176,15 @@ the eleven pooled-level trials (five arms' base books, six primary
 variants); the (arm × fold) cells remain in the BH set unchanged. No
 threshold moved. Anything found after a real-data run is a new
 pre-registration, not an amendment.
+
+**A2 — 2026-09-16, data fact recorded before any real-data run, no rule
+change.** KRX publishes EPS = 0 and PER = 0 for loss-making companies and
+BPS = PBR = 0 where book value is negative or not computed (real 2018
+cross-sections: EPS = 0 on 18% of universe rows, BPS = 0 on 3%, no
+negative EPS anywhere). The E/P and B/P legs therefore cannot separate a
+loss from break-even: every such name takes the value 0 and sits, tied,
+below every positive-earnings name — which is what "losses at the bottom"
+already prescribed, now with ties rather than an ordering among losses.
+DPS = 0 (28%) is a genuine zero. Investor-flow rows absent from a KRX
+investor table (0.2–0.4% of universe rows for foreign/institution) are
+read as zero net purchase, as the panel code already did.
