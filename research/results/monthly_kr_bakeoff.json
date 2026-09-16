@@ -1,0 +1,60 @@
+{
+ "verdict": "SHIP NOTHING",
+ "run_id": "20260916T191304Z-a7df1e3",
+ "fold_irs": [
+  -2.5691959853679727,
+  -1.0175244152832377,
+  0.6964995525152375,
+  -0.19184019890782422,
+  -1.0921954947533385,
+  0.3591714597852626,
+  0.1613485787206165,
+  -1.7234436907194841
+ ],
+ "gate": {
+  "W1": {
+   "pass": false,
+   "detail": "vs RANDOM_mean +0.00001 [-0.00035,+0.00035] (eff. blocks 90)"
+  },
+  "W2": {
+   "pass": false,
+   "detail": "vs KOSPI o2o -0.00032 [-0.00070,+0.00006]"
+  },
+  "W3": {
+   "pass": false,
+   "detail": "IR -0.58 [-1.29,+0.13]; folds IR>0: 3/8 -2.57 -1.02 +0.70 -0.19 -1.09 +0.36 +0.16 -1.72"
+  },
+  "W4": {
+   "pass": false,
+   "detail": "IR -0.58 vs RANDOM 95th -0.17 (n=50) and permutation 95th -0.30 (n=200, mean -0.63)"
+  },
+  "W5": {
+   "pass": false,
+   "detail": "slip2: vsRANDOM lo -0.00042, vsKOSPI lo -0.00078; floor1: vsRANDOM lo -0.00031, vsKOSPI lo -0.00064"
+  },
+  "W6": {
+   "pass": false,
+   "detail": "turnover/rebalance 0.55; cost/yr 4.54%"
+  },
+  "W7": {
+   "pass": false,
+   "detail": "DSR 0.004 over 11 pooled trials; BH over 40 (arm x fold) cells; primary permutation p 0.403; BH keeps primary: False"
+  },
+  "W8": {
+   "pass": true,
+   "detail": "bear days 933; mean excess on bear days +0.00017"
+  },
+  "W9": {
+   "pass": true,
+   "detail": "fills <=2% ADV 1.000; dates with >= 100 eligible 1.00; delisted/forced exits 3"
+  },
+  "W10": {
+   "pass": false,
+   "detail": "bad opens 0.097; coverage flows 1.00 fund 0.97; cache stale 0 td"
+  },
+  "TEST": {
+   "pass": null,
+   "detail": "(not a condition) vs RANDOM_mean +0.00094 [-0.00124,+0.00328]; IR vs KOSPI -0.85; rebalances 9"
+  }
+ }
+}
