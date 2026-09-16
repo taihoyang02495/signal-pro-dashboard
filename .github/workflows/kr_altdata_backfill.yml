@@ -122,7 +122,7 @@ jobs:
   families:
     needs: universe
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 330
     strategy:
       max-parallel: 3
       fail-fast: false
@@ -150,13 +150,19 @@ jobs:
         with: { name: kr-universe, path: research/data/altdata/kr/ }
       - name: Restore year cache
         id: ycache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: research/data/altdata/kr/*_${{ matrix.year }}.csv
           key: altdata-kr-${{ matrix.year }}-v1-${{ hashFiles('lib/kr_data.py') }}
       - name: Backfill ${{ matrix.year }}
         run: |
           python3 scripts/kr_altdata_backfill.py --year ${{ matrix.year }} --families "$FAMILIES" $TO_TURSO
+      - name: Save year cache (also on failure/timeout — the script resumes from the CSV's dates)
+        if: always() && steps.ycache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: research/data/altdata/kr/*_${{ matrix.year }}.csv
+          key: altdata-kr-${{ matrix.year }}-v1-${{ hashFiles('lib/kr_data.py') }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
