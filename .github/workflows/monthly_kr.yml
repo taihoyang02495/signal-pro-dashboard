@@ -5,8 +5,9 @@ name: Monthly KR book — pre-registered bake-off (v2)
 # to a Turso top-up). Gate text: research/results/monthly_kr_prereg.md.
 # Reports come back as artifacts and are committed by hand.
 #
-# Requires: KRX_ID / KRX_PW only if a Turso top-up must hit KRX (it does
-# not); TURSO_* for the top-up itself.
+# Requires: KRX_ID / KRX_PW for the one KOSPI index call when
+# index_kospi.csv is not present (the backfill uploads it as an artifact but
+# does not cache it); TURSO_* for the optional top-up.
 
 on:
   push:
@@ -47,6 +48,8 @@ jobs:
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      KRX_ID: ${{ secrets.KRX_ID }}
+      KRX_PW: ${{ secrets.KRX_PW }}
       N_PERM: ${{ inputs.n_perm || '200' }}
       N_SEEDS: ${{ inputs.n_seeds || '50' }}
       SYNTHETIC: ${{ inputs.synthetic || '' }}
@@ -54,7 +57,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.11', cache: 'pip' }
-      - run: pip install numpy pandas scipy exchange_calendars
+      - run: pip install numpy pandas scipy exchange_calendars 'pykrx>=1.2.8,<1.3'
 
       - name: Restore KR alt-data caches
         if: ${{ env.SYNTHETIC == '' }}
@@ -133,12 +136,24 @@ jobs:
           key: altdata-kr-2017-never
           restore-keys: altdata-kr-2017-
 
+      - name: KOSPI index (not cached by the backfill; one KRX call, needs KRX_ID/KRX_PW)
+        if: ${{ env.SYNTHETIC == '' }}
+        run: |
+          test -f research/data/altdata/kr/index_kospi.csv || python3 scripts/kr_altdata_backfill.py --index --start 2017-01-01
+
       - name: Data present?
         if: ${{ env.SYNTHETIC == '' }}
         run: |
           ls -la research/data/altdata/kr/ || true
           test -f research/data/altdata/kr/universe_pit.csv || { echo "::error::no universe_pit.csv — run kr_altdata_backfill.yml first (needs KRX_ID/KRX_PW)"; exit 1; }
           test -f research/data/altdata/kr/index_kospi.csv || { echo "::error::no index_kospi.csv"; exit 1; }
+          missing=""
+          for y in 2017 2018 2019 2020 2021 2022 2023 2024 2025 2026; do
+            for fam in ohlcv mcap fund flows; do
+              test -f "research/data/altdata/kr/${fam}_${y}.csv" || missing="$missing ${fam}_${y}"
+            done
+          done
+          [ -z "$missing" ] || { echo "::error::per-year files missing (backfill incomplete):$missing"; exit 1; }
 
       - name: Bake-off
         run: |
