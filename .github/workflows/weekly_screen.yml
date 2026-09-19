@@ -24,20 +24,8 @@ name: Weekly screen — clock tax + pre-registered bake-off
 # it; open_bakeoff additionally refuses a TEST verdict on a stale cache.
 
 on:
-  push:
-    branches:
-      - 'claude/resume-signal-project-4ha03'
-      - 'research/weekly-screen**'
-    paths:
-      - '.github/workflows/weekly_screen.yml'
-      - 'research/harness/open_bakeoff.py'
-      - 'research/harness/restrike_baseline.py'
-      - 'research/harness/short_panel.py'
-      - 'research/harness/portfolio_sim.py'
-      - 'research/harness/openclock.py'
-      - 'research/harness/exec_costs.py'
-      - 'research/harness/stats.py'
-      - 'lib/xfactor.py'
+  # Manual only. Push triggers were removed on 2026-09-19 after research
+  # runs exhausted the private-repo Actions budget (2,000 min + 500 MB/month).
   workflow_dispatch:
     inputs:
       n_perm:
@@ -163,7 +151,7 @@ jobs:
             research/results/open_bakeoff.json
             research/results/open_bakeoff_ledger.csv
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
 
       - name: Summary
         if: always()

@@ -10,17 +10,8 @@ name: Monthly KR book — pre-registered bake-off (v2)
 # does not cache it); TURSO_* for the optional top-up.
 
 on:
-  push:
-    branches:
-      - 'claude/resume-signal-project-4ha03'
-      - 'research/monthly-kr**'
-    paths:
-      - '.github/workflows/monthly_kr.yml'
-      - 'research/harness/kr_bakeoff.py'
-      - 'research/harness/kr_panel.py'
-      - 'research/harness/kr_altdata.py'
-      - 'research/harness/random_dist.py'
-      - 'research/harness/wf_monthly.py'
+  # Manual only. Push triggers were removed on 2026-09-19 after research
+  # runs exhausted the private-repo Actions budget (2,000 min + 500 MB/month).
   workflow_dispatch:
     inputs:
       n_perm:
@@ -172,7 +163,7 @@ jobs:
             research/results/monthly_kr_bakeoff*.json
             research/results/monthly_kr_ledger.csv
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
       - name: Summary
         if: always()
         run: |

@@ -67,7 +67,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
           GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" \
-            git clone --depth=1 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+            git clone --depth=1 ${{ vars.HANDOFF_REPO }} /tmp/handoff
 
       - name: Check expected digests + collector data, re-dispatch laggards
         env:

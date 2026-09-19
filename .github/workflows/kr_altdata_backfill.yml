@@ -15,15 +15,8 @@ name: KR alt-data — spike + backfill (pykrx)
 # dispatch) + workflow_dispatch for humans.
 
 on:
-  push:
-    branches:
-      - 'claude/resume-signal-project-4ha03'
-      - 'research/monthly-kr**'
-    paths:
-      - '.github/workflows/kr_altdata_backfill.yml'
-      - 'lib/kr_data.py'
-      - 'scripts/kr_altdata_backfill.py'
-      - 'scripts/kr_altdata_spike.py'
+  # Manual only. Push triggers were removed on 2026-09-19 after research
+  # runs exhausted the private-repo Actions budget (2,000 min + 500 MB/month).
   workflow_dispatch:
     inputs:
       years:
@@ -76,7 +69,7 @@ jobs:
         run: python3 scripts/kr_altdata_spike.py --out research/results/kr_altdata_spike.md
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: kr-spike, path: research/results/kr_altdata_spike.md, retention-days: 30 }
+        with: { name: kr-spike, path: research/results/kr_altdata_spike.md, retention-days: 3 }
       - if: always()
         run: cat research/results/kr_altdata_spike.md >> "$GITHUB_STEP_SUMMARY" || true
 
@@ -118,7 +111,7 @@ jobs:
           path: |
             research/data/altdata/kr/universe_pit.csv
             research/data/altdata/kr/index_kospi.csv
-          retention-days: 30
+          retention-days: 3
 
   families:
     needs: universe
@@ -183,4 +176,4 @@ jobs:
         with:
           name: kr-altdata-${{ matrix.year }}
           path: research/data/altdata/kr/*_${{ matrix.year }}.csv
-          retention-days: 30
+          retention-days: 3

@@ -27,7 +27,7 @@ no cloud credentials needed. TW requires a read-only Turso token (pending).
 
 ## Engine reconciliation (Phase 2 prerequisite — resolved 2026-06-12)
 
-`/Users/taehoyang/ClaudeTY/signal_pro.py` (root, used by the local Signal Pro
+`~/ClaudeTY/signal_pro.py` (root, used by the local Signal Pro
 Batch CLI) vs `lib/signal_pro.py` (repo, runs in production Actions): the
 334-line diff is **purely infrastructural** (root: sys.path shadow fix + ta
 auto-install; lib: numba acceleration + pure-python fallback). `score()` is

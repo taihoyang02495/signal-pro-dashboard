@@ -155,7 +155,7 @@ jobs:
       #     OAuth scope risk, aligns Code+Cowork+Chat on a single
       #     source-of-truth pattern.
       #
-      # Bridge repo: git@github.com:taihoyang02495/investments-handoff.git
+      # Bridge repo: ${{ vars.HANDOFF_REPO }}
       # Deploy key (write access) in repo Secrets as INVESTMENTS_HANDOFF_DEPLOY_KEY.
       #
       # Destinations in bridge repo:
@@ -227,7 +227,7 @@ jobs:
 
           # ── 3. Clone bridge repo ──
           rm -rf /tmp/handoff
-          git clone --depth=10 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+          git clone --depth=10 ${{ vars.HANDOFF_REPO }} /tmp/handoff
           cd /tmp/handoff
           mkdir -p screening staging
 

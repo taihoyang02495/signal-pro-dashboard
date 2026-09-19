@@ -4,7 +4,7 @@ paths.py — one place that knows where the research data and the signal DB live
 Why this exists
 ---------------
 Four modules hard-coded an absolute macOS path to a local SQLite file
-(`/Users/taehoyang/.../signals.db`): `regime_tag`, `retrospective_gate3`,
+(`~/.../signals.db`): `regime_tag`, `retrospective_gate3`,
 `audit/replay_champion`, `audit/forward_returns_audit`. Anywhere but that one
 laptop they raise `sqlite3.OperationalError` at import-of-main, so the whole
 harness is unrunnable in CI, in a container, or on a second machine.
@@ -48,7 +48,7 @@ ALTDATA = os.path.join(DATA, "altdata")
 RESULTS = os.path.join(REPO, "research", "results")
 
 # Kept only so an existing laptop checkout keeps working unchanged.
-_LEGACY_DB = "/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db"
+_LEGACY_DB = "~/ClaudeTY/Signal Pro Batch/data/signals.db"
 
 _ENV_FILE = os.path.join(DATA, ".env.turso")
 

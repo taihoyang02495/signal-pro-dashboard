@@ -1,6 +1,6 @@
 # Live flip audit — generated 2026-06-12
 
-Source: local Signal Pro Batch SQLite (/Users/taehoyang/ClaudeTY/Signal Pro Batch/data/signals.db)
+Source: local Signal Pro Batch SQLite (~/ClaudeTY/Signal Pro Batch/data/signals.db)
 Window: 2026-01-12 → 2026-06-11 | 1046 flips (541 BUY, 505 SELL) | markets: US + KR (TW cloud-only, out of scope this run)
 
 Hit definition — BUY: forward return > 0; SELL: forward return < 0 ('saved loss'). `net` deducts round-trip friction (US 0.20%, KR 0.43%). `rel` is minus the market index over the same window.
