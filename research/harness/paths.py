@@ -48,7 +48,8 @@ ALTDATA = os.path.join(DATA, "altdata")
 RESULTS = os.path.join(REPO, "research", "results")
 
 # Kept only so an existing laptop checkout keeps working unchanged.
-_LEGACY_DB = "~/ClaudeTY/Signal Pro Batch/data/signals.db"
+# expanduser: os.path.exists / sqlite3.connect do not expand "~" themselves.
+_LEGACY_DB = os.path.expanduser("~/ClaudeTY/Signal Pro Batch/data/signals.db")
 
 _ENV_FILE = os.path.join(DATA, ".env.turso")
 
