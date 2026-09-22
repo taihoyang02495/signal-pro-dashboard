@@ -232,7 +232,7 @@ jobs:
             research/results/exit_bakeoff.md
             research/results/exit_bakeoff_krbear.md
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
 
       - name: Summary
         if: always()

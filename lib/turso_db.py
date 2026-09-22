@@ -541,7 +541,76 @@ def init_db():
                 UNIQUE(date, ticker)
             )
         """, None),
+        # ── Raw daily bars (weekly technical screen, step 9) ──
+        #    Open/High/Low/Volume existed nowhere queryable — daily_snapshots
+        #    keeps close_price only — and every collection fetched them and
+        #    threw them away. This table keeps the last bar per name at
+        #    collection time. INSERT OR IGNORE only: a bar, once written, is
+        #    never revised, so the table is point-in-time and live-vs-backtest
+        #    parity can be measured rather than erased. NOT in purge_old_records.
+        ("""
+            CREATE TABLE IF NOT EXISTS daily_bars (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                date        TEXT NOT NULL,
+                ticker      TEXT NOT NULL,
+                market      TEXT NOT NULL,
+                open        REAL,
+                high        REAL,
+                low         REAL,
+                close       REAL,
+                volume      REAL,
+                created_at  TEXT NOT NULL,
+                UNIQUE(date, ticker)
+            )
+        """, None),
+        # ── KR alt-data (monthly KR book, research/results/monthly_kr_prereg.md) ──
+        #    Daily KRX cross-sections via pykrx: OHLCV with KRX's own daily
+        #    change, investor net-buy, market cap + shares, and KRX-stamped
+        #    fundamentals. All INSERT OR IGNORE (point-in-time, never revised),
+        #    none in purge_old_records. Tickers are bare 6-digit KRX codes.
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_ohlcv (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, ticker TEXT NOT NULL,
+                board TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL,
+                value_krw REAL, chg_pct REAL, created_at TEXT NOT NULL, UNIQUE(date, ticker))
+        """, None),
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_flows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, ticker TEXT NOT NULL,
+                board TEXT, foreign_net REAL, inst_net REAL, pension_net REAL, indiv_net REAL,
+                other_corp_net REAL, created_at TEXT NOT NULL, UNIQUE(date, ticker))
+        """, None),
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_mcap (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, ticker TEXT NOT NULL,
+                board TEXT, close REAL, mcap REAL, volume REAL, value_krw REAL, shares REAL,
+                created_at TEXT NOT NULL, UNIQUE(date, ticker))
+        """, None),
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_fundamentals_daily (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, ticker TEXT NOT NULL,
+                board TEXT, bps REAL, per REAL, pbr REAL, eps REAL, div REAL, dps REAL,
+                created_at TEXT NOT NULL, UNIQUE(date, ticker))
+        """, None),
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_universe_pit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, ticker TEXT NOT NULL,
+                board TEXT, in_kospi200 INTEGER, in_kosdaq150 INTEGER, mcap_rank INTEGER,
+                created_at TEXT NOT NULL, UNIQUE(date, ticker))
+        """, None),
+        ("""
+            CREATE TABLE IF NOT EXISTS kr_ingest_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, family TEXT NOT NULL,
+                board TEXT NOT NULL, n_rows INTEGER, status TEXT, note TEXT,
+                created_at TEXT NOT NULL, UNIQUE(date, family, board))
+        """, None),
         # ── Indexes ──
+        ("CREATE INDEX IF NOT EXISTS idx_kr_ohlcv_tk ON kr_ohlcv(ticker, date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_kr_flows_tk ON kr_flows(ticker, date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_kr_mcap_tk ON kr_mcap(ticker, date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_kr_fund_tk ON kr_fundamentals_daily(ticker, date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_kr_uni_date ON kr_universe_pit(date)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_bars_market_date ON daily_bars(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_xs_market_date ON xsection_scores(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_market_date ON daily_snapshots(market, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_snap_ticker ON daily_snapshots(ticker)", None),
@@ -616,6 +685,118 @@ def upsert_xsection_scores(rows):
             r.get("n_panel"), now,
         ]))
     execute_batch(stmts)
+
+
+BAR_COLS = ("date", "ticker", "market", "open", "high", "low", "close", "volume")
+
+
+def daily_bar_statements(rows, now=None):
+    """Build the INSERT OR IGNORE statements for daily_bars.
+
+    Separated from the DB call so the contract is testable without Turso:
+    the SQL must be INSERT OR IGNORE (never REPLACE), and the column order is
+    BAR_COLS + created_at. A row missing `date` or `ticker` is skipped, and a
+    row whose open/close is None is skipped too — a bar with no price is not
+    a bar, and writing it would poison the point-in-time record forever.
+    """
+    now = now or datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    sql = ("INSERT OR IGNORE INTO daily_bars "
+           "(date, ticker, market, open, high, low, close, volume, created_at) "
+           "VALUES (?,?,?,?,?,?,?,?,?)")
+    out = []
+    for r in rows or []:
+        if not r.get("date") or not r.get("ticker"):
+            continue
+        if r.get("open") is None or r.get("close") is None:
+            continue
+        out.append((sql, [r.get(c) for c in BAR_COLS] + [now]))
+    return out
+
+
+def upsert_daily_bars(rows):
+    """Persist raw bars. INSERT OR IGNORE by design — see daily_bar_statements."""
+    stmts = daily_bar_statements(rows)
+    if stmts:
+        execute_batch(stmts)
+    return len(stmts)
+
+
+def query_daily_bars(market=None, date_str=None, ticker=None, limit=2000):
+    """Raw bars, newest first. Reader for the screen scorecard / parity check."""
+    sql = "SELECT * FROM daily_bars"
+    clauses, args = [], []
+    if market and market.upper() != "ALL":
+        clauses.append("market = ?"); args.append(market.upper())
+    if date_str:
+        clauses.append("date = ?"); args.append(date_str)
+    if ticker:
+        clauses.append("ticker = ?"); args.append(ticker)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date DESC, ticker ASC LIMIT ?"
+    args.append(int(limit))
+    return _rows_to_dicts(execute(sql, args))
+
+
+KR_TABLES = {
+    "ohlcv": ("kr_ohlcv", ("open", "high", "low", "close", "volume", "value_krw", "chg_pct"), ("open", "close")),
+    "flows": ("kr_flows", ("foreign_net", "inst_net", "pension_net", "indiv_net", "other_corp_net"), ("foreign_net",)),
+    "mcap": ("kr_mcap", ("close", "mcap", "volume", "value_krw", "shares"), ("mcap",)),
+    "fund": ("kr_fundamentals_daily", ("bps", "per", "pbr", "eps", "div", "dps"), ("bps",)),
+    "universe": ("kr_universe_pit", ("in_kospi200", "in_kosdaq150", "mcap_rank"), ()),
+}
+
+
+def kr_statements(family, rows, now=None):
+    """INSERT OR IGNORE statements for one KR family. Testable without Turso.
+
+    Same contract as daily_bar_statements: never REPLACE; a row missing
+    date/ticker, or missing every one of the family's key values, is skipped.
+    """
+    table, cols, keys = KR_TABLES[family]
+    now = now or datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    sql = (f"INSERT OR IGNORE INTO {table} (date, ticker, board, {', '.join(cols)}, created_at) "
+           f"VALUES ({', '.join('?' * (len(cols) + 4))})")
+    out = []
+    for r in rows or []:
+        if not r.get("date") or not r.get("ticker"):
+            continue
+        if keys and all(r.get(k) is None for k in keys):
+            continue
+        out.append((sql, [r.get("date"), str(r.get("ticker")).zfill(6), r.get("board")]
+                    + [r.get(c) for c in cols] + [now]))
+    return out
+
+
+def upsert_kr(family, rows):
+    stmts = kr_statements(family, rows)
+    if stmts:
+        execute_batch(stmts)
+    return len(stmts)
+
+
+def log_kr_ingest(date_str, family, board, n_rows, status, note=""):
+    execute("INSERT OR REPLACE INTO kr_ingest_log (date, family, board, n_rows, status, note, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [date_str, family, board, int(n_rows), status, (note or "")[:300],
+             datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")])
+
+
+def query_kr(family, start=None, end=None, tickers=None, limit=500000):
+    table = KR_TABLES[family][0]
+    sql, clauses, args = f"SELECT * FROM {table}", [], []
+    if start:
+        clauses.append("date >= ?"); args.append(start)
+    if end:
+        clauses.append("date <= ?"); args.append(end)
+    if tickers:
+        tk = [str(t).zfill(6) for t in tickers][:900]
+        clauses.append(f"ticker IN ({','.join('?' * len(tk))})"); args += tk
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY date, ticker LIMIT ?"
+    args.append(int(limit))
+    return _rows_to_dicts(execute(sql, args))
 
 
 def query_xsection_scores(market=None, date_str=None, min_decile=None, limit=500):

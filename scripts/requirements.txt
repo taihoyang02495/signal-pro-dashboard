@@ -31,3 +31,10 @@ google-auth-oauthlib>=1.0,<2
 # real data. Also pinned in root requirements.txt for the Vercel endpoint, so
 # both the GitHub Action and the API endpoint behave identically.
 exchange_calendars>=4.5,<5
+
+# Monthly KR book (research/results/monthly_kr_prereg.md) — KRX daily
+# cross-sections (investor flows, market cap, KRX-stamped fundamentals,
+# OHLCV with KRX's own change) via lib/kr_data.py. Actions-only. NOTE: pykrx
+# pins numpy>=2 and pandas<3, which promotes the Actions venv to numpy 2.x;
+# the engine test suite is the regression rail for that.
+pykrx>=1.2.8,<1.3

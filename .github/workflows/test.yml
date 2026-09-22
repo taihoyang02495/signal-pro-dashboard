@@ -78,3 +78,54 @@ jobs:
         # perfect. The test separates that statistic from the realized-return
         # one on the same fixture, and checks both a null and a planted signal.
         run: python tests/test_score_ab.py
+      - name: Run daily_bars persistence test (weekly screen, step 9)
+        # INSERT OR IGNORE only (point-in-time), strict ref_date guard.
+        run: python tests/test_daily_bars.py
+      - name: Run open-clock evaluator test (weekly screen, step 1)
+        # The ruler: c2c_lag0 must reproduce evaluator.fwd_ret exactly; o2o
+        # must use Open; locked/limit bars unfillable; never ffill Open.
+        run: python tests/test_openclock.py
+      - name: Run statistics test (weekly screen, step 2)
+        # Correctly specified nulls: block>iid width on AR(1), paired identical
+        # -> 0, BH P(any rejection) ~ q, DSR max-arm distribution.
+        run: python tests/test_stats.py
+      - name: Run execution-cost model test (weekly screen, step 3)
+        run: python tests/test_exec_costs.py
+      - name: Run portfolio simulator test (weekly screen, step 4)
+        # Null (noise -> ~random), power curve (planted effects detected in
+        # order), exact cost identity, slot/cap/hold invariants, no look-ahead,
+        # hedge only in bear, delisting force-closed, RANDOM book, determinism.
+        run: python tests/test_portfolio_sim.py
+      - name: Run short-panel + signal primitives test (weekly screen, steps 6-7)
+        # Causality, signs (losers on top of R, shocks on top of V, RV's
+        # high-turnover half NaN), shifted reference windows, exclusions
+        # recorded not dropped, point-in-time dv60 universe.
+        run: python tests/test_short_panel.py
+      - name: Run clock-tax restrike test (weekly screen, step 5)
+        # c2c_lag0 hit == evaluator.fwd_ret(entry_lag=0) hit; champion book runs.
+        run: python tests/test_restrike.py
+      - name: Run pre-registered bake-off controls (weekly screen, step 8)
+        # Synthetic null -> SHIP NOTHING with the canary collapsing; synthetic
+        # positive (conditional planted effect, unconditional drift preserved)
+        # -> E1/E2/E3 detect it and the canary still collapses.
+        run: python tests/test_open_bakeoff.py
+      - name: Run KR alt-data library test (monthly KR book, step A)
+        # Statement builder (INSERT OR IGNORE), empty-cross-section-as-failure
+        # with an injected fetch, adjustment factor on a synthetic split,
+        # ticker mapping round trip, point-in-time universe.
+        run: python tests/test_kr_data.py
+      - name: Run monthly rebalance simulator test (monthly KR book, step B)
+        # Rebalance-date semantics, hold-through (frozen scores -> zero
+        # round trips), fraction cap, hold cap with re-entry, IR, folds ==
+        # sequential_folds, RANDOM 50-seed distribution, null / planted effect.
+        run: python tests/test_portfolio_sim_monthly.py
+      - name: Run KR legs + panel test (monthly KR book, step C)
+        # Legs causal and signed; rows only on decision dates; previous-
+        # month-end universe; exclusions recorded; COMPOSITE == mean(FLOW,
+        # VALUE, LOWVOL) with MOM excluded; kr_bars split-adjusted from chg_pct.
+        run: python tests/test_kr_panel.py
+      - name: Run KR gate v2 controls (monthly KR book, step D)
+        # Synthetic null -> SHIP NOTHING; synthetic positive (conditional
+        # planted effect, three delisted names) -> W1/W2 detect, the delisted
+        # exit path executes, IR above the permutation null.
+        run: python tests/test_kr_bakeoff.py

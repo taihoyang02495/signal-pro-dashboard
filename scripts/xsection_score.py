@@ -57,20 +57,65 @@ def _fetch(tickers: list[str], index_sym: str):
     return data
 
 
-def build_rows(market: str, ref_date: str | None = None) -> list[dict]:
+def bar_rows(raw, tickers: list[str], index_sym: str, market: str,
+             ref_date: str) -> list[dict]:
+    """Last OHLCV bar per symbol, ONLY where that bar is dated exactly ref_date.
+
+    Strict equality on purpose. A name whose last bar is older than ref_date
+    was not traded / not updated today; a name whose last bar is NEWER means
+    this run fired mid-session and the "close" is a partial print. Either way
+    the bar is not the session's bar and must not enter a point-in-time table.
+    The index proxy is written under its IDX_ spelling so it matches the
+    research price cache.
+    """
+    out = []
+    for t in list(tickers) + [index_sym]:
+        try:
+            df = raw[t]
+        except Exception:
+            continue
+        if df is None or not len(df):
+            continue
+        df = df.dropna(subset=[c for c in ("Open", "Close") if c in df.columns])
+        if not len(df):
+            continue
+        last = df.index[-1]
+        if str(last.date()) != ref_date:
+            continue
+        r = df.iloc[-1]
+        name = t.replace("^", "IDX_") if t.startswith("^") else t
+        out.append({
+            "date": ref_date, "ticker": name, "market": market,
+            "open": float(r["Open"]), "high": float(r.get("High", float("nan"))),
+            "low": float(r.get("Low", float("nan"))), "close": float(r["Close"]),
+            "volume": float(r.get("Volume", float("nan"))),
+        })
+    return out
+
+
+def _resolve_ref_date(market: str, ref_date: str | None) -> str:
+    if ref_date:
+        return ref_date
+    from lib.digest_renderer import resolve_for_market
+    return resolve_for_market(market)
+
+
+def build_rows(market: str, ref_date: str | None = None, raw=None,
+               tickers: list[str] | None = None) -> list[dict]:
     import numpy as np
     import pandas as pd
 
     from lib.xfactor import compute_all, pct_rank, zscore
 
-    tickers = _universe(market)
+    tickers = tickers if tickers is not None else _universe(market)
     if len(tickers) < MIN_NAMES:
         print(f"[xsection] {market}: only {len(tickers)} tickers, need "
               f"{MIN_NAMES} — skipping")
         return []
 
     ix_sym = INDEX_PROXY[market]
-    raw = _fetch(tickers, ix_sym)
+    if raw is None:
+        raw = _fetch(tickers, ix_sym)
 
     def _col(t, field):
         try:
@@ -135,7 +180,25 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        rows = build_rows(args.market, args.ref_date)
+        tickers = _universe(args.market)
+        raw = _fetch(tickers, INDEX_PROXY[args.market]) if tickers else None
+
+        # Step 9 of the weekly-screen plan: persist today's raw bars BEFORE
+        # the panel rail can skip the run. This rides the same yfinance pull
+        # (no fourth download per collect job) and writes only to daily_bars,
+        # INSERT OR IGNORE, so it can never alter an existing row.
+        if raw is not None:
+            ref = _resolve_ref_date(args.market, args.ref_date)
+            bars = bar_rows(raw, tickers, INDEX_PROXY[args.market],
+                            args.market, ref)
+            print(f"[bars] {args.market} {ref}: {len(bars)} of {len(tickers)} "
+                  f"names have a bar dated {ref}")
+            if bars and not args.dry_run:
+                from lib.turso_db import upsert_daily_bars
+                n = upsert_daily_bars(bars)
+                print(f"[bars] wrote {n} statements (INSERT OR IGNORE)")
+
+        rows = build_rows(args.market, args.ref_date, raw=raw, tickers=tickers)
         if not rows:
             return 0
         top = sorted(rows, key=lambda r: r["xs_pct"] or 0, reverse=True)[:10]

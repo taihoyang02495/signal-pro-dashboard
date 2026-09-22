@@ -117,7 +117,7 @@ jobs:
       # mirror with KR-specific filename prefixes.
       #
       # Destinations in bridge repo
-      # (git@github.com:taihoyang02495/investments-handoff.git):
+      # (${{ vars.HANDOFF_REPO }}):
       #   - Digest archive (always): screening/screening_kr_<RESOLVED_DATE>.md
       #   - Staging proposal (when actionable=true):
       #     staging/proposal_<RESOLVED_DATE>_1530_screening_kr.md
@@ -170,7 +170,7 @@ jobs:
 
           # ── 3. Clone bridge repo ──
           rm -rf /tmp/handoff
-          git clone --depth=10 git@github.com:taihoyang02495/investments-handoff.git /tmp/handoff
+          git clone --depth=10 ${{ vars.HANDOFF_REPO }} /tmp/handoff
           cd /tmp/handoff
           mkdir -p screening staging
 
@@ -250,3 +250,16 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/xsection_score.py --market KR
+
+      # KR alt-data append (monthly KR book, research/results/monthly_kr_prereg.md):
+      # today's KRX cross-sections — OHLCV + change, investor net-buy, market
+      # cap + shares, KRX-stamped fundamentals — INSERT OR IGNORE into kr_*.
+      # Point-in-time by construction; an empty session is logged FAIL so
+      # freshness_check pages. Failure-isolated like the two steps above.
+      - name: KR alt-data append (shadow, point-in-time)
+        continue-on-error: true
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+        run: |
+          .venv/bin/python scripts/kr_altdata_daily.py
