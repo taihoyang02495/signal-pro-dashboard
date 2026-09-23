@@ -980,8 +980,8 @@ _SNAP_COLS = ("date, ticker, market, company_name, signal, close_price, market_c
               "rsi, adx, pdi, mdi, macd, macd_signal, macd_direction, "
               "ema20, ema50, ema200, ema_state, "
               "obv_above_ema, roc21, williams_r, stochrsi_k, stochrsi_d, "
-              "collected_at")
-_SNAP_ONE = "(?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)"
+              "collected_at, engine_version")
+_SNAP_ONE = "(?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?, ?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?,?)"
 
 def _snapshot_args(data):
     """Return flat list of args for one snapshot row."""
@@ -1007,6 +1007,10 @@ def _snapshot_args(data):
         _sanitize(data.get("roc21")), _sanitize(data.get("williams_r")),
         _sanitize(data.get("stochrsi_k")), _sanitize(data.get("stochrsi_d")),
         _sanitize(data.get("collected_at", _now_iso())),
+        # NULL, not "v1", when the writer does not say: the column's DEFAULT
+        # 'v1' is right for rows written before the 2026-09-23 cutover, and a
+        # silent "v1" on a v2 row would be worse than an honest unknown.
+        _sanitize(data.get("engine_version")),
     ]
 
 
@@ -1079,17 +1083,20 @@ def build_inflection_multi(data_list):
     return stmts
 
 
-def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
+def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row, engine_version=None):
     """Return a single (sql, args) multi-row INSERT for all strategies of one ticker.
 
     Packs 12 strategies + 1 Buy&Hold benchmark into one statement (13 value-tuples,
-    19 columns × 13 = 247 bind params, well under SQLite's 999 limit).
+    20 columns × 13 = 260 bind params, well under SQLite's 999 limit).
+
+    engine_version tags the rows with the semantics that produced them; None
+    leaves it NULL rather than claiming a version the caller did not state.
     """
     _COLS = ("date, ticker, strategy_label, strategy_rank, is_benchmark, "
              "score, cagr, sharpe, sortino, calmar, max_dd, "
              "win_rate, n_trades, total_ret, profit_factor, expectancy, "
-             "avg_win, avg_loss, final_equity")
-    _ONE = "(?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?)"
+             "avg_win, avg_loss, final_equity, engine_version")
+    _ONE = "(?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?)"
 
     all_args = []
     row_count = 0
@@ -1108,7 +1115,7 @@ def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
             _sanitize(r.get("total_ret")),
             _sanitize(pf), _sanitize(r.get("expectancy")),
             _sanitize(r.get("avg_win")), _sanitize(r.get("avg_loss")),
-            _sanitize(r.get("final_equity")),
+            _sanitize(r.get("final_equity")), _sanitize(engine_version),
         ])
         row_count += 1
     if bh_row:
@@ -1121,7 +1128,7 @@ def build_strategy_stmts(date_str, ticker, strategy_rows, bh_row):
             None, _sanitize(bh_row.get("n_trades", 1)),
             _sanitize(bh_row.get("total_ret")),
             None, None, None, None,
-            _sanitize(bh_row.get("final_equity")),
+            _sanitize(bh_row.get("final_equity")), _sanitize(engine_version),
         ])
         row_count += 1
     if row_count == 0:

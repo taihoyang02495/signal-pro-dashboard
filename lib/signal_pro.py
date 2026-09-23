@@ -69,7 +69,17 @@ COMMISSION = 0.001             # 0.10% per side
 #        flat 0.10%/side commission everywhere.
 #   v2 — drawdown penalises, CAGR clipped, signal→fill lag of 1 bar, per-market
 #        round-trip costs.
-ENGINE_VERSION = "v1"
+#
+# Production runs v2 from 2026-09-23 (research/results/engine_v1_v2.md). The
+# switch is a correctness decision, not a performance one: measured over 1,780
+# out-of-sample (ticker, date) pairs, v2 earns no more than v1 and slightly less
+# in US. What it removes is a selector that rewarded deeper drawdowns, an
+# unbounded CAGR term, and a same-bar fill that let every backtest peek one bar
+# ahead. Rows carry their version in daily_snapshots.engine_version.
+#
+# Set SIGNAL_PRO_ENGINE_VERSION=v1 to reproduce a pre-cutover figure, or to roll
+# production back without a deploy.
+ENGINE_VERSION = os.environ.get("SIGNAL_PRO_ENGINE_VERSION", "v2")
 
 # score() v2 clips CAGR before weighting. Unbounded in-sample CAGR let a single
 # blow-up dominate the composite entirely — an observed .TW score of 126,824,
@@ -1012,9 +1022,13 @@ def process_ticker(ticker, initial_cash, start_date, end_date, output_dir,
     # ── Run backtests ────────────────────────────────────────────────────────
     if verbose:
         print(f"\n  Running 12 strategy backtests ...\n")
+    # market drives the v2 cost model (KR pays a 0.20 % sell tax, TW 0.30 %).
+    # Without it every market was charged US costs, which made the per-market
+    # table dead code on the only path that reaches production.
+    mkt = market_of(ticker)
     results = []
     for name, sig in sigs.items():
-        r = backtest(df, sig, name, initial_cash)
+        r = backtest(df, sig, name, initial_cash, market=mkt)
         r["score"] = score(r)
         results.append(r)
         if verbose:
@@ -1025,7 +1039,7 @@ def process_ticker(ticker, initial_cash, start_date, end_date, output_dir,
                   f"WinR={r['win_rate']:5.1f}%  Trades={r['n_trades']:3d}  "
                   f"Score={r['score']:6.1f}")
 
-    bh = buy_and_hold(df, initial_cash)
+    bh = buy_and_hold(df, initial_cash, market=mkt)
     if verbose:
         print(f"\n  {'Buy & Hold':<28}  CAGR={bh['cagr']:+6.1f}%  "
               f"Sharpe={bh['sharpe']:5.2f}  Sortino={bh['sortino']:5.2f}  "

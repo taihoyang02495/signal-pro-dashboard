@@ -133,7 +133,15 @@ def replay_ticker(ticker: str, market: str, cursors_from: str,
     """All cursors for one ticker → one checkpoint CSV. Returns row count.
     cursors_until caps the cursor range (kr_bear stops at the extend window's
     start to avoid duplicating coverage)."""
+    from lib import signal_pro
     from lib.signal_pro import process_ticker
+
+    # A2 and everything built on it (a2_q3_flips.csv, the champion rel-hit, the
+    # Confidence AUC) were struck under v1, and this replay reconstructs what
+    # the system DID emit, not what a newer engine would. Production moved to
+    # v2 on 2026-09-23; pin v1 here so the committed anchors keep reproducing.
+    # A v2 replay is a separate run into its own output directory.
+    signal_pro.ENGINE_VERSION = "v1"
 
     out_path = os.path.join(out_dir, f"{ticker}.csv")
     if os.path.exists(out_path):

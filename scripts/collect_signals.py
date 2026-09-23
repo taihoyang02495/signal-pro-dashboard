@@ -55,7 +55,7 @@ from lib.turso_db import (
     save_market_caps, load_cached_market_caps,
     cleanup_stale_snapshots,
 )
-from lib.signal_pro import process_ticker
+from lib.signal_pro import ENGINE_VERSION, process_ticker
 from lib.batch_signal import (
     compute_signal_series, detect_transitions,
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
@@ -312,7 +312,8 @@ def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):
 
     # Strategy results: already multi-row (13 rows per ticker = 1 stmt each)
     for date_str, ticker, strategy_rows, bh_row in strategy_items:
-        stmts.extend(build_strategy_stmts(date_str, ticker, strategy_rows, bh_row))
+        stmts.extend(build_strategy_stmts(date_str, ticker, strategy_rows, bh_row,
+                                          engine_version=ENGINE_VERSION))
 
     # Inflections: batch 70 per statement (13 cols × 70 = 910 params < 999)
     if inflection_datas:
@@ -531,6 +532,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 snapshot["market"] = market
                 snapshot["company_name"] = company_name
                 snapshot["collected_at"] = now_iso
+                snapshot["engine_version"] = ENGINE_VERSION
 
                 for infl in inflection_list:
                     infl["market"] = market
@@ -603,6 +605,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     snapshot["market"] = market
                     snapshot["company_name"] = company_name
                     snapshot["collected_at"] = now_iso
+                    snapshot["engine_version"] = ENGINE_VERSION
                     for infl in inflection_list:
                         infl["market"] = market
                         infl["company_name"] = company_name
