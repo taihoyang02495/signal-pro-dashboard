@@ -56,9 +56,10 @@ EXPECTED = {
     "xsection": (30, ("US", "KR", "TW")),   # rides collect; writes daily_bars
     "kr_altdata": (30, ("KR",)),            # rides collect-kr
     "freshness": (12, ("-",)),              # every 6h
-    # "flip_book" is added when Phase 1 of flip_book_v2_prereg.md starts;
-    # configuring it before it exists would page every day for a step nobody
-    # has written yet.
+    # Phase 1 of flip_book_v2_prereg.md. A book that stops updating silently
+    # would be discovered six months later, when the record was supposed to be
+    # the evidence.
+    "flip_book": (30, ("US", "KR", "TW")),
 }
 
 SEVERITIES = ("info", "warn", "page")
