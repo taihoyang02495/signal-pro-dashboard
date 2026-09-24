@@ -197,6 +197,16 @@ def main() -> int:
                 from lib.turso_db import upsert_daily_bars
                 n = upsert_daily_bars(bars)
                 print(f"[bars] wrote {n} statements (INSERT OR IGNORE)")
+                # This step runs continue-on-error, so a failure here is
+                # invisible in the workflow. daily_bars sat at zero rows from
+                # the day it shipped for exactly that reason: say so out loud.
+                try:
+                    from lib.alerts import ensure_tables, heartbeat
+                    ensure_tables()
+                    heartbeat("xsection", args.market, rows=len(bars),
+                              note=f"daily_bars {ref}")
+                except Exception as _e:
+                    print(f"[bars] heartbeat failed: {_e}")
 
         rows = build_rows(args.market, args.ref_date, raw=raw, tickers=tickers)
         if not rows:

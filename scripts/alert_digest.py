@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+alert_digest.py — the daily state of the pipeline, in one screen.
+
+State, not events. GitHub emailed a workflow failure every six hours from
+2026-09-16 and nothing happened for six days, because a stream of identical
+events is indistinguishable from noise. This prints what is open now, what
+changed since yesterday, and when each step last said it ran — so a quiet
+pipeline looks quiet on the page instead of looking like nothing.
+
+  python3 scripts/alert_digest.py            # text, for mail or a terminal
+  python3 scripts/alert_digest.py --json     # same content, machine-readable
+
+Exit code is 0 unless something is open at `page` severity, so a caller can
+branch on it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from lib.alerts import EXPECTED, ensure_tables, heartbeats, open_alerts  # noqa: E402
+from lib.turso_db import execute  # noqa: E402
+
+MARKETS = ("US", "KR", "TW")
+
+
+def _age_h(ts: str, now: datetime) -> float | None:
+    try:
+        return (now - datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+                .replace(tzinfo=timezone.utc)).total_seconds() / 3600
+    except (ValueError, TypeError):
+        return None
+
+
+def collect(now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    ensure_tables()
+    alerts = open_alerts()
+    hb = {(h["step"], h["market"]): h for h in heartbeats()}
+
+    steps = []
+    for step, (limit, markets) in EXPECTED.items():
+        for market in markets:
+            h = hb.get((step, market))
+            steps.append(dict(step=step, market=market, limit_h=limit,
+                              last_ok=h["last_ok_at"] if h else None,
+                              rows=h["rows"] if h else None,
+                              age_h=_age_h(h["last_ok_at"], now) if h else None))
+
+    data = []
+    for m in MARKETS:
+        r = execute("SELECT MAX(date), COUNT(*) FROM daily_snapshots WHERE market=? "
+                    "AND date=(SELECT MAX(date) FROM daily_snapshots WHERE market=?)", [m, m])
+        latest, n = (r.rows[0] if r.rows else (None, 0))
+        data.append(dict(market=m, latest=latest, rows=n))
+
+    since = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    r = execute("SELECT source, code, market, opened_at FROM alerts WHERE opened_at >= ?", [since])
+    opened = [dict(zip(["source", "code", "market", "at"], row)) for row in r.rows]
+    r = execute("SELECT source, code, market, resolved_at FROM alerts "
+                "WHERE resolved_at IS NOT NULL AND resolved_at >= ?", [since])
+    resolved = [dict(zip(["source", "code", "market", "at"], row)) for row in r.rows]
+
+    return dict(generated_at=now.strftime("%Y-%m-%d %H:%M UTC"), alerts=alerts,
+                steps=steps, data=data, opened_24h=opened, resolved_24h=resolved)
+
+
+def render(d: dict) -> str:
+    pages = [a for a in d["alerts"] if a["severity"] == "page"]
+    warns = [a for a in d["alerts"] if a["severity"] != "page"]
+    head = ("ALL CLEAR" if not pages else f"{len(pages)} OPEN")
+    out = [f"Signal Pro — pipeline digest {d['generated_at']}  [{head}]", ""]
+
+    out.append("DATA")
+    for x in d["data"]:
+        out.append(f"  {x['market']:3} latest {x['latest'] or '—'}  ({x['rows']} rows)")
+
+    out.append("")
+    out.append("STEPS (when each last said it ran)")
+    for s in sorted(d["steps"], key=lambda s: (s["step"], s["market"])):
+        if s["last_ok"] is None:
+            state = "NEVER REPORTED"
+        elif s["age_h"] is not None and s["age_h"] > s["limit_h"]:
+            state = f"SILENT {s['age_h']:.0f}h (limit {s['limit_h']}h)"
+        else:
+            state = f"ok {s['age_h']:.0f}h ago, {s['rows']} rows"
+        out.append(f"  {s['step']}/{s['market']:3} {state}")
+
+    out.append("")
+    if pages:
+        out.append(f"OPEN — needs action ({len(pages)})")
+        for a in pages:
+            out.append(f"  {a['source']}/{a['code']} [{a['market']}] since {a['opened_at']}"
+                       f" (seen {a['seen_count']}x)")
+            out.append(f"      {a['message'][:160]}")
+    else:
+        out.append("OPEN — needs action: none")
+
+    if warns:
+        out.append("")
+        out.append(f"KNOWN / PAUSED ({len(warns)}) — reported, not paging")
+        for a in warns:
+            out.append(f"  {a['source']}/{a['code']} [{a['market']}] since {a['opened_at']}")
+
+    out.append("")
+    out.append(f"LAST 24H  opened {len(d['opened_24h'])}, resolved {len(d['resolved_24h'])}")
+    for x in d["opened_24h"][:8]:
+        out.append(f"  + {x['source']}/{x['code']} [{x['market']}] {x['at']}")
+    for x in d["resolved_24h"][:8]:
+        out.append(f"  - {x['source']}/{x['code']} [{x['market']}] {x['at']}")
+    return "\n".join(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+    d = collect()
+    print(json.dumps(d, indent=2, default=str) if args.json else render(d))
+    return 1 if any(a["severity"] == "page" for a in d["alerts"]) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
