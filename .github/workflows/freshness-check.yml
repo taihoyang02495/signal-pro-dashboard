@@ -13,11 +13,26 @@ permissions:
 
 jobs:
   freshness:
-    runs-on: ubuntu-latest
+    # TEMPORARY (2026-09-24 -> the 10-01 quota reset): GitHub-hosted jobs are
+    # billing-blocked and fail before their first step, which took the dead
+    # man's switch down with everything else. Self-hosted minutes are free and
+    # still run while the block is on — measured, not assumed: run 35947202517
+    # succeeded on this runner while hosted jobs kept failing at start.
+    # REVERT to `runs-on: ubuntu-latest` once the quota resets; this runner is
+    # one Mac that has to be awake.
+    runs-on: [self-hosted, macos-local]
     timeout-minutes: 5
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      # The kr_* feed is written by one step of collect-kr, which cannot run
+      # until the quota resets, so those tables are knowingly stale (kr_flows
+      # since 2026-02-11, the rest since 09-16). Paging every six hours for a
+      # known-offline producer would teach everyone to ignore this check, so
+      # kr_* is reported but not paged until the date below — after which the
+      # rule returns by itself, remembered or not. US/KR/TW snapshots and
+      # daily_bars still page normally.
+      FRESHNESS_KR_ALT_PAUSED_UNTIL: '2026-10-02'
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
       - uses: actions/checkout@v4

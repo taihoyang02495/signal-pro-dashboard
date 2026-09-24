@@ -28,6 +28,13 @@ MIN_COUNT = int(os.environ.get("FRESHNESS_MIN_COUNT", "80"))
 BARS_MAX_AGE_DAYS = int(os.environ.get("FRESHNESS_BARS_MAX_AGE_DAYS", str(MAX_AGE_DAYS + 1)))
 BARS_MIN_COUNT = int(os.environ.get("FRESHNESS_BARS_MIN_COUNT", "60"))
 KR_ALT_MIN_COUNT = int(os.environ.get("FRESHNESS_KR_ALT_MIN_COUNT", "300"))
+# The kr_* feed is appended by one step of collect-kr, so it goes stale whenever
+# that collector is down — as it is while Actions is billing-blocked (quota
+# resets 2026-10-01). A dead man's switch that is red every six hours for a
+# known reason trains everyone to ignore it, so the kr_* rules can be paused
+# until a date. Self-expiring on purpose: set the date, and the check comes back
+# by itself whether or not anyone remembers. Empty = never paused.
+KR_ALT_PAUSED_UNTIL = os.environ.get("FRESHNESS_KR_ALT_PAUSED_UNTIL", "").strip()
 
 
 def main() -> int:
@@ -79,7 +86,16 @@ def main() -> int:
         except Exception as e:
             problems.append(f"{m} bars: query error — {e}")
 
-    print("kr_* (shadow, point-in-time KRX cross-sections):")
+    kr_alt_paused = False
+    if KR_ALT_PAUSED_UNTIL:
+        try:
+            kr_alt_paused = today < datetime.strptime(KR_ALT_PAUSED_UNTIL, "%Y-%m-%d").date()
+        except ValueError:
+            problems.append(f"FRESHNESS_KR_ALT_PAUSED_UNTIL is not YYYY-MM-DD: {KR_ALT_PAUSED_UNTIL!r}")
+
+    header = "kr_* (shadow, point-in-time KRX cross-sections)"
+    print(f"{header} — REPORTED ONLY until {KR_ALT_PAUSED_UNTIL}:"
+          if kr_alt_paused else f"{header}:")
     for table in ("kr_ohlcv", "kr_flows", "kr_mcap", "kr_fundamentals_daily"):
         try:
             r = execute(f"SELECT MAX(date) FROM {table}")
@@ -91,13 +107,18 @@ def main() -> int:
             age = (today - datetime.strptime(latest, "%Y-%m-%d").date()).days
             status = "ok"
             if age > BARS_MAX_AGE_DAYS:
-                problems.append(f"{table}: STALE — latest {latest} is {age}d old (> {BARS_MAX_AGE_DAYS})")
                 status = "STALE"
+                if not kr_alt_paused:
+                    problems.append(f"{table}: STALE — latest {latest} is {age}d old (> {BARS_MAX_AGE_DAYS})")
             elif cnt < KR_ALT_MIN_COUNT:
-                problems.append(f"{table}: THIN — only {cnt} rows on {latest} (< {KR_ALT_MIN_COUNT})")
                 status = "THIN"
-            print(f"  {table}: latest {latest} ({age}d old), {cnt} rows — {status}")
+                if not kr_alt_paused:
+                    problems.append(f"{table}: THIN — only {cnt} rows on {latest} (< {KR_ALT_MIN_COUNT})")
+            print(f"  {table}: latest {latest} ({age}d old), {cnt} rows — {status}"
+                  + ("  [paused]" if kr_alt_paused and status != "ok" else ""))
         except Exception as e:
+            # A query error is a real fault (missing table, broken DB), not the
+            # known-offline producer the pause covers, so it always pages.
             problems.append(f"{table}: query error — {e}")
 
     if problems:
