@@ -56,6 +56,7 @@ from lib.turso_db import (
     cleanup_stale_snapshots,
 )
 from lib.signal_pro import ENGINE_VERSION, process_ticker
+from lib.alerts import ensure_tables as _ensure_alerts, heartbeat, raise_alert, resolve_alert
 from lib.batch_signal import (
     compute_signal_series, detect_transitions,
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
@@ -656,6 +657,21 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     })
     time.sleep(1)
     clear_progress(market)
+
+    # A run that processed nothing is a failure even when every step returned 0
+    # — that is exactly how the local collector reported success for weeks.
+    try:
+        _ensure_alerts()
+        if processed == 0:
+            raise_alert("collect", "ZERO_PROCESSED", market=market,
+                        message=f"{market}: 0 tickers processed, {failed} failed",
+                        context={"failed": failed})
+        else:
+            heartbeat("collect", market, rows=processed,
+                      note=f"{failed} failed, {inflection_count} inflections")
+            resolve_alert("collect", "ZERO_PROCESSED", market)
+    except Exception as _e:            # never let the pager break the collector
+        log.warning(f"[{market}] heartbeat failed: {_e}")
 
     if skipped_count:
         log.info(f"[{market}] Complete: {processed} processed, {skipped_count} skipped, "

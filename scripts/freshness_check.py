@@ -18,6 +18,11 @@ from datetime import date, datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib.turso_db import execute  # noqa: E402
 
+
+def _EXPECTED_ITEMS():
+    from lib.alerts import EXPECTED
+    return EXPECTED.items()
+
 MARKETS = ["US", "KR", "TW"]
 MAX_AGE_DAYS = int(os.environ.get("FRESHNESS_MAX_AGE_DAYS", "4"))
 MIN_COUNT = int(os.environ.get("FRESHNESS_MIN_COUNT", "80"))
@@ -35,6 +40,9 @@ KR_ALT_MIN_COUNT = int(os.environ.get("FRESHNESS_KR_ALT_MIN_COUNT", "300"))
 # until a date. Self-expiring on purpose: set the date, and the check comes back
 # by itself whether or not anyone remembers. Empty = never paused.
 KR_ALT_PAUSED_UNTIL = os.environ.get("FRESHNESS_KR_ALT_PAUSED_UNTIL", "").strip()
+# Same self-expiring pause for heartbeats of steps that can only run in the
+# cloud. Empty = never paused.
+HEARTBEAT_PAUSED_UNTIL = os.environ.get("FRESHNESS_HEARTBEAT_PAUSED_UNTIL", "").strip()
 
 
 def main() -> int:
@@ -120,6 +128,73 @@ def main() -> int:
             # A query error is a real fault (missing table, broken DB), not the
             # known-offline producer the pause covers, so it always pages.
             problems.append(f"{table}: query error — {e}")
+
+    # ── silence, not just staleness ──────────────────────────────────────
+    # A rule about old DATA cannot fire for a producer that never produced:
+    # daily_bars has been empty since it shipped and this check skips it with
+    # "no rows yet". Heartbeats invert that — a step that has not reported
+    # within its window is a problem whether or not a row ever existed.
+    # xsection (daily_bars) and kr_altdata ride the cloud collect jobs, which
+    # cannot run while Actions is billing-blocked. Report them, do not page for
+    # them, and let the pause expire itself — same rule as the kr_* tables.
+    CLOUD_ONLY = {"xsection", "kr_altdata"}
+    hb_paused = False
+    if HEARTBEAT_PAUSED_UNTIL:
+        try:
+            hb_paused = today < datetime.strptime(HEARTBEAT_PAUSED_UNTIL, "%Y-%m-%d").date()
+        except ValueError:
+            problems.append(f"FRESHNESS_HEARTBEAT_PAUSED_UNTIL is not YYYY-MM-DD: {HEARTBEAT_PAUSED_UNTIL!r}")
+
+    print("\npipeline heartbeats"
+          + (f" — cloud-only steps REPORTED ONLY until {HEARTBEAT_PAUSED_UNTIL}:" if hb_paused else ":"))
+    silent = []
+    try:
+        from lib.alerts import (ensure_tables, heartbeat, open_alerts,
+                                raise_alert, resolve_alert, stale_steps)
+        ensure_tables()
+        silent = stale_steps()
+        for s in silent:
+            where = f"{s['step']}/{s['market']}"
+            if s["missing"]:
+                msg = f"{where}: has NEVER reported (limit {s['limit_h']}h)"
+            else:
+                msg = (f"{where}: silent for {s['age_h']}h (limit {s['limit_h']}h), "
+                       f"last wrote {s['rows']} rows")
+            paused = hb_paused and s["step"] in CLOUD_ONLY
+            print(f"  ✗ {msg}" + ("  [paused]" if paused else ""))
+            if not paused:
+                problems.append(msg)
+        for step, (_, markets) in _EXPECTED_ITEMS():
+            for mk in markets:
+                if not any(x["step"] == step and x["market"] == mk for x in silent):
+                    resolve_alert("heartbeat", f"SILENT_{step}", mk)
+        if not silent:
+            print("  all configured steps reported within their window")
+    except Exception as e:
+        problems.append(f"heartbeat check failed: {e}")
+        print(f"  ✗ heartbeat check failed: {e}")
+
+    # ── record state, then report ────────────────────────────────────────
+    # A paused step is still WRITTEN to the alert store: the daily digest should
+    # show it, the pager should not fire for it.
+    try:
+        for s in silent:
+            raise_alert("heartbeat", f"SILENT_{s['step']}", market=s["market"],
+                        severity="warn" if (hb_paused and s["step"] in CLOUD_ONLY) else "page",
+                        message=(f"{s['step']}/{s['market']} "
+                                 + ("never reported" if s["missing"]
+                                    else f"silent {s['age_h']}h")),
+                        context=s)
+        if problems:
+            raise_alert("freshness", "CHECK_FAILED",
+                        message="; ".join(problems)[:400],
+                        context={"n": len(problems)})
+        else:
+            resolve_alert("freshness", "CHECK_FAILED")
+        heartbeat("freshness", "-", rows=len(problems),
+                  note="clean" if not problems else "problems recorded")
+    except Exception as e:
+        print(f"  (alert store unavailable: {e})")
 
     if problems:
         print("\nFRESHNESS CHECK FAILED:")

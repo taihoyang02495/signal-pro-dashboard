@@ -33,6 +33,12 @@ jobs:
       # rule returns by itself, remembered or not. US/KR/TW snapshots and
       # daily_bars still page normally.
       FRESHNESS_KR_ALT_PAUSED_UNTIL: '2026-10-02'
+      # The same self-expiring pause for the heartbeat rules of steps that only
+      # run inside the cloud collect jobs — xsection (which writes daily_bars)
+      # and kr_altdata. They appear in the digest as warnings and do not fail
+      # the check until the quota resets. Local collect, freshness and the data
+      # rules page normally.
+      FRESHNESS_HEARTBEAT_PAUSED_UNTIL: '2026-10-02'
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
       - uses: actions/checkout@v4
