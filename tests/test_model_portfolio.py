@@ -1,0 +1,204 @@
+"""
+Tests for scripts/model_portfolio.py — the Phase 1 book of flip_book_v2_prereg.md.
+
+Against SQLite with injected prices, so nothing here touches the live database
+or the network.
+
+The invariant worth defending is the one that makes the forward record worth
+having: **an order is written before its fill price exists.** A book that
+decides and fills in one step can drift into hindsight, and no one reading the
+table afterwards can tell. Everything else here is the registered rule set:
+exit on the published state, exit what the system stops covering, respect
+capacity, and never fill a locked bar.
+"""
+
+import os
+import sqlite3
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "research", "harness"))
+
+import importlib.util as _ilu  # noqa: E402
+
+_spec = _ilu.spec_from_file_location(
+    "model_portfolio",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "scripts", "model_portfolio.py"))
+MP = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(MP)
+
+
+class _Res:
+    def __init__(self, rows):
+        self.rows = rows
+
+
+def _sqlite(db):
+    def run(sql, args=None):
+        con = sqlite3.connect(db)
+        try:
+            cur = con.execute(sql, args or [])
+            rows = cur.fetchall() if cur.description else []
+            con.commit()
+            return _Res(rows)
+        finally:
+            con.close()
+    return run
+
+
+PRICES = {}          # (ticker, date) -> (open, close)
+
+
+def _setup(snapshots=(), flips=()):
+    """snapshots: (date, ticker, signal); flips: (date, ticker)"""
+    db = os.path.join(tempfile.mkdtemp(), "mp.db")
+    MP.execute = _sqlite(db)
+    MP.open_and_close = lambda t, d: PRICES.get((t, d), (float("nan"), float("nan")))
+    MP.execute("CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, signal TEXT)")
+    MP.execute("CREATE TABLE inflection_events (date TEXT, ticker TEXT, market TEXT, to_signal TEXT)")
+    for d, t, s in snapshots:
+        MP.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", [d, t, "US", s])
+    for d, t in flips:
+        MP.execute("INSERT INTO inflection_events VALUES (?,?,?,?)", [d, t, "US", "BUY"])
+    # point the alert store at the same file: the heartbeat path is part of what
+    # is under test, and it must not reach the network from a test
+    import lib.alerts as A
+    A.execute = _sqlite(db)
+    A.notify = lambda *a, **k: None
+    MP.ensure_tables()
+    return db
+
+
+def _orders():
+    return MP.execute("SELECT ticker, side, decided_date, effective_date, status, fill_px "
+                      "FROM mp_orders ORDER BY id").rows
+
+
+LONG, FLAT = "BUY (in position)", "SELL (no position)"
+
+
+def test_order_is_written_before_its_fill_price_exists():
+    """The no-hindsight invariant, stated as a test.
+
+    On the day a flip is published the book may only record intent: the
+    registered fill is the next session's open, which has not happened. If this
+    ever fills same-session, the forward record stops being a forward record.
+    """
+    PRICES.clear()
+    _setup(snapshots=[("2026-09-25", "AAA", LONG)], flips=[("2026-09-25", "AAA")])
+    MP.run("US")
+    rows = _orders()
+    assert len(rows) == 1, f"expected one order, got {rows}"
+    tk, side, decided, eff, status, px = rows[0]
+    assert (side, decided, status) == ("BUY", "2026-09-25", "pending"), rows[0]
+    assert eff is None, "an order decided today cannot yet name a session to fill in"
+    assert px is None, "no fill price may exist on the decision day"
+    assert not MP.execute("SELECT 1 FROM mp_positions").rows, "nothing may be held yet"
+    print("  ok    a decision day writes intent only: no effective date, no fill, no position")
+
+
+def test_fills_at_the_next_session_open():
+    PRICES.clear()
+    PRICES[("AAA", "2026-09-28")] = (100.0, 110.0)
+    _setup(snapshots=[("2026-09-25", "AAA", LONG), ("2026-09-28", "AAA", LONG)],
+           flips=[("2026-09-25", "AAA")])
+    MP.run("US")          # decides on the 25th
+    MP.run("US")          # the 28th is now the latest session: arm + fill
+    tk, side, decided, eff, status, px = _orders()[0]
+    assert status == "filled" and eff == "2026-09-28", _orders()[0]
+    assert abs(px - 100.0 * (1 + MP.EC.HALF_SPREAD["US"])) < 1e-6, f"fill {px} is not the open + slippage"
+    pos = MP.execute("SELECT ticker, entry_date FROM mp_positions").rows
+    assert pos == [("AAA", "2026-09-28")], pos
+    print("  ok    fills at the next session's open, paying slippage")
+
+
+def test_exit_follows_the_published_state_not_a_flip_event():
+    """v1's defect: only 131 of 372 US entries ever got an opposite flip event.
+
+    81 of the rest were sitting in a published SELL state the whole time,
+    because a transition is only recorded when the collector sees two
+    consecutive sessions. The state is the truth; the event is a notification.
+    """
+    PRICES.clear()
+    PRICES[("AAA", "2026-09-28")] = (100.0, 110.0)
+    PRICES[("AAA", "2026-09-29")] = (108.0, 108.0)
+    _setup(snapshots=[("2026-09-25", "AAA", LONG), ("2026-09-28", "AAA", LONG),
+                      ("2026-09-29", "AAA", FLAT)],          # state flips, NO event row
+           flips=[("2026-09-25", "AAA")])
+    MP.run("US"); MP.run("US")
+    assert MP.execute("SELECT 1 FROM mp_positions").rows, "should be holding after the fill"
+    MP.run("US")          # the 29th: state is no longer long
+    sells = [r for r in _orders() if r[1] == "SELL"]
+    assert sells and sells[0][2] == "2026-09-29", f"expected a SELL decided on the 29th, got {_orders()}"
+    print("  ok    exits on the published state, with no flip event anywhere")
+
+
+def test_exit_when_the_system_stops_covering_the_name():
+    """81 US names left the tracked universe mid-position, median 49 days in.
+
+    A signal that is no longer published cannot be held on.
+    """
+    PRICES.clear()
+    PRICES[("AAA", "2026-09-28")] = (100.0, 110.0)
+    snaps = [("2026-09-25", "AAA", LONG), ("2026-09-28", "AAA", LONG)]
+    # AAA disappears; five later sessions exist, carried by another name
+    for d in ("2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02", "2026-10-05"):
+        snaps.append((d, "BBB", FLAT))
+    _setup(snapshots=snaps, flips=[("2026-09-25", "AAA")])
+    MP.run("US"); MP.run("US")
+    MP.run("US")
+    sells = [r for r in _orders() if r[1] == "SELL"]
+    assert sells, f"a name uncovered for {MP.COVERAGE_GAP} sessions must be exited: {_orders()}"
+    assert "coverage gap" in MP.execute(
+        "SELECT reason FROM mp_orders WHERE side='SELL'").rows[0][0]
+    print("  ok    exits a name the system stopped covering")
+
+
+def test_capacity_binds_and_the_tiebreak_is_reproducible():
+    PRICES.clear()
+    names = [f"T{i:03d}" for i in range(MP.N_SLOTS + 15)]
+    snaps = [("2026-09-25", t, LONG) for t in names]
+    _setup(snapshots=snaps, flips=[("2026-09-25", t) for t in names])
+    MP.run("US")
+    first = [r[0] for r in _orders()]
+    assert len(first) == MP.N_SLOTS, f"took {len(first)}, capacity is {MP.N_SLOTS}"
+
+    PRICES.clear()
+    _setup(snapshots=snaps, flips=[("2026-09-25", t) for t in names])
+    MP.run("US")
+    second = [r[0] for r in _orders()]
+    assert first == second, "the seeded tiebreak must be reproducible run to run"
+    print(f"  ok    capacity {MP.N_SLOTS} binds, and the random tiebreak repeats exactly")
+
+
+def test_a_locked_bar_is_not_a_fill():
+    PRICES.clear()
+    PRICES[("AAA", "2026-09-28")] = (float("nan"), 110.0)   # limit-locked open
+    _setup(snapshots=[("2026-09-25", "AAA", LONG), ("2026-09-28", "AAA", LONG)],
+           flips=[("2026-09-25", "AAA")])
+    MP.run("US"); MP.run("US")
+    status = _orders()[0][4]
+    assert status == "expired", f"a locked bar must expire the order, got {status}"
+    assert not MP.execute("SELECT 1 FROM mp_positions").rows, "nothing may be held"
+    print("  ok    an unfillable open expires the order instead of inventing a price")
+
+
+def main():
+    tests = [test_order_is_written_before_its_fill_price_exists,
+             test_fills_at_the_next_session_open,
+             test_exit_follows_the_published_state_not_a_flip_event,
+             test_exit_when_the_system_stops_covering_the_name,
+             test_capacity_binds_and_the_tiebreak_is_reproducible,
+             test_a_locked_bar_is_not_a_fill]
+    print("model portfolio:")
+    for t in tests:
+        t()
+    print(f"\nALL {len(tests)} MODEL-PORTFOLIO TESTS PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""
+model_portfolio.py — the mechanical book of research/results/flip_book_v2_prereg.md.
+
+Phase 1 of that registration: the forward record. It takes every published BUY
+flip, holds while the published state stays long, and is judged once at 6 months
+or 150 flips per market. Nothing here is discretionary.
+
+Why it is split into orders and fills
+-------------------------------------
+The collector runs after the close, and the registered fill is the NEXT
+session's open — a price that does not exist yet when the decision is made. So
+each run does three things in this order:
+
+  1. FILL   any pending order whose effective session has opened, at that open
+  2. MARK   the book to the latest close
+  3. DECIDE from the latest published state, writing new PENDING orders
+
+An order is therefore written to the ledger before its fill price is knowable.
+That ordering is the whole point: a book that decided and filled in one step
+could quietly drift into hindsight, and nobody reading the table afterwards
+could tell.
+
+Rules (locked in the pre-registration, not here):
+  entry     BUY flip -> next session open
+  exit      published state no longer long; 5 sessions with no snapshot; delisting
+  capacity  60 slots per market, size NAV/60, random-seed tiebreak
+  costs     exec_costs (commission + per-market tax + slippage)
+
+  python3 scripts/model_portfolio.py --market US
+  python3 scripts/model_portfolio.py --market US --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import warnings
+from datetime import datetime, timezone
+
+warnings.filterwarnings("ignore")
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "research", "harness"))
+
+import numpy as np  # noqa: E402
+
+from lib.turso_db import execute  # noqa: E402
+from lib.signal_pro import ENGINE_VERSION  # noqa: E402
+import exec_costs as EC  # noqa: E402
+
+N_SLOTS = 60                 # the measured p95 of concurrent demand
+COVERAGE_GAP = 5             # sessions without a snapshot before forced exit
+SEED = 20260925              # tiebreak seed, fixed at Phase 1 start
+# Phase 1 of the registration is the FORWARD record on v2-engine flips. Flips
+# published before this date came out of the v1 engine (cutover 2026-09-23,
+# engine_v1_v2.md) and belong to the Phase 0 population, which cannot pass the
+# gate. The book ignores them rather than quietly mixing two bases.
+PHASE1_START = "2026-09-25"
+START_NAV_USD = EC.CAPITAL_USD
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def ensure_tables() -> None:
+    execute("""
+        CREATE TABLE IF NOT EXISTS mp_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market TEXT NOT NULL, ticker TEXT NOT NULL, side TEXT NOT NULL,
+            decided_date TEXT NOT NULL,      -- session whose close produced it
+            effective_date TEXT,             -- session it may fill at the open
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            filled_date TEXT, fill_px REAL, shares REAL, notional_local REAL,
+            engine_version TEXT, created_at TEXT NOT NULL,
+            UNIQUE(market, ticker, side, decided_date))
+    """)
+    execute("""
+        CREATE TABLE IF NOT EXISTS mp_positions (
+            market TEXT NOT NULL, ticker TEXT NOT NULL,
+            shares REAL NOT NULL, entry_px REAL NOT NULL, entry_date TEXT NOT NULL,
+            notional_local REAL, last_seen_date TEXT,
+            engine_version TEXT,
+            UNIQUE(market, ticker))
+    """)
+    execute("""
+        CREATE TABLE IF NOT EXISTS mp_cursor (
+            market TEXT NOT NULL, last_decided_date TEXT,
+            UNIQUE(market))
+    """)
+    execute("""
+        CREATE TABLE IF NOT EXISTS mp_nav (
+            market TEXT NOT NULL, date TEXT NOT NULL,
+            nav_local REAL NOT NULL, cash_local REAL NOT NULL,
+            n_positions INTEGER NOT NULL, invested_frac REAL,
+            engine_version TEXT, created_at TEXT NOT NULL,
+            UNIQUE(market, date))
+    """)
+
+
+# ── state ────────────────────────────────────────────────────────────────────
+
+def book(market: str) -> tuple[dict, float]:
+    r = execute("SELECT ticker, shares, entry_px, entry_date, notional_local, last_seen_date "
+                "FROM mp_positions WHERE market=?", [market])
+    pos = {row[0]: dict(zip(["ticker", "shares", "entry_px", "entry_date",
+                             "notional_local", "last_seen_date"], row)) for row in r.rows}
+    r = execute("SELECT cash_local FROM mp_nav WHERE market=? ORDER BY date DESC LIMIT 1", [market])
+    cash = float(r.rows[0][0]) if r.rows else START_NAV_USD / EC.FX_TO_USD[market]
+    return pos, cash
+
+
+def sessions(market: str, limit: int = 40) -> list[str]:
+    """Recent sessions, newest first, as the collector saw them."""
+    r = execute("SELECT DISTINCT date FROM daily_snapshots WHERE market=? "
+                "ORDER BY date DESC LIMIT ?", [market, limit])
+    return [row[0] for row in r.rows]
+
+
+def states(market: str, date: str) -> dict:
+    r = execute("SELECT ticker, signal FROM daily_snapshots WHERE market=? AND date=?",
+                [market, date])
+    return {row[0]: row[1] for row in r.rows}
+
+
+def is_long(signal: str | None) -> bool:
+    s = (signal or "").lower()
+    if "in position" in s:
+        return True
+    if "no position" in s:
+        return False
+    return s.startswith("buy")
+
+
+def buy_flips(market: str, date: str) -> list[str]:
+    r = execute("SELECT ticker FROM inflection_events WHERE market=? AND date=? "
+                "AND to_signal LIKE 'BUY%'", [market, date])
+    return [row[0] for row in r.rows]
+
+
+# ── prices ───────────────────────────────────────────────────────────────────
+
+def open_and_close(ticker: str, date: str) -> tuple[float, float]:
+    """(open, close) for `date`, or (nan, nan). Refuses a locked or corrupt bar."""
+    import yfinance as yf
+    import pandas as pd
+    try:
+        d = pd.Timestamp(date)
+        df = yf.Ticker(ticker).history(start=(d - pd.Timedelta(days=7)).strftime("%Y-%m-%d"),
+                                       end=(d + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                                       auto_adjust=True)
+        if df is None or not len(df):
+            return np.nan, np.nan
+        df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+        if d not in df.index:
+            return np.nan, np.nan
+        row = df.loc[d]
+        o, h, l, c = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
+        if not np.isfinite(o) or o <= 0 or h == l:      # locked / no-trade bar
+            return np.nan, c if np.isfinite(c) else np.nan
+        return o, c
+    except Exception:
+        return np.nan, np.nan
+
+
+# ── the daily loop ───────────────────────────────────────────────────────────
+
+def fill_pending(market: str, latest: str, pos: dict, cash: float, dry: bool) -> tuple[dict, float, list]:
+    r = execute("SELECT id, ticker, side, effective_date, reason FROM mp_orders "
+                "WHERE market=? AND status='pending' ORDER BY id", [market])
+    log = []
+    for oid, ticker, side, eff, reason in r.rows:
+        if eff is None or eff > latest:
+            continue                       # its session has not opened yet
+        px, _ = open_and_close(ticker, eff)
+        if not np.isfinite(px):
+            if not dry:
+                execute("UPDATE mp_orders SET status='expired', filled_date=? WHERE id=?",
+                        [latest, oid])
+            log.append(f"expired {side} {ticker} ({eff}: no fillable open)")
+            continue
+        c = EC.per_side_commission(market)
+        if side == "BUY":
+            nav = cash + sum(p["shares"] * p.get("mark", p["entry_px"]) for p in pos.values())
+            slot = nav / N_SLOTS
+            slip = EC.HALF_SPREAD[market]          # conservative default
+            fill = EC.entry_fill(px, slip)
+            shares = slot / (fill * (1 + c))
+            if slot > cash:
+                if not dry:
+                    execute("UPDATE mp_orders SET status='expired', filled_date=? WHERE id=?",
+                            [latest, oid])
+                log.append(f"expired BUY {ticker} (cash short)")
+                continue
+            cash -= shares * fill * (1 + c)
+            pos[ticker] = dict(ticker=ticker, shares=shares, entry_px=fill,
+                               entry_date=eff, notional_local=slot, last_seen_date=eff)
+            if not dry:
+                execute("""INSERT OR REPLACE INTO mp_positions
+                           (market,ticker,shares,entry_px,entry_date,notional_local,
+                            last_seen_date,engine_version) VALUES (?,?,?,?,?,?,?,?)""",
+                        [market, ticker, shares, fill, eff, slot, eff, ENGINE_VERSION])
+        else:
+            p = pos.pop(ticker, None)
+            if p is None:
+                if not dry:
+                    execute("UPDATE mp_orders SET status='expired' WHERE id=?", [oid])
+                continue
+            slip = EC.HALF_SPREAD[market]
+            fill = EC.exit_fill(px, slip)
+            cash += p["shares"] * fill * (1 - c)
+            shares = p["shares"]
+            if not dry:
+                execute("DELETE FROM mp_positions WHERE market=? AND ticker=?", [market, ticker])
+        if not dry:
+            execute("""UPDATE mp_orders SET status='filled', filled_date=?, fill_px=?,
+                       shares=? WHERE id=?""", [eff, fill, shares, oid])
+        log.append(f"filled {side} {ticker} @ {fill:.2f} ({eff}, {reason})")
+    return pos, cash, log
+
+
+def _cursor(market: str) -> str | None:
+    r = execute("SELECT last_decided_date FROM mp_cursor WHERE market=?", [market])
+    return r.rows[0][0] if r.rows else None
+
+
+def undecided_sessions(market: str, sess: list[str]) -> list[str]:
+    """Every session after the last one we decided on, oldest first.
+
+    Not just the newest: if this does not run for a day — a sleeping Mac, a
+    weekend, a failed job — the flips published in between must still be acted
+    on rather than silently skipped. Skipping them quietly is the failure mode
+    this whole program keeps rediscovering.
+    """
+    last = _cursor(market)
+    todo = [d for d in sess if last is None or d > last]
+    return sorted(todo)[-10:]          # a bounded catch-up, oldest first
+
+
+def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> list:
+    """Write pending orders from the published state. No prices involved."""
+    st = states(market, latest)
+    log = []
+
+    for ticker, p in list(pos.items()):
+        sig = st.get(ticker)
+        reason = None
+        if sig is not None and not is_long(sig):
+            reason = "state not long"
+        elif sig is None:
+            # how many consecutive recent sessions lacked a snapshot?
+            gap = 0
+            for d in sess:                      # newest first
+                if ticker in states(market, d):
+                    break
+                gap += 1
+            if gap >= COVERAGE_GAP:
+                reason = f"coverage gap {gap} sessions"
+        if reason and not _has_pending(market, ticker, "SELL"):
+            if not dry:
+                _order(market, ticker, "SELL", latest, reason)
+            log.append(f"SELL {ticker} ({reason})")
+
+    for day in undecided_sessions(market, sess):
+        if day < PHASE1_START:
+            if not dry:
+                execute("INSERT INTO mp_cursor (market,last_decided_date) VALUES (?,?) "
+                        "ON CONFLICT(market) DO UPDATE SET last_decided_date=excluded.last_decided_date",
+                        [market, day])
+            continue
+        free = N_SLOTS - len(pos) - _pending_count(market, "BUY")
+        cands = [t for t in buy_flips(market, day)
+                 if t not in pos and not _has_pending(market, t, "BUY")]
+        if len(cands) > max(free, 0):
+            rng = np.random.default_rng(SEED + int(day.replace("-", "")))
+            cands = list(rng.permutation(cands))[:max(free, 0)]   # exogenous tiebreak
+            log.append(f"{day}: capacity {N_SLOTS} binds, {len(cands)} flips taken at random")
+        for t in cands[:max(free, 0)]:
+            if not dry:
+                _order(market, t, "BUY", day, "BUY flip")
+            log.append(f"BUY {t} (flip {day})")
+        if not dry:
+            execute("INSERT INTO mp_cursor (market,last_decided_date) VALUES (?,?) "
+                    "ON CONFLICT(market) DO UPDATE SET last_decided_date=excluded.last_decided_date",
+                    [market, day])
+    return log
+
+
+def _order(market: str, ticker: str, side: str, decided: str, reason: str) -> None:
+    execute("""INSERT OR IGNORE INTO mp_orders
+               (market,ticker,side,decided_date,effective_date,reason,status,
+                engine_version,created_at)
+               VALUES (?,?,?,?,NULL,?, 'pending', ?, ?)""",
+            [market, ticker, side, decided, reason, ENGINE_VERSION, _now()])
+
+
+def _has_pending(market: str, ticker: str, side: str) -> bool:
+    r = execute("SELECT 1 FROM mp_orders WHERE market=? AND ticker=? AND side=? "
+                "AND status='pending' LIMIT 1", [market, ticker, side])
+    return bool(r.rows)
+
+
+def _pending_count(market: str, side: str) -> int:
+    r = execute("SELECT COUNT(*) FROM mp_orders WHERE market=? AND side=? AND status='pending'",
+                [market, side])
+    return int(r.rows[0][0]) if r.rows else 0
+
+
+def arm_orders(market: str, latest: str, dry: bool) -> int:
+    """Give every pending order an effective date: the session after it was decided.
+
+    Done as its own step so the effective date is written once, from the
+    calendar, and never inferred at fill time.
+    """
+    r = execute("SELECT id, decided_date FROM mp_orders WHERE market=? AND status='pending' "
+                "AND effective_date IS NULL", [market])
+    n = 0
+    for oid, decided in r.rows:
+        if decided >= latest:
+            continue                      # the next session has not happened yet
+        nxt = execute("SELECT MIN(date) FROM daily_snapshots WHERE market=? AND date>?",
+                      [market, decided]).rows[0][0]
+        if nxt and not dry:
+            execute("UPDATE mp_orders SET effective_date=? WHERE id=?", [nxt, oid])
+            n += 1
+    return n
+
+
+def mark(market: str, latest: str, pos: dict, cash: float, dry: bool) -> float:
+    mtm = 0.0
+    for ticker, p in pos.items():
+        _, c = open_and_close(ticker, latest)
+        px = c if np.isfinite(c) else p["entry_px"]
+        p["mark"] = px
+        mtm += p["shares"] * px
+    nav = cash + mtm
+    if not dry:
+        execute("""INSERT OR REPLACE INTO mp_nav
+                   (market,date,nav_local,cash_local,n_positions,invested_frac,
+                    engine_version,created_at) VALUES (?,?,?,?,?,?,?,?)""",
+                [market, latest, nav, cash, len(pos),
+                 (mtm / nav if nav else 0.0), ENGINE_VERSION, _now()])
+    return nav
+
+
+def run(market: str, dry: bool = False) -> int:
+    ensure_tables()
+    sess = sessions(market)
+    if not sess:
+        print(f"[{market}] no sessions in daily_snapshots — nothing to do")
+        return 1
+    latest = sess[0]
+    pos, cash = book(market)
+    print(f"[{market}] latest session {latest}, {len(pos)} positions, cash {cash:,.0f}")
+
+    armed = arm_orders(market, latest, dry)
+    pos, cash, fills = fill_pending(market, latest, pos, cash, dry)
+    nav = mark(market, latest, pos, cash, dry)
+    decisions = decide(market, latest, sess, pos, dry)
+
+    for line in fills + decisions:
+        print(f"  {line}")
+    print(f"[{market}] armed {armed}, filled {len(fills)}, decided {len(decisions)}, "
+          f"NAV {nav:,.0f} ({len(pos)} positions)")
+
+    if not dry:
+        try:
+            from lib.alerts import ensure_tables as ea, heartbeat
+            ea(); heartbeat("flip_book", market, rows=len(pos),
+                            note=f"NAV {nav:,.0f}, {len(fills)} fills")
+        except Exception as e:
+            print(f"  heartbeat failed: {e}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--market", required=True, choices=["US", "KR", "TW"])
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    return run(args.market, dry=args.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
