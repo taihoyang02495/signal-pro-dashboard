@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lib.alerts import EXPECTED, ensure_tables, heartbeats, open_alerts  # noqa: E402
+from lib.rewrite_guard import recent as recent_rewrites  # noqa: E402
 from lib.turso_db import execute  # noqa: E402
 
 MARKETS = ("US", "KR", "TW")
@@ -68,8 +69,13 @@ def collect(now: datetime | None = None) -> dict:
                 "WHERE resolved_at IS NOT NULL AND resolved_at >= ?", [since])
     resolved = [dict(zip(["source", "code", "market", "at"], row)) for row in r.rows]
 
+    try:
+        rewrites = recent_rewrites(24)
+    except Exception:
+        rewrites = []
     return dict(generated_at=now.strftime("%Y-%m-%d %H:%M UTC"), alerts=alerts,
-                steps=steps, data=data, opened_24h=opened, resolved_24h=resolved)
+                steps=steps, data=data, opened_24h=opened, resolved_24h=resolved,
+                rewrites_24h=rewrites)
 
 
 def render(d: dict) -> str:
@@ -108,6 +114,16 @@ def render(d: dict) -> str:
         out.append(f"KNOWN / PAUSED ({len(warns)}) — reported, not paging")
         for a in warns:
             out.append(f"  {a['source']}/{a['code']} [{a['market']}] since {a['opened_at']}")
+
+    rw = d.get("rewrites_24h") or []
+    past = [r for r in rw if (r.get("n_past") or 0) > 0]
+    if rw:
+        out.append("")
+        out.append(f"STORED VALUES CHANGED ({len(rw)} groups"
+                   + (f", {len(past)} on a PAST session)" if past else ")"))
+        for r in rw[:8]:
+            tag = "  PAST" if (r.get("n_past") or 0) > 0 else ""
+            out.append(f"  {r['date']} {r['market']} {r['field']}: {r['n']} values{tag}")
 
     out.append("")
     out.append(f"LAST 24H  opened {len(d['opened_24h'])}, resolved {len(d['resolved_24h'])}")

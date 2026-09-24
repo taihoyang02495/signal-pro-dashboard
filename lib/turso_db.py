@@ -651,6 +651,10 @@ def init_db():
         # to 'v1' so every existing row keeps its correct provenance.
         "ALTER TABLE daily_snapshots ADD COLUMN engine_version TEXT DEFAULT 'v1'",
         "ALTER TABLE strategy_results ADD COLUMN engine_version TEXT DEFAULT 'v1'",
+        # A flip carries the engine's best_strategy and score, so it changes
+        # meaning at the cutover exactly as a snapshot does. The model portfolio
+        # reads this table, and Phase 1 must not blend two bases.
+        "ALTER TABLE inflection_events ADD COLUMN engine_version TEXT DEFAULT 'v1'",
     ]:
         try:
             execute(_alter)
@@ -1039,8 +1043,9 @@ def build_snapshot_multi(data_list):
 
 
 _INFL_COLS = ("date, ticker, market, company_name, from_signal, to_signal, "
-              "close_price, best_strategy, score, rsi, adx, macd, collected_at")
-_INFL_ONE = "(?,?,?,?,?,?, ?,?,?,?,?,?,?)"
+              "close_price, best_strategy, score, rsi, adx, macd, collected_at, "
+              "engine_version")
+_INFL_ONE = "(?,?,?,?,?,?, ?,?,?,?,?,?,?,?)"
 
 
 def _inflection_args(data):
@@ -1054,6 +1059,9 @@ def _inflection_args(data):
         _sanitize(data.get("rsi")), _sanitize(data.get("adx")),
         _sanitize(data.get("macd")),
         _sanitize(data.get("collected_at", _now_iso())),
+        # NULL when the writer does not state it, for the same reason snapshots
+        # do: an unstated version is honest, a claimed 'v1' on a v2 row is not.
+        _sanitize(data.get("engine_version")),
     ]
 
 

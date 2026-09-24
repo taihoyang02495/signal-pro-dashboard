@@ -539,6 +539,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                     infl["market"] = market
                     infl["company_name"] = company_name
                     infl["collected_at"] = now_iso
+                    infl["engine_version"] = ENGINE_VERSION
 
                 # Accumulate raw data (no SQL building yet)
                 all_snapshots.append(snapshot)
@@ -578,6 +579,27 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         log.info(f"[{market}] Flushing {len(all_stmts)} DB statements "
                  f"({len(all_snapshots)} snaps, {len(all_strategy_items)} strats, "
                  f"{len(all_inflections)} infls)...")
+        # Re-collecting today's session is ordinary. Re-writing a PAST one is
+        # not, and it has already happened unnoticed: a re-run on 2026-09-24
+        # replaced the 09-21 rows, struck under engine v1, with v2 values.
+        try:
+            from lib.rewrite_guard import check_snapshots
+            diffs = check_snapshots(market, all_snapshots, trading_date)
+            past = [d for d in diffs if d["is_past"]]
+            if past:
+                dates = sorted({d["date"] for d in past})
+                raise_alert("data", "PAST_REWRITE", market=market,
+                            message=(f"{market}: {len(past)} stored values on "
+                                     f"{', '.join(dates)} differ from what is about to "
+                                     f"be written (e.g. {past[0]['ticker']}."
+                                     f"{past[0]['field']}: {past[0]['old']} -> {past[0]['new']})"),
+                            context={"dates": dates, "n": len(past)})
+            elif diffs:
+                log.info(f"[{market}] {len(diffs)} values change for the current "
+                         f"session {trading_date} (a re-collection, not a rewrite)")
+        except Exception as _e:
+            log.warning(f"[{market}] rewrite guard failed: {_e}")
+
         t_flush = time.time()
         execute_batch(all_stmts)
         log.info(f"[{market}] DB flush complete in {time.time()-t_flush:.1f}s")
@@ -611,6 +633,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                         infl["market"] = market
                         infl["company_name"] = company_name
                         infl["collected_at"] = now_iso
+                        infl["engine_version"] = ENGINE_VERSION
                     retry_snaps.append(snapshot)
                     if strategy_rows:
                         retry_strat_items.append(
