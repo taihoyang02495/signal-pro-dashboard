@@ -47,6 +47,13 @@ jobs:
         run: pip install numpy pandas ta yfinance matplotlib seaborn scipy
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
+      - name: Run engine invariants (and prove they bite on v1)
+        # Semantic invariants, not pinned outputs: the three defects fixed in
+        # #28 all survived a green suite. Each invariant is re-run against
+        # ENGINE_VERSION=v1 — the defect preserved in code — and the step fails
+        # if an invariant passes there too, i.e. if it cannot detect what it
+        # claims to guard.
+        run: python tests/test_engine_invariants.py
       - name: Run digest signal-stats regression test
         run: python tests/test_digest_signal_stats.py
       - name: Run performance-tracker regression test (reproduces PA baseline)
