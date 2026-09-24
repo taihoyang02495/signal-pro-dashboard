@@ -36,8 +36,13 @@ jobs:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+      # TEMPORARY, with the self-hosted runner above: actions/setup-python's
+      # macOS installer writes to /Users/runner/hostedtoolcache, a path that
+      # only exists on GitHub's own images — on this Mac it dies with
+      # "mkdir: /Users/runner: Permission denied" (runs 35947675765,
+      # 35947759453), and AGENT_TOOLSDIRECTORY does not redirect it.
+      # freshness_check.py imports nothing outside the standard library, so the
+      # system python3 runs it unchanged; verified on 3.9.6 and on CI's 3.11.
+      # RESTORE the setup-python step together with runs-on: ubuntu-latest.
       - name: Check data freshness (fails if any market stale/thin)
-        run: python scripts/freshness_check.py
+        run: python3 scripts/freshness_check.py
