@@ -104,3 +104,56 @@ whichever comes later**, under one engine version.
 
 Amendments to this file are recorded with a date and a reason, before the run
 they affect — never after seeing its output.
+
+---
+
+## Amendment A1 — 2026-09-24, recorded during implementation
+
+Three changes, all made **after a preliminary US run had been executed and its
+numbers seen** (model +7.13 %, unmatched random control +24.68 %). That run is
+void and is reported nowhere; it is disclosed here because a rule that changes
+after a result is seen is worthless unless the sequence is on the record.
+
+1. **Execution moved to the next session.** The registered rule always said the
+   next open; the first implementation filled at the *signal session's* own
+   open, which is a one-day look-ahead — the flip is struck on that session's
+   close. A defect against the registered rule, not a change to it.
+
+2. **The RANDOM control is now size-matched.** Drawing from the whole eligible
+   universe while slot contention fills largest-cap-first handed the control a
+   mega-cap book, against a model holding the largest *among flippers*. In a
+   mega-cap-led tape that difference alone decides the comparison. Each flip's
+   replacement is now drawn from the same market-cap decile on the same date, so
+   the arms differ in one thing only: which names flipped.
+
+3. **Holding periods are matched in sessions, not calendar days.** The control
+   placed its exits `h` calendar days after entry; when that day was a weekend
+   or a holiday the exit never executed, so the control silently became buy and
+   hold. It returned +21.7 % against the model's +5.7 % largely on that defect.
+
+## Amendment A2 — 2026-09-24, a measurement the registered design cannot make
+
+The 10-slot book rejects about 90 % of entries (US: 326 of 374 skipped for "no
+free slot"). What survives is chosen by the tiebreak — market cap — not by the
+signal, and the book ends up decided by the ten names it happens to hold at the
+end. Across five control seeds the same rules returned between +11 % and +36 %.
+The book is therefore a low-power instrument for the question "is a flip worth
+anything", however well it answers "what would this portfolio have earned".
+
+Added as **reported-only**, alongside the registered primary: the **per-flip net
+return** — every BUY flip entered at the next open, exited at the next open
+after its opposite flip, one slot notional, costs both sides — against the same
+size-matched random picks held for the same number of sessions. It uses every
+signal instead of the 8 % that fit, and it separates the signal from the
+portfolio rules. It does not replace G1; the verdict still runs off the
+registered book.
+
+## Amendment A3 — 2026-09-24, data provenance
+
+The first full run was executed on a corrupt price cache and is void.
+`yf.download()` shares state through yfinance's module-level cache, so fetching
+in a thread pool merged other tickers' columns into the saved frames: 219 of 676
+files carried `Open,Open,Open,…` and a `Close` belonging to whichever ticker won
+the race, and all three index files read back as the same series. Refetched with
+process isolation. `flip_book.prices()` now raises on a malformed file instead
+of skipping it, since every number in the bad run still looked plausible.
