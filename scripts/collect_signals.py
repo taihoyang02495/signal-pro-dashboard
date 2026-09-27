@@ -31,7 +31,7 @@ import argparse
 import time
 import logging
 import warnings
-from datetime import date, timedelta
+from datetime import date
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 warnings.filterwarnings("ignore")
@@ -63,8 +63,8 @@ from lib.batch_signal import (
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
 )
 from lib.universe_builder import get_universe
-from lib.digest_renderer import (
-    resolve_us_trading_day, resolve_kr_trading_day, resolve_tw_trading_day,
+from lib.collect_session import (
+    closed_session, collect_window, split_published, trim_to_session, is_for_session,
 )
 
 
@@ -389,8 +389,10 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     # pass tomorrow as `end`. Without this +1 day, every cron tagged snapshots
     # with yesterday's date and missed today's close, which produced empty
     # digests for "today" (Path I' Bug 3+4, fixed 2026-04-30).
-    end_date = (date.today() + timedelta(days=1)).strftime("%Y-%m-%d")
-    start_date = (date.today() - timedelta(days=int(years * 365.25))).strftime("%Y-%m-%d")
+    # The window used to be computed from the clock here — [today - years,
+    # today + 1) — so a session collected a day late got a window shifted by a
+    # day and different scores (the 2026-09-25 PAST_REWRITE). It is now anchored
+    # to the target session, below (lib/collect_session.py).
 
     processed = 0
     failed = 0
@@ -406,14 +408,23 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     # the same UTC day N saw those rows and skipped the legitimate trading-
     # day-N collection. Now we ask the gate "is there already a row for
     # THIS trading session?" — independent of when it was written.
-    if market == "US":
-        trading_date = resolve_us_trading_day(None)
-    elif market == "KR":
-        trading_date = resolve_kr_trading_day(None)
-    elif market == "TW":
-        trading_date = resolve_tw_trading_day(None)
-    else:
+    # The session this run is about: the most recent one that has CLOSED. Same
+    # answer as the old resolve_*_trading_day() for every scheduled run; a run
+    # made during market hours now targets yesterday instead of storing an
+    # intraday price as today's close.
+    try:
+        trading_date = closed_session(market)
+    except ValueError:
         trading_date = run_date  # fallback for unknown markets
+    target_session = trading_date
+    start_date, end_date = collect_window(target_session, years)
+    log.info(f"[{market}] Target session {target_session} (window {start_date} .. {end_date})")
+
+    # The full top-N, before the skip-gate shrinks `tickers`. The stale-row
+    # cleanup must use THIS list: given the shrunken one it deleted every row the
+    # skip-gate had skipped (US 2026-09-04, KR 08-14, US 07-02, KR 06-30 — each a
+    # run the day after a weekday exchange holiday).
+    universe = list(tickers)
 
     # ── Incremental: skip tickers already collected for this trading day (unless --force) ──
     skipped_count = 0
@@ -489,6 +500,17 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     ohlcv_cache = _bulk_download_ohlcv(tickers, start_date, end_date, logger=log)
     log.info(f"[{market}] OHLCV cache: {len(ohlcv_cache)}/{len(tickers)} tickers ready")
 
+    # Only tickers whose last complete bar IS the target session are written.
+    # Yahoo leaves the newest Close as NaN for hours after the close; dropna()
+    # then made yesterday the "latest" bar and the run re-wrote yesterday. Those
+    # tickers are pending — not written, not failed — and the next run retries.
+    ohlcv_cache = {t: trim_to_session(df, target_session) for t, df in ohlcv_cache.items()}
+    tickers, pending = split_published(ohlcv_cache, tickers, target_session)
+    if pending:
+        log.info(f"[{market}] {len(pending)} tickers have no complete bar for {target_session} "
+                 f"yet (Yahoo has not published the close) — left for the next run: "
+                 f"{', '.join(pending[:8])}{' ...' if len(pending) > 8 else ''}")
+
     # Phase 3: Process tickers in parallel
     # Workers return result dicts; main process inserts into Turso.
     log.info(f"[{market}] Starting parallel processing (workers={workers})...")
@@ -532,6 +554,14 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
 
                 # Success: unpack results
                 _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
+
+                if not is_for_session(snapshot, target_session):
+                    # e.g. the per-ticker fallback download found no bar for the
+                    # session: never write another day's row under this run
+                    pending.append(ticker)
+                    log.info(f"[{market}] [{i+1}/{len(tickers)}] {ticker} PENDING "
+                             f"(last bar {snapshot.get('date')}, want {target_session})")
+                    continue
 
                 company_name = _resolve_company_name(ticker)
                 snapshot["market"] = market
@@ -626,7 +656,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                 result_tuple = _process_one_ticker(
                     ticker, start_date, end_date, cash, lookback,
                     market_cap=mcap_dict.get(ticker))
-                if result_tuple[1] is not None:
+                if result_tuple[1] is not None and not is_for_session(result_tuple[1], target_session):
+                    pending.append(ticker)
+                    failed -= 1          # not a failure: the session's bar is not out yet
+                    update_failed_ticker_retry(run_date, market, ticker, False)
+                    log.info(f"[{market}] Retry PENDING: {ticker} (last bar "
+                             f"{result_tuple[1].get('date')}, want {target_session})")
+                elif result_tuple[1] is not None:
                     _, snapshot, inflection_list, strategy_rows, bh_row, trade_rows = result_tuple
                     company_name = _resolve_company_name(ticker)
                     snapshot["market"] = market
@@ -663,11 +699,13 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
                  f"{len(failed_list) - recovered} still failed")
 
     # Phase 5: Cleanup stale tickers from previous runs with different top-N
-    rs = execute(
-        "SELECT MAX(date) FROM daily_snapshots WHERE market = ?", [market])
-    trading_date = rs.rows[0][0] if rs.rows and rs.rows[0][0] else None
-    if trading_date:
-        stale = cleanup_stale_snapshots(trading_date, market, set(tickers))
+    # Only the session this run actually wrote, and only against the FULL
+    # top-N (`universe`). It used to take MAX(date) and the skip-gated
+    # `tickers`, so a partial re-run deleted every row it had skipped — and a
+    # run that wrote nothing could delete an earlier session's rows for tickers
+    # that have since left the top-N, rewriting history.
+    if processed > 0:
+        stale = cleanup_stale_snapshots(target_session, market, set(universe))
         if stale > 0:
             log.info(f"[{market}] Cleaned {stale} stale tickers from previous runs")
 
@@ -689,7 +727,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     # — that is exactly how the local collector reported success for weeks.
     # One reporter for every exit of this function (lib/collect_report.py).
     report_run(market, processed=processed, failed=failed, skipped=skipped_count,
-               inflections=inflection_count, session=trading_date)
+               inflections=inflection_count, session=target_session, pending=len(pending))
 
     if skipped_count:
         log.info(f"[{market}] Complete: {processed} processed, {skipped_count} skipped, "

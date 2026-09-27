@@ -137,6 +137,32 @@ def test_reporter_cannot_break_the_collector():
     print("  ok    a pager failure is logged, never raised")
 
 
+def test_unpublished_session_warns_not_pages():
+    """2026-09-25: Yahoo had no complete bar for the session yet. The run did its
+    job by writing nothing; that is a warning and a heartbeat, not a page."""
+    _setup()
+    out = CR.report_run("US", processed=0, pending=248, session="2026-09-24")
+    assert out == "pending", out
+    rows, note = _beat("US")
+    assert rows == 0 and "not published" in note and "248" in note, (rows, note)
+    assert _open("ZERO_PROCESSED", "US") == 0, "waiting for Yahoo is not a failure"
+    sev = A.execute("SELECT severity FROM alerts WHERE code='UNPUBLISHED' AND market='US' "
+                    "AND resolved_at IS NULL").rows
+    assert sev == [("warn",)], sev
+    CR.report_run("US", processed=248, session="2026-09-24")          # the retry writes
+    assert _open("UNPUBLISHED", "US") == 0, "the run that writes the session clears it"
+    print("  ok    an unpublished session warns and beats; the writing retry clears it")
+
+
+def test_pending_does_not_mask_a_failure():
+    """Pending tickers plus failures and nothing written is still only a
+    warning — but a run with failures and NO pending tickers pages as before."""
+    _setup()
+    assert CR.report_run("KR", processed=0, failed=3, pending=147) == "pending"
+    assert CR.report_run("TW", processed=0, failed=100, pending=0) == "page"
+    print("  ok    pending only softens a run that was actually waiting on Yahoo")
+
+
 def main():
     tests = [test_noop_run_beats,
              test_noop_clears_silence_but_not_a_real_failure,
@@ -144,7 +170,9 @@ def main():
              test_nothing_stored_and_nothing_written_pages,
              test_empty_universe_pages,
              test_writing_run_beats_with_counts,
-             test_reporter_cannot_break_the_collector]
+             test_reporter_cannot_break_the_collector,
+             test_unpublished_session_warns_not_pages,
+             test_pending_does_not_mask_a_failure]
     print("collect report:")
     for t in tests:
         t()
