@@ -192,6 +192,35 @@ def test_only_gaps_inside_the_series():
     print("  ok    sessions before a market's first stored one are history, not gaps")
 
 
+def test_past_gap_takes_production_universe_around_it():
+    """A past gap is filled toward the tickers production stored either side of
+    it, not today's top-N (the US universe changed on 2026-09-21, #52). Rows
+    this tool filled earlier are not production's; tickers stored on the gap
+    that are outside that universe do not make it look complete."""
+    _fresh()
+    _store("2026-09-15", ["AAA", "BBB", "CCC", "OLD1", "OLD2"])
+    _store("2026-09-15", ["FILLED"])
+    T.execute(F.GAP_FILLS_DDL)
+    T.execute("INSERT INTO gap_fills VALUES ('US','2026-09-15','FILLED','x','v1','t')")
+    _store("2026-09-17", ["AAA", "BBB", "CCC", "NEW1"])
+    _store("2026-09-16", ["X0", "X1", "X2"])                        # rows an earlier fill wrote:
+    T.execute("INSERT INTO gap_fills VALUES ('US','2026-09-16','X0','x','v1','t'),"
+              "('US','2026-09-16','X1','x','v1','t'),('US','2026-09-16','X2','x','v1','t')")
+    everyone = ["AAA", "BBB", "CCC", "OLD1", "OLD2", "NEW1", "FILLED", "X0", "X1", "X2"]
+    stub, _ = _world({t: _frame("2026-09-18") for t in everyone})
+    F.fill("US", ["2026-09-16"], None, collector=stub)                # they do not make it complete
+    got = set(_rows("2026-09-16")) - {"X0", "X1", "X2"}
+    assert got == {"AAA", "BBB", "CCC"}, f"only names production held on both sides: {sorted(got)}"
+    # a complete session at a universe change is not a gap, nor is one that
+    # production wrote with a one-day different universe
+    _store("2026-09-18", ["AAA", "BBB", "CCC", "NEW1"])
+    _store("2026-09-21", ["AAA", "BBB", "NEW1", "NEW2"])
+    _store("2026-09-22", ["DDD", "EEE", "FFF", "GGG"])
+    _store("2026-09-23", ["AAA", "BBB", "NEW1", "NEW2", "NEW3"])
+    assert F.fill("US", ["2026-09-18", "2026-09-21", "2026-09-22"], None, collector=stub) == {}
+    print("  ok    a past gap gets the names production held on both sides of it, not today's")
+
+
 def test_session_is_struck_only_under_its_engine():
     _fresh()
     stub, _ = _world({t: _frame("2026-09-18") for t in UNIVERSE}, engine="v2")
@@ -256,6 +285,7 @@ def main():
              test_no_bar_on_the_session_is_not_written,
              test_closed_day_gets_no_rows,
              test_only_gaps_inside_the_series,
+             test_past_gap_takes_production_universe_around_it,
              test_session_is_struck_only_under_its_engine,
              test_only_inserts_leave_the_tool,
              test_plan_and_universe,
