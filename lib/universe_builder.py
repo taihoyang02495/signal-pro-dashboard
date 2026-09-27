@@ -27,6 +27,13 @@ CACHE_TTL_SECONDS = 24 * 60 * 60   # 24 hours
 CACHE_DIR = "/tmp/signal_pro_cache"
 THREAD_WORKERS = 50
 BUILD_TIMEOUT = 9.0                 # seconds — soft limit to stay within Vercel 10s
+# The collector is not under Vercel's limit and must not be: a timed-out build
+# keeps whatever resolved first — the mega caps at the head of US_SEED, then
+# names in alphabetical order — and the top N of that is not the top N. Until
+# 2026-09-21 about 82 of the US "top 250" were mid caps from A-D (AES, AIZ,
+# ALLE, AOS, APA, BEN ...) while DUK, EQIX, GM, MMM, MO, NEM ... were missing.
+COMPLETE_BUILD_TIMEOUT = 600.0
+COMPLETE_SHARE = 0.95               # resolved / seeds for a build to count as complete
 
 # ── In-memory cache ──
 _cache = {}  # {"US": {...}, "KR": {...}}
@@ -712,11 +719,12 @@ def _seeds_and_names_for_market(market):
     return list(US_SEED), dict(US_NAMES)
 
 
-def _build_universe(market):
+def _build_universe(market, timeout=BUILD_TIMEOUT):
     """
     Build sorted universe by fetching live market caps.
     Uses ThreadPoolExecutor for parallel fetching.
-    Has a soft timeout to stay within Vercel function limits.
+    Has a soft timeout (default: Vercel's function limit); a build that hits it
+    is partial — see COMPLETE_BUILD_TIMEOUT.
     """
     seeds, names_dict = _seeds_and_names_for_market(market)
 
@@ -743,14 +751,14 @@ def _build_universe(market):
                 failed.append(ticker)
 
             # Soft timeout: save what we have and stop
-            if time.time() - start_time > BUILD_TIMEOUT:
+            if time.time() - start_time > timeout:
                 # Cancel remaining futures
                 for f in futures:
                     f.cancel()
                 logger.warning(
                     "Universe build timed out after %.1fs, "
                     "resolved %d/%d tickers",
-                    BUILD_TIMEOUT, len(market_caps), len(seeds)
+                    timeout, len(market_caps), len(seeds)
                 )
                 break
 
@@ -780,6 +788,15 @@ def _build_universe(market):
 # ════════════════════════════════════════════════════════════════
 #  PUBLIC API
 # ════════════════════════════════════════════════════════════════
+
+def build_complete_universe(market, timeout=COMPLETE_BUILD_TIMEOUT):
+    """A fresh build for the collector: no in-memory or /tmp cache (a /tmp file
+    on the Mac can hold a partial Vercel-style build), no 9-second cut.
+    Adds "complete": resolved market caps for >= COMPLETE_SHARE of the seeds."""
+    entry = _build_universe(market.upper(), timeout=timeout)
+    entry["complete"] = entry["resolved_count"] >= COMPLETE_SHARE * max(entry["seed_count"], 1)
+    return entry
+
 
 def get_universe(market="US"):
     """
