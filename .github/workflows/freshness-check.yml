@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  issues: write     # scripts/alert_issue.py: one state issue, mailed by GitHub
 
 jobs:
   freshness:
@@ -52,3 +53,20 @@ jobs:
       # RESTORE the setup-python step together with runs-on: ubuntu-latest.
       - name: Check data freshness (fails if any market stale/thin)
         run: python3 scripts/freshness_check.py
+
+      # The state as one GitHub issue (scripts/alert_issue.py): body = current
+      # digest, edited silently; a comment — which GitHub mails — once a day
+      # (the 00:17 UTC run, 08:17 HKT) and whenever the set of open page
+      # alerts changes. It exists because the Claude-sent digest mail waits for
+      # a person to approve each send (the 09-26 one waited 31 hours); this
+      # needs no approval and no credential beyond the workflow's own token.
+      # Runs even when the check above failed; never fails the job itself.
+      - name: Post the pipeline state to its GitHub issue
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          daily=""
+          [ "$(date -u +%H)" = "00" ] && daily="--daily"
+          python3 scripts/alert_issue.py $daily
