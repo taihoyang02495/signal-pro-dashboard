@@ -45,7 +45,7 @@ def report_run(market: str, *, processed: int, failed: int = 0, skipped: int = 0
     try:
         ensure_tables()
         if processed > 0:
-            heartbeat("collect", market, rows=processed,
+            heartbeat("collect", market, rows=processed, session=session,
                       note=f"{failed} failed, {inflections} inflections"
                            + (f", {pending} pending{where}" if pending else ""))
             resolve_alert("collect", "ZERO_PROCESSED", market)
@@ -54,7 +54,7 @@ def report_run(market: str, *, processed: int, failed: int = 0, skipped: int = 0
         if skipped > 0:
             # Nothing new, but the session is already stored — a completed run.
             # ZERO_PROCESSED is left alone: only a run that writes may clear it.
-            heartbeat("collect", market, rows=0,
+            heartbeat("collect", market, rows=0, session=session,
                       note=f"no new session: {skipped} tickers already stored{where}"
                            + (f", {pending} pending" if pending else "")
                            + (f", {failed} failed" if failed else ""))
@@ -62,7 +62,7 @@ def report_run(market: str, *, processed: int, failed: int = 0, skipped: int = 0
         if pending > 0:
             # Yahoo has not published a complete bar for the session yet. The run
             # did its job by NOT back-dating yesterday; the next run retries.
-            heartbeat("collect", market, rows=0,
+            heartbeat("collect", market, rows=0, session=session,
                       note=f"session{where} not published yet: {pending} pending"
                            + (f", {failed} failed" if failed else ""))
             raise_alert("collect", "UNPUBLISHED", market=market, severity="warn",

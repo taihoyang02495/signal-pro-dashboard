@@ -49,6 +49,18 @@ def _setup():
 _notified = []
 
 
+def _beat(step, market, at, rows=0, session=None):
+    A.execute("INSERT INTO pipeline_heartbeat (step, market, last_ok_at, rows_written, session) "
+              "VALUES (?,?,?,?,?) ON CONFLICT(step, market) DO UPDATE SET "
+              "last_ok_at=excluded.last_ok_at, rows_written=excluded.rows_written, "
+              "session=excluded.session",
+              [step, market, at.strftime("%Y-%m-%d %H:%M:%S"), rows, session])
+
+
+def _silent(now, step="collect"):
+    return sorted(s["market"] for s in A.stale_steps(now) if s["step"] == step)
+
+
 def test_repeat_failure_opens_one_alert_and_notifies_once():
     _setup(); _notified.clear()
     first = A.raise_alert("freshness", "US_STALE", "US latest is 9d old", market="US")
@@ -93,20 +105,67 @@ def test_silence_is_the_alert():
     "no rows yet". Silence, not staleness, is the signal.
     """
     _setup()
-    old = (datetime.now(timezone.utc) - timedelta(hours=40)).strftime("%Y-%m-%d %H:%M:%S")
-    A.execute("INSERT INTO pipeline_heartbeat (step, market, last_ok_at, rows_written) "
-              "VALUES (?,?,?,?)", ["xsection", "US", old, 0])
-    A.heartbeat("collect", "US", rows=249)
+    # a fixed Thursday midday: the last US run due was Wednesday 21:00 UTC
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+    _beat("xsection", "US", now - timedelta(hours=40), rows=0)      # Tuesday 20:00
+    _beat("collect", "US", now - timedelta(hours=14), rows=249)     # Wednesday's run
 
     # Keyed by (step, market): "collect" is also expected in KR and TW, which
     # this fixture never heartbeats, so they are legitimately reported missing.
-    stale = {(s["step"], s["market"]): s for s in A.stale_steps()}
-    assert ("xsection", "US") in stale, "a step silent for 40h (limit 30h) must be stale"
+    stale = {(s["step"], s["market"]): s for s in A.stale_steps(now)}
+    assert ("xsection", "US") in stale, "a step that missed Wednesday's run must be stale"
     assert stale[("xsection", "US")]["missing"] is False, "it ran once; it is stale, not missing"
     assert ("collect", "US") not in stale, "a step that just ran must not be stale"
     assert stale[("xsection", "US")]["rows"] == 0, \
         "the alert must carry that it wrote nothing, which is the daily_bars fault"
     print("  ok    a step silent past its window is stale, even having written 0 rows")
+
+
+def test_weekday_crons_do_not_page_on_weekends():
+    """The cloud collect crons are Mon-Fri. Against a 30-hour window Friday's
+    run is 'silent' from Saturday evening until Monday's run — every weekend."""
+    _setup()
+    fri = {"US": datetime(2026, 10, 2, 21, 7, tzinfo=timezone.utc),
+           "KR": datetime(2026, 10, 2, 7, 41, tzinfo=timezone.utc),
+           "TW": datetime(2026, 10, 2, 7, 23, tzinfo=timezone.utc)}
+    for m, at in fri.items():
+        _beat("collect", m, at, rows=100)
+    for check in ("2026-10-03 18:17", "2026-10-04 12:17", "2026-10-05 06:17", "2026-10-05 18:17"):
+        now = datetime.strptime(check, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        assert _silent(now) == [], f"{check}: nothing was due since Friday's runs: {_silent(now)}"
+    print("  ok    Friday's runs keep the collectors quiet all weekend")
+
+
+def test_a_missed_weekday_run_still_pages():
+    _setup()
+    for m, at in {"US": "2026-10-02 21:07", "KR": "2026-10-02 07:41", "TW": "2026-10-02 07:23"}.items():
+        _beat("collect", m, datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc))
+    # Monday: KR and TW run, US does not
+    _beat("collect", "KR", datetime(2026, 10, 5, 7, 41, tzinfo=timezone.utc))
+    _beat("collect", "TW", datetime(2026, 10, 5, 7, 23, tzinfo=timezone.utc))
+    tue = datetime(2026, 10, 6, 12, 17, tzinfo=timezone.utc)      # Mon 21:00 + 15h
+    assert _silent(tue) == ["US"], _silent(tue)
+    early = datetime(2026, 10, 6, 6, 17, tzinfo=timezone.utc)     # inside the grace
+    assert _silent(early) == [], "not before the grace period has passed"
+    print("  ok    a missed weekday run pages once its grace period has passed")
+
+
+def test_heartbeat_records_the_session():
+    _setup()
+    A.heartbeat("collect", "KR", rows=0, session="2026-09-23")
+    r = A.execute("SELECT session FROM pipeline_heartbeat WHERE step='collect' AND market='KR'").rows
+    assert r == [("2026-09-23",)], r
+    # a table made before the column existed gets it
+    db = os.path.join(tempfile.mkdtemp(), "old.db")
+    A.execute = _sqlite_execute(db)
+    A.execute("CREATE TABLE pipeline_heartbeat (step TEXT NOT NULL, market TEXT NOT NULL "
+              "DEFAULT '-', last_ok_at TEXT NOT NULL, rows_written INTEGER, run_id TEXT, "
+              "note TEXT, UNIQUE(step, market))")
+    A._SESSION_COLUMN[0] = False
+    A.ensure_tables()
+    A.heartbeat("collect", "US", rows=1, session="2026-09-25")
+    assert A.execute("SELECT session FROM pipeline_heartbeat").rows == [("2026-09-25",)]
+    print("  ok    a heartbeat carries its session; an old table gains the column")
 
 
 def test_a_step_that_never_ran_is_reported():
@@ -149,6 +208,9 @@ def main():
              test_heartbeat_upserts_one_row_per_step_market,
              test_silence_is_the_alert,
              test_a_step_that_never_ran_is_reported,
+             test_weekday_crons_do_not_page_on_weekends,
+             test_a_missed_weekday_run_still_pages,
+             test_heartbeat_records_the_session,
              test_notify_cannot_break_the_caller]
     print("alerts:")
     for t in tests:
