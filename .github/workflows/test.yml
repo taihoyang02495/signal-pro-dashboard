@@ -5,14 +5,14 @@ name: Engine tests
 on:
   push:
     paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
-            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**',
             'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
-            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**', 'tests/**']
@@ -151,3 +151,4 @@ jobs:
           python tests/test_collect_market.py
           python tests/test_fill_gaps.py
           python tests/test_universe_build.py
+          python tests/test_alert_issue.py
