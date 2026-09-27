@@ -9,12 +9,11 @@ name: Collect TW Signals
 # screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
 # Taiwan added 2026-05-01.
 #
-# Manual workflow_dispatch caveat: cron always fires post-close, but a
-# manual fire DURING TWSE trading hours (09:00–13:30 TST = 01:00–05:30 UTC)
-# will pull yfinance's intraday-last-price as today's "close" since
-# yfinance's daily-resolution bar isn't finalized until close. Acceptable
-# trade-off — fire after 06:00 UTC for clean daily close, or use --ref-date
-# to specify a past day.
+# Manual workflow_dispatch: a fire at any hour collects the most recent session
+# that has CLOSED (lib/collect_session.py) — during TWSE hours that is the
+# previous session, never an intraday price stored as today's close. A ticker
+# whose close Yahoo has not published yet is left pending (not back-dated) and
+# picked up by the next run or the heal step.
 on:
   schedule:
     # 07:23 not 07:00 — GitHub drops/delays fires at congested :00/:30 marks.
@@ -258,3 +257,16 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/xsection_score.py --market TW
+
+      # Heal: insert — never replace — the rows the last three sessions are
+      # missing: a close Yahoo published after the collect step, a run that
+      # never fired, a session a bug deleted. Point-in-time (each session on its
+      # own window, under the engine production ran that day) and insert-only;
+      # every row it adds is listed in gap_fills. It writes no inflection
+      # events, so it cannot create model-portfolio orders after the fact.
+      # Last, so it can never delay the digest; never fails the run.
+      - name: Heal the last three sessions (insert-only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/fill_gaps.py --market TW --recent 3

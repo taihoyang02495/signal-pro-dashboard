@@ -106,10 +106,15 @@ def test_partial_bar_of_a_later_session_is_trimmed():
 
 
 def test_engine_follows_the_cutover():
-    assert CS.required_engine("2026-09-22") == "v1"
-    assert CS.required_engine("2026-09-23") == "v2"
-    assert CS.required_engine("2026-10-05") == "v2"
-    print("  ok    a session before 2026-09-23 is struck under v1, as production did")
+    """v2 became the default at 2026-09-23 09:00 UTC. The US close that day came
+    after it; the KR and TW closes (and their stored rows) came before it."""
+    assert CS.required_engine("2026-09-22", "US") == "v1"
+    assert CS.required_engine("2026-09-23", "US") == "v2"
+    assert CS.required_engine("2026-09-23", "KR") == "v1"
+    assert CS.required_engine("2026-09-23", "TW") == "v1"
+    assert CS.required_engine("2026-09-24", "TW") == "v2"
+    assert CS.required_engine("2026-10-05", "KR") == "v2"
+    print("  ok    each market's sessions are struck under the engine production ran that day")
 
 
 def test_session_helpers():

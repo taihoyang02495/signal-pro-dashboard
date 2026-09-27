@@ -149,3 +149,4 @@ jobs:
           python tests/test_collect_report.py
           python tests/test_collect_session.py
           python tests/test_collect_market.py
+          python tests/test_fill_gaps.py
