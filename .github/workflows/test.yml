@@ -4,13 +4,15 @@ name: Engine tests
 # of signal_pro.py that silently changes score()/rvol_pct/backtest is caught.
 on:
   push:
-    paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+    paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
+            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**',
             'tests/**', '.github/workflows/test.yml']
   pull_request:
-    paths: ['lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
+    paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
+            'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**', 'tests/**']
@@ -44,7 +46,7 @@ jobs:
         # the REAL relative_metrics on purpose (the canary bug it pins was in how
         # that function is driven), so a scipy-free reimplementation would defeat
         # it. Keep scipy here rather than weakening the test.
-        run: pip install numpy pandas ta yfinance matplotlib seaborn scipy
+        run: pip install numpy pandas ta yfinance matplotlib seaborn scipy 'exchange_calendars>=4.5,<5'
       - name: Run engine regression test
         run: python tests/test_signal_pro.py
       - name: Run engine invariants (and prove they bite on v1)
@@ -136,3 +138,14 @@ jobs:
         # planted effect, three delisted names) -> W1/W2 detect, the delisted
         # exit path executes, IR above the permutation null.
         run: python tests/test_kr_bakeoff.py
+      - name: Run collector session + pager tests (heartbeats, no back-dating)
+        # Which session a run is about (exchange calendars, post-DST), that an
+        # unpublished close is pending and never back-dated, that a partial
+        # re-run keeps the rows it skipped (US 2026-09-04), and that every exit
+        # of the collector reports itself. collect_market runs end to end on
+        # SQLite behind the Turso HTTP layer; no network, no credentials.
+        run: |
+          python tests/test_alerts.py
+          python tests/test_collect_report.py
+          python tests/test_collect_session.py
+          python tests/test_collect_market.py
