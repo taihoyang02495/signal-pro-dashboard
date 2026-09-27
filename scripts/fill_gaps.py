@@ -30,13 +30,21 @@ bar for — an exchange holiday the calendar does not know, a phantom zero-volum
 bar — gets no rows: a ticker needs a bar with volume on the session, and a
 session where most tickers have none is skipped whole.
 
-The universe is the market's current top-N, chosen exactly as the collector
-chooses it today (top N of the market-cap cache, if it is under 7 days old;
-otherwise the tickers of the fullest of the last 10 stored sessions — the newest
-one may be partial). Membership is therefore not point-in-time; a session is only filled when it is thin (below
---min-coverage of that universe), so a ticker that joined the top-N since is
-not sprinkled over complete sessions. market_cap on a filled row comes from the
-nearest stored session, not today's cache.
+Which tickers a session should have:
+  * a past gap (--since, --sessions): the names production held on BOTH sides
+    of it — its nearest stored session before and after (rows this tool filled
+    do not count). A name on only one side joined or left the top-N around
+    then; whether it belonged on the gap is unknown, so it is not added (the
+    union would mark every complete session at a weekly universe refresh as
+    thin). Not today's top-N: until 2026-09-21 the US top-250 was built from a
+    truncated market-cap list (#52); filling an old gap with today's names
+    would leave 82 of the names on both sides of it still missing.
+  * the heal (--recent): the collector's universe today (top N of the market-
+    cap cache when fresh, else the fullest of the last 10 stored sessions).
+A session is filled only when it is thin — fewer than --min-coverage of its
+universe stored — so a ticker that joined the top-N since is not sprinkled over
+complete sessions. market_cap on a filled row comes from the nearest stored
+session, not today's cache.
 
 Ported from Signal Pro Batch's fill_gaps.py (634/634 on --verify there).
 
@@ -82,15 +90,21 @@ GAP_FILLS_DDL = """CREATE TABLE IF NOT EXISTS gap_fills (
 
 
 # ── pure planning ────────────────────────────────────────────────────────────
-def plan(sessions, have, universe, min_coverage):
-    """[(session, [missing tickers])] for the sessions holding fewer than
-    min_coverage x |universe| rows. `have` maps session -> set of tickers."""
-    need = min_coverage * len(universe)
+def plan(sessions, have, universe, min_coverage, produced=None):
+    """[(session, [missing tickers])] for the sessions where production wrote
+    fewer than min_coverage x |universe| rows — a gap is a session production
+    failed to write, not one it wrote with a different universe. `have` maps
+    session -> set of stored tickers; `produced` session -> how many of them
+    production wrote (default: all); `universe` is a list for every session, or
+    a function session -> list."""
+    universe_of = universe if callable(universe) else (lambda s: universe)
     out = []
     for s in sessions:
+        u = universe_of(s)
         got = have.get(s, set())
-        if len(got) < need:
-            missing = [t for t in universe if t not in got]
+        n = produced[s] if produced is not None else len(got)
+        if n < min_coverage * len(u):
+            missing = [t for t in u if t not in got]
             if missing:
                 out.append((s, missing))
     return out
@@ -136,6 +150,35 @@ def current_universe(market, n=None, look=10):
     r = execute("SELECT ticker FROM daily_snapshots WHERE market=? AND date=? ORDER BY ticker",
                 [market, best])
     return [row[0] for row in r.rows]
+
+
+def _has_gap_fills():
+    return bool(execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gap_fills'").rows)
+
+
+def production_sessions(market):
+    """{date: set(tickers)} of every row production stored — rows this tool
+    filled (gap_fills) excluded. One query, so neighbours are found in memory."""
+    rows = execute("SELECT date, ticker FROM daily_snapshots WHERE market=?", [market]).rows
+    filled = set()
+    if _has_gap_fills():
+        filled = {(d, t) for d, t in execute(
+            "SELECT date, ticker FROM gap_fills WHERE market=?", [market]).rows}
+    out = defaultdict(set)
+    for d, t in rows:
+        if (d, t) not in filled:
+            out[d].add(t)
+    return out
+
+
+def neighbour_universe(prod, session):
+    """The tickers production stored on both its nearest session before and
+    after `session` (one side only at the ends of the series). `prod` is
+    production_sessions()."""
+    before = [d for d in prod if d < session]
+    after = [d for d in prod if d > session]
+    sides = ([prod[max(before)]] if before else []) + ([prod[min(after)]] if after else [])
+    return sorted(set.intersection(*sides)) if sides else []
 
 
 def stored_tickers(market, sessions):
@@ -224,15 +267,21 @@ def _engine():
 
 
 # ── fill ─────────────────────────────────────────────────────────────────────
-def fill(market, sessions, universe, *, years=3, lookback=10, workers=4, dry_run=False,
+def fill(market, sessions, universe=None, *, years=3, lookback=10, workers=4, dry_run=False,
          min_coverage=0.9, collector=None):
-    """Insert the missing rows of every thin session in `sessions`. Returns
-    {session: rows inserted}."""
+    """Insert the missing rows of every thin session in `sessions`. `universe`
+    is a list for every session, or None: each session's production neighbours
+    (neighbour_universe). Returns {session: rows inserted}."""
     engine = _engine()
     have = stored_tickers(market, sessions)
-    todo = plan(sessions, have, universe, min_coverage)
-    log.info(f"[{market}] {len(sessions)} sessions checked; {len(todo)} below "
-             f"{min_coverage:.0%} of the {len(universe)}-ticker universe")
+    prod = production_sessions(market)
+    if universe is None:
+        per = {s: neighbour_universe(prod, s) for s in sessions}
+        universe = per.get
+    produced = {s: len(prod.get(s, ())) for s in sessions}
+    todo = plan(sessions, have, universe, min_coverage, produced)
+    log.info(f"[{market}] {len(sessions)} sessions checked; {len(todo)} hold fewer than "
+             f"{min_coverage:.0%} of their universe")
     for s, missing in todo:
         log.info(f"[{market}]   {s}: {len(have.get(s, ()))} stored, {len(missing)} missing "
                  f"(engine {required_engine(s, market)})")
@@ -376,6 +425,10 @@ def main(argv=None):
     p.add_argument("--min-coverage", type=float,
                    help="fill a session holding fewer rows than this share of the "
                         "universe (default 0.9; 1.0 with --recent)")
+    p.add_argument("--universe", choices=["current", "neighbours"],
+                   help="which tickers a session should have: the collector's today "
+                        "(default with --recent) or production's around the session "
+                        "(default otherwise)")
     p.add_argument("--n", type=int, help="universe size (default: the collector's, "
                                          "US 250 / KR 150 / TW 100)")
     p.add_argument("--years", type=float, default=3)
@@ -405,8 +458,11 @@ def main(argv=None):
         sessions = sorted(a.sessions.split(","))
     cov = a.min_coverage if a.min_coverage is not None else (1.0 if a.recent else 0.9)
 
-    universe = current_universe(m, a.n or TOP_N[m])
-    if not universe:
+    # the heal fills toward today's universe; a past gap toward the one
+    # production had around it
+    rule = a.universe or ("current" if a.recent else "neighbours")
+    universe = current_universe(m, a.n or TOP_N[m]) if rule == "current" else None
+    if rule == "current" and not universe:
         log.error(f"[{m}] no stored universe; run collect_signals.py first")
         return 1
     first = execute("SELECT MIN(date) FROM daily_snapshots WHERE market=?", [m]).rows[0][0]
@@ -420,7 +476,8 @@ def main(argv=None):
     groups = by_engine(sessions, m)
     mine = groups.pop(engine, [])
     for eng, group in sorted(groups.items()):
-        rc |= _child(eng, common + ["--sessions", ",".join(group), "--min-coverage", str(cov)]
+        rc |= _child(eng, common + ["--sessions", ",".join(group), "--min-coverage", str(cov),
+                                    "--universe", rule] + (["--n", str(a.n)] if a.n else [])
                      + (["--dry-run"] if a.dry_run else []))
     if mine:
         locked = not a.dry_run
