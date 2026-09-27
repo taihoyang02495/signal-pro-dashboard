@@ -56,13 +56,13 @@ from lib.turso_db import (
     cleanup_stale_snapshots,
 )
 from lib.signal_pro import ENGINE_VERSION, process_ticker
-from lib.alerts import raise_alert
+from lib.alerts import raise_alert, resolve_alert
 from lib.collect_report import report_run
 from lib.batch_signal import (
     compute_signal_series, detect_transitions,
     _map_signal, KR_COMPANY_NAMES, US_COMPANY_NAMES,
 )
-from lib.universe_builder import get_universe
+from lib.universe_builder import build_complete_universe
 from lib.collect_session import (
     closed_session, collect_window, split_published, trim_to_session, is_for_session,
 )
@@ -324,6 +324,45 @@ def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):
     return stmts
 
 
+def _rebuild_universe(market, n_stocks, log):
+    """(tickers, market caps) from a fresh, COMPLETE build — never a partial one.
+
+    A partial build (the Vercel 9-second cut, or yfinance failing half the
+    seeds) picks the top N from whatever resolved first, which is not the top
+    N; saved to the cache it steered a week of runs (lib/universe_builder.py,
+    COMPLETE_BUILD_TIMEOUT). So: a complete build is saved and used; otherwise
+    an older complete cache (up to 60 days) is used and the cache is left alone;
+    only with neither is the partial build used, and that pages.
+    """
+    built = build_complete_universe(market)
+    caps = built.get("market_caps", {})
+    if built.get("complete"):
+        save_market_caps(caps, market)
+        resolve_alert("collect", "UNIVERSE_PARTIAL", market)
+        log.info(f"[{market}] Market caps rebuilt and cached ({len(caps)} of "
+                 f"{built['seed_count']} seeds)")
+        return built["tickers"][:n_stocks], caps
+    note = (f"{market}: market-cap build resolved only {built.get('resolved_count', 0)} of "
+            f"{built.get('seed_count', 0)} seeds")
+    old, age_h = load_cached_market_caps(market, max_age_days=60)
+    if old and len(old) >= n_stocks:
+        log.warning(f"[{market}] {note} — using the previous complete cache "
+                    f"({age_h / 24:.0f} days old) instead; cache not overwritten")
+        raise_alert("collect", "UNIVERSE_PARTIAL", market=market, severity="warn",
+                    message=note + f"; used the {age_h / 24:.0f}-day-old cache",
+                    context={"resolved": built.get("resolved_count"),
+                             "seeds": built.get("seed_count")})
+        ranked = sorted(old.items(), key=lambda x: x[1], reverse=True)
+        return [t for t, _ in ranked[:n_stocks]], old
+    log.error(f"[{market}] {note} and no earlier cache — this run's top {n_stocks} "
+              f"is NOT the top {n_stocks}")
+    raise_alert("collect", "UNIVERSE_PARTIAL", market=market,
+                message=note + "; no earlier cache, collected from the partial list",
+                context={"resolved": built.get("resolved_count"),
+                         "seeds": built.get("seed_count")})
+    return built["tickers"][:n_stocks], caps
+
+
 # ── Main collection logic ────────────────────────────────────────────────
 
 def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
@@ -368,18 +407,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
             "current_ticker": "", "current_index": 0,
             "elapsed": time.time() - t0,
         })
-
-        # Use universe_builder which handles yfinance market cap fetching
-        universe = get_universe(market)
-        all_tickers = universe["tickers"][:n_stocks]
-        mcap_dict = universe.get("market_caps", {})
-
-        # If universe_builder returned market caps, cache them in Turso
-        if mcap_dict:
-            save_market_caps(mcap_dict, market)
-            log.info(f"[{market}] Market caps cached ({len(mcap_dict)} tickers)")
-
-        tickers = all_tickers
+        tickers, mcap_dict = _rebuild_universe(market, n_stocks, log)
 
     log.info(f"[{market}] Got {len(tickers)} tickers ({len(mcap_dict)} valid market caps).")
 
