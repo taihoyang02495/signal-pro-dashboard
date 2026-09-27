@@ -84,6 +84,15 @@ def previous_sessions(market: str, session: str, n: int) -> list[str]:
     return out[::-1]
 
 
+def next_session_open(market: str, session: str):
+    """UTC timestamp of the open of the session after `session`, per the
+    exchange calendar. (The calendar can miss a holiday — KR 2026-05-25, 06-03,
+    07-17 — in which case this is earlier than the real next open.)"""
+    import pandas as pd
+    cal = _cal(market)
+    return cal.session_open(cal.next_session(pd.Timestamp(session)))
+
+
 def collect_window(session: str, years: float) -> tuple[str, str]:
     """[start, end) for `session` — end is exclusive, as yfinance's `end` is."""
     d = datetime.strptime(session, "%Y-%m-%d").date()
