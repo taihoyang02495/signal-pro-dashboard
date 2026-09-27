@@ -6,7 +6,10 @@ market has gone stale or thin. Catches the silent-outage case where collectors
 stop writing but their own runs look green.
 
 Weekend/holiday safe: "stale" = latest snapshot date older than MAX_AGE_DAYS
-calendar days (default 4, spanning a Fri→Mon weekend + one holiday).
+calendar days (default 4, spanning a Fri→Mon weekend + one holiday) — unless
+the collector, which knows the exchange calendar, ran on time and found that
+same date to be the latest closed session (a long holiday: KR Chuseok
+2026-09-24..26 paged "5d old" on 09-27 with the data fully current).
 """
 
 from __future__ import annotations
@@ -45,8 +48,30 @@ KR_ALT_PAUSED_UNTIL = os.environ.get("FRESHNESS_KR_ALT_PAUSED_UNTIL", "").strip(
 HEARTBEAT_PAUSED_UNTIL = os.environ.get("FRESHNESS_HEARTBEAT_PAUSED_UNTIL", "").strip()
 
 
-def main() -> int:
-    today = date.today()
+def collector_covers(market: str, latest: str, now=None) -> str | None:
+    """Why `latest` is current although it is old, or None.
+
+    The collector records the session each run was about (the latest session
+    that had closed, per the exchange calendar). If it is not silent and that
+    session is `latest`, the exchange has simply not traded since. A collector
+    waiting on a close Yahoo never publishes records a NEWER session, so a
+    stuck feed is still caught by the age rule."""
+    try:
+        from lib.alerts import stale_steps
+        r = execute("SELECT last_ok_at, session FROM pipeline_heartbeat "
+                    "WHERE step='collect' AND market=?", [market])
+        if not r.rows or r.rows[0][1] != latest:
+            return None
+        if any(s["step"] == "collect" and s["market"] == market for s in stale_steps(now)):
+            return None
+        return (f"exchange closed since — the collector's run at {r.rows[0][0]} UTC "
+                f"found {latest} to be the latest session")
+    except Exception:
+        return None
+
+
+def main(now=None) -> int:
+    today = now.date() if now else date.today()
     problems = []
     for m in MARKETS:
         try:
@@ -61,7 +86,10 @@ def main() -> int:
                 [m, latest]).rows[0][0]
             age = (today - datetime.strptime(latest, "%Y-%m-%d").date()).days
             status = "ok"
-            if age > MAX_AGE_DAYS:
+            covered = collector_covers(m, latest, now) if age > MAX_AGE_DAYS else None
+            if covered:
+                status = f"ok ({covered})"
+            elif age > MAX_AGE_DAYS:
                 problems.append(f"{m}: STALE — latest {latest} is {age}d old (> {MAX_AGE_DAYS})")
                 status = "STALE"
             elif cnt < MIN_COUNT:
@@ -152,7 +180,7 @@ def main() -> int:
         from lib.alerts import (ensure_tables, heartbeat, open_alerts,
                                 raise_alert, resolve_alert, stale_steps)
         ensure_tables()
-        silent = stale_steps()
+        silent = stale_steps(now)
         for s in silent:
             where = f"{s['step']}/{s['market']}"
             if s["missing"]:

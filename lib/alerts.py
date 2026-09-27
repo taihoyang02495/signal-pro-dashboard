@@ -62,6 +62,18 @@ EXPECTED = {
     "flip_book": (30, ("US", "KR", "TW")),
 }
 
+# Steps that run once per weekday session, after that market's close. The cloud
+# crons are Mon-Fri, so a wall-clock window (30 h) goes red every weekend: Friday's
+# run is 30 h old by Saturday evening. For these, silence is measured against the
+# last weekday run that was DUE — the latest weekday whose run time (UTC, below)
+# is SESSION_GRACE_H in the past — and a heartbeat counts if it is no earlier than
+# SESSION_EARLY_H before that run time. Exchange holidays need no calendar: the
+# crons still fire on them and a no-op run beats (#49).
+SESSION_STEPS = {"collect", "xsection", "kr_altdata"}
+SESSION_RUN_UTC = {"US": (21, 0), "KR": (7, 30), "TW": (7, 30)}
+SESSION_GRACE_H = 12
+SESSION_EARLY_H = 3
+
 SEVERITIES = ("info", "warn", "page")
 
 
@@ -75,9 +87,10 @@ def ensure_tables() -> None:
         CREATE TABLE IF NOT EXISTS pipeline_heartbeat (
             step TEXT NOT NULL, market TEXT NOT NULL DEFAULT '-',
             last_ok_at TEXT NOT NULL, rows_written INTEGER,
-            run_id TEXT, note TEXT,
+            run_id TEXT, note TEXT, session TEXT,
             UNIQUE(step, market))
     """)
+    _add_session_column()
     execute("""
         CREATE TABLE IF NOT EXISTS alerts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,16 +111,49 @@ def ensure_tables() -> None:
     execute("CREATE INDEX IF NOT EXISTS idx_alerts_seen ON alerts(resolved_at, last_seen_at)")
 
 
+_SESSION_COLUMN = [False]
+
+
+def _add_session_column() -> None:
+    """pipeline_heartbeat.session was added 2026-09-28; tables made before it
+    get the column once per process. Harmless when it already exists."""
+    if _SESSION_COLUMN[0]:
+        return
+    try:
+        execute("ALTER TABLE pipeline_heartbeat ADD COLUMN session TEXT")
+    except Exception:
+        pass                                   # already there
+    _SESSION_COLUMN[0] = True
+
+
 def heartbeat(step: str, market: str = "-", rows: int | None = None,
-              run_id: str | None = None, note: str | None = None) -> None:
-    """Record that `step` ran to completion. Call it ONLY on success."""
+              run_id: str | None = None, note: str | None = None,
+              session: str | None = None) -> None:
+    """Record that `step` ran to completion. Call it ONLY on success.
+    `session`: the market session the run was about (the collector passes it,
+    so the freshness check can tell "no new data" from "exchange closed")."""
     execute("""
-        INSERT INTO pipeline_heartbeat (step, market, last_ok_at, rows_written, run_id, note)
-        VALUES (?,?,?,?,?,?)
+        INSERT INTO pipeline_heartbeat (step, market, last_ok_at, rows_written, run_id, note, session)
+        VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(step, market) DO UPDATE SET
             last_ok_at=excluded.last_ok_at, rows_written=excluded.rows_written,
-            run_id=excluded.run_id, note=excluded.note
-    """, [step, market or "-", _now(), rows, run_id or os.environ.get("GITHUB_RUN_ID"), note])
+            run_id=excluded.run_id, note=excluded.note, session=excluded.session
+    """, [step, market or "-", _now(), rows, run_id or os.environ.get("GITHUB_RUN_ID"), note,
+          session])
+
+
+def last_due_run(market: str, now: datetime) -> datetime | None:
+    """The latest weekday run of a SESSION_STEPS step for `market` that should
+    have happened by `now` (its run time is at least SESSION_GRACE_H past)."""
+    h, m = SESSION_RUN_UTC[market]
+    for back in range(8):
+        day = (now - timedelta(days=back)).date()
+        if day.weekday() >= 5:
+            continue
+        due = datetime(day.year, day.month, day.day, h, m, tzinfo=timezone.utc)
+        if due + timedelta(hours=SESSION_GRACE_H) <= now:
+            return due
+    return None
 
 
 def _open_row(source: str, code: str, market: str):
@@ -176,7 +222,13 @@ def stale_steps(now: datetime | None = None) -> list[dict]:
                     tzinfo=timezone.utc)).total_seconds() / 3600
             except ValueError:
                 age = float("inf")
-            if age > limit:
+            if step in SESSION_STEPS and market in SESSION_RUN_UTC:
+                due = last_due_run(market, now)
+                silent = due is not None and age > (
+                    (now - due).total_seconds() / 3600 + SESSION_EARLY_H)
+            else:
+                silent = age > limit
+            if silent:
                 out.append(dict(step=step, market=market, age_h=round(age, 1),
                                 limit_h=limit, rows=rows, missing=False))
     return out

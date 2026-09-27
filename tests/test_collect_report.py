@@ -68,6 +68,9 @@ def test_noop_run_beats():
     assert beat is not None, "a no-op run must leave a heartbeat"
     assert beat[0] == 0, f"it wrote nothing, so rows_written is 0: {beat}"
     assert "2026-09-23" in beat[1] and "150" in beat[1], beat
+    sess = A.execute("SELECT session FROM pipeline_heartbeat WHERE step='collect' "
+                     "AND market='KR'").rows
+    assert sess == [("2026-09-23",)], f"the heartbeat names the session it covered: {sess}"
     assert _open("ZERO_PROCESSED", "KR") == 0, "a no-op is not a failure"
     print("  ok    a run with nothing new still reports that it ran")
 
