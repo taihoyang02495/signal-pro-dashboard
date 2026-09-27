@@ -16,10 +16,7 @@ What they defend — each a failure that happened in production:
 
 import importlib.util
 import os
-import sqlite3
 import sys
-import tempfile
-import time as _time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,54 +28,8 @@ from lib import turso_db as T  # noqa: E402
 from lib import alerts as A  # noqa: E402
 from lib.collect_session import collect_window  # noqa: E402
 
-
-# ── SQLite behind the Turso HTTP layer ────────────────────────────────────────
-def _from_arg(a):
-    t = a.get("type")
-    if t == "null":
-        return None
-    if t == "integer":
-        return int(a["value"])
-    if t == "float":
-        return float(a["value"])
-    return a.get("value")
-
-
-def _to_cell(v):
-    if v is None:
-        return {"type": "null"}
-    if isinstance(v, int):
-        return {"type": "integer", "value": str(v)}
-    if isinstance(v, float):
-        return {"type": "float", "value": v}
-    return {"type": "text", "value": str(v)}
-
-
-def _pipeline(db):
-    def run(requests_list):
-        con = sqlite3.connect(db)
-        out = []
-        try:
-            for req in requests_list:
-                if req["type"] == "close":
-                    out.append({"type": "ok", "response": {"type": "close"}})
-                    continue
-                stmt = req["stmt"]
-                try:
-                    cur = con.execute(stmt["sql"], [_from_arg(a) for a in stmt.get("args", [])])
-                    rows = cur.fetchall() if cur.description else []
-                    con.commit()
-                    out.append({"type": "ok", "response": {"type": "execute", "result": {
-                        "cols": [{"name": d[0]} for d in (cur.description or [])],
-                        "rows": [[_to_cell(v) for v in r] for r in rows],
-                        "affected_row_count": max(cur.rowcount, 0),
-                        "last_insert_rowid": str(cur.lastrowid) if cur.lastrowid else None}}})
-                except sqlite3.Error as e:
-                    out.append({"type": "error", "error": {"message": str(e)}})
-        finally:
-            con.close()
-        return {"results": out}
-    return run
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sqlite_turso  # noqa: E402
 
 
 # ── the collector, with downloads and the engine stubbed ──────────────────────
@@ -107,8 +58,7 @@ class _World:
 
 
 def _setup(world):
-    db = os.path.join(tempfile.mkdtemp(), "collect.db")
-    T._execute_pipeline = _pipeline(db)
+    sqlite_turso.attach(T)
     A.notify = lambda *a, **k: None
     T.init_db()
     A.ensure_tables()

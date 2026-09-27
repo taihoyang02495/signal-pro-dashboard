@@ -19,14 +19,11 @@ name: Collect US Signals
 # morning; Friday is delivered Saturday AM. Fixed 2026-05-22.
 # screening_v3 / Path I — see SPEC_screening_v3_path_i.md.
 #
-# Manual workflow_dispatch caveat: cron always fires post-close, but a
-# manual fire DURING US trading hours (e.g. 14:00 UTC = 10:00 EDT, market
-# open) will pull yfinance's intraday-last-price as today's "close" since
-# yfinance's daily-resolution bar isn't finalized until close. The
-# resulting snapshot's date == today but the close_price is partial.
-# Acceptable trade-off — manual fires are for testing/backfill, not
-# steady-state. To get a clean today-close, fire after 20:00 UTC (16:00
-# EDT). To get a specific past day, use --ref-date override.
+# Manual workflow_dispatch: a fire at any hour collects the most recent session
+# that has CLOSED (lib/collect_session.py) — during market hours that is the
+# previous session, never an intraday price stored as today's close. A ticker
+# whose close Yahoo has not published yet is left pending (not back-dated) and
+# picked up by the next run or the heal step.
 on:
   schedule:
     # 21:07 not 21:00 — GitHub drops/delays fires at congested :00/:30 marks
@@ -315,3 +312,16 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/xsection_score.py --market US
+
+      # Heal: insert — never replace — the rows the last three sessions are
+      # missing: a close Yahoo published after the collect step, a run that
+      # never fired, a session a bug deleted. Point-in-time (each session on its
+      # own window, under the engine production ran that day) and insert-only;
+      # every row it adds is listed in gap_fills. It writes no inflection
+      # events, so it cannot create model-portfolio orders after the fact.
+      # Last, so it can never delay the digest; never fails the run.
+      - name: Heal the last three sessions (insert-only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/fill_gaps.py --market US --recent 3

@@ -31,10 +31,12 @@ from datetime import date, datetime, timedelta, timezone
 
 EXCHANGE = {"US": "XNYS", "KR": "XKRX", "TW": "XTAI"}
 
-# The engine cutover (memory: engine-v2-cutover). A session before this date was
-# struck by production under v1; a point-in-time fill must use the engine that
-# production was running that day, and tag the row with it.
-ENGINE_CUTOVER = "2026-09-23"
+# The engine cutover: v2 became the default at 2026-09-23 09:00 UTC (#38). A
+# point-in-time fill must use the engine production ran when the session was
+# collected on time, and tag the row with it. US 09-23 closes after that
+# (collected 21:07 UTC -> v2); KR and TW 09-23 closed before it (their crons
+# fire ~07:30 UTC; the stored rows are v1), so their first v2 session is 09-24.
+ENGINE_CUTOVER = {"US": "2026-09-23", "KR": "2026-09-24", "TW": "2026-09-24"}
 
 
 def _cal(market: str):
@@ -137,6 +139,7 @@ def is_for_session(snapshot: dict | None, session: str) -> bool:
     return bool(snapshot) and snapshot.get("date") == session
 
 
-def required_engine(session: str) -> str:
-    """The engine production ran on `session` (v1 before the cutover)."""
-    return "v1" if session < ENGINE_CUTOVER else "v2"
+def required_engine(session: str, market: str) -> str:
+    """The engine production ran when `session` of `market` was collected on
+    time (v1 before that market's cutover)."""
+    return "v1" if session < ENGINE_CUTOVER[market] else "v2"

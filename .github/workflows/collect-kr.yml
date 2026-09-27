@@ -263,3 +263,16 @@ jobs:
           KRX_PW: ${{ secrets.KRX_PW }}
         run: |
           .venv/bin/python scripts/kr_altdata_daily.py
+
+      # Heal: insert — never replace — the rows the last three sessions are
+      # missing: a close Yahoo published after the collect step, a run that
+      # never fired, a session a bug deleted. Point-in-time (each session on its
+      # own window, under the engine production ran that day) and insert-only;
+      # every row it adds is listed in gap_fills. It writes no inflection
+      # events, so it cannot create model-portfolio orders after the fact.
+      # Last, so it can never delay the digest; never fails the run.
+      - name: Heal the last three sessions (insert-only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/fill_gaps.py --market KR --recent 3
