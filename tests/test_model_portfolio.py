@@ -50,6 +50,10 @@ def _sqlite(db):
 
 
 PRICES = {}          # (ticker, date) -> (open, close)
+TRADED = {}          # date -> did the exchange trade (None = cannot tell)
+NOW = ["2026-09-26 02:00"]   # the book's clock, UTC
+
+from datetime import datetime, timezone  # noqa: E402
 
 
 def _setup(snapshots=(), flips=()):
@@ -57,6 +61,8 @@ def _setup(snapshots=(), flips=()):
     db = os.path.join(tempfile.mkdtemp(), "mp.db")
     MP.execute = _sqlite(db)
     MP.open_and_close = lambda t, d: PRICES.get((t, d), (float("nan"), float("nan")))
+    MP.market_traded = lambda m, d: TRADED.get(d)
+    MP._now_utc = lambda: datetime.strptime(NOW[0], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
     MP.execute("CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, signal TEXT)")
     MP.execute("CREATE TABLE inflection_events (date TEXT, ticker TEXT, market TEXT, to_signal TEXT)")
     for d, t, s in snapshots:
@@ -186,13 +192,112 @@ def test_a_locked_bar_is_not_a_fill():
     print("  ok    an unfillable open expires the order instead of inventing a price")
 
 
+def _add(snapshots=(), flips=()):
+    for d, t, sig in snapshots:
+        MP.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", [d, t, "US", sig])
+    for d, t in flips:
+        MP.execute("INSERT INTO inflection_events VALUES (?,?,?,?)", [d, t, "US", "BUY"])
+
+
+NAMES = [f"N{i}" for i in range(10)]
+HISTORY = [(d, t, FLAT) for d in ("2026-09-22", "2026-09-23", "2026-09-24") for t in NAMES]
+
+
+def _cursor():
+    r = MP.execute("SELECT last_decided_date FROM mp_cursor WHERE market='US'").rows
+    return r[0][0] if r else None
+
+
+def test_a_partial_session_waits_for_the_rest():
+    """Since the collector writes a session in more than one pass, the book can
+    run between them. Deciding then would advance the cursor past the session,
+    and the flips written in the second pass would never be acted on."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"                  # 10:00 HKT; US 09-28 open is 59h away
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES[:3]],
+           flips=[("2026-09-25", "N0")])
+    MP.run("US")
+    assert _orders() == [], f"a 3-of-10 session must not be decided yet: {_orders()}"
+    assert _cursor() == "2026-09-24", f"the cursor must stay before it: {_cursor()}"
+    _add(snapshots=[("2026-09-25", t, LONG) for t in NAMES[3:]], flips=[("2026-09-25", "N7")])
+    MP.run("US")                                 # the second pass has landed
+    assert sorted(r[0] for r in _orders()) == ["N0", "N7"], _orders()
+    assert all(r[2] == "2026-09-25" for r in _orders()) and _cursor() == "2026-09-25"
+    print("  ok    a partial session waits; once complete, every flip in it is decided")
+
+
+def test_waiting_ends_before_the_next_open():
+    """The order must exist before its fill price does: a session still partial
+    close to the next open is decided on what is published."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-28 12:00"                  # 1.5h before the US 09-28 open
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES[:3]],
+           flips=[("2026-09-25", "N0")])
+    MP.run("US")
+    assert [r[0] for r in _orders()] == ["N0"] and _cursor() == "2026-09-25", _orders()
+    print("  ok    near the next open, a still-partial session is decided on what is there")
+
+
+def test_normal_shortfall_is_not_waited_on():
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES[:8]],   # 2 short
+           flips=[("2026-09-25", "N0")])
+    MP.run("US")
+    assert [r[0] for r in _orders()] == ["N0"], "one or two failed tickers are not a partial session"
+    print(f"  ok    a session {MP.COMPLETE_SLACK} rows short of normal is decided at once")
+
+
+def test_fill_session_comes_from_the_calendar_not_the_store():
+    """Friday's flip fills at Monday's open even if Monday is missing from the
+    store (a collection outage); it used to slide to Tuesday."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    PRICES[("AAA", "2026-09-28")] = (100.0, 101.0)
+    PRICES[("AAA", "2026-09-29")] = (120.0, 121.0)
+    _setup(snapshots=[("2026-09-25", "AAA", LONG)], flips=[("2026-09-25", "AAA")])
+    MP.run("US")
+    _add(snapshots=[("2026-09-29", "AAA", LONG)])          # Monday never stored
+    TRADED["2026-09-28"] = True
+    NOW[0] = "2026-09-30 02:00"
+    MP.run("US")
+    tk, side, decided, eff, status, px = _orders()[0]
+    assert eff == "2026-09-28" and status == "filled", _orders()[0]
+    assert abs(px - 100.0 * (1 + MP.EC.HALF_SPREAD["US"])) < 1e-6, px
+    print("  ok    the fill session is the exchange's next session, stored or not")
+
+
+def test_a_holiday_the_calendar_misses_is_skipped():
+    """exchange_calendars lacks some holidays (KR 2026-05-25, 06-03, 07-17).
+    A calendar session the market did not trade is not a fill session; one
+    that cannot be checked yet is not guessed."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    PRICES[("AAA", "2026-09-29")] = (120.0, 121.0)
+    _setup(snapshots=[("2026-09-25", "AAA", LONG)], flips=[("2026-09-25", "AAA")])
+    MP.run("US")
+    _add(snapshots=[("2026-09-29", "AAA", LONG)])
+    NOW[0] = "2026-09-30 02:00"
+    MP.run("US")                                  # 09-28 cannot be checked (None)
+    assert _orders()[0][3] is None, f"not armed on a guess: {_orders()[0]}"
+    TRADED["2026-09-28"] = False                  # it was a holiday after all
+    MP.run("US")
+    assert _orders()[0][3] == "2026-09-29" and _orders()[0][4] == "filled", _orders()[0]
+    print("  ok    a holiday the calendar misses is skipped; an unknown day is not guessed")
+
+
 def main():
     tests = [test_order_is_written_before_its_fill_price_exists,
              test_fills_at_the_next_session_open,
              test_exit_follows_the_published_state_not_a_flip_event,
              test_exit_when_the_system_stops_covering_the_name,
              test_capacity_binds_and_the_tiebreak_is_reproducible,
-             test_a_locked_bar_is_not_a_fill]
+             test_a_locked_bar_is_not_a_fill,
+             test_a_partial_session_waits_for_the_rest,
+             test_waiting_ends_before_the_next_open,
+             test_normal_shortfall_is_not_waited_on,
+             test_fill_session_comes_from_the_calendar_not_the_store,
+             test_a_holiday_the_calendar_misses_is_skipped]
     print("model portfolio:")
     for t in tests:
         t()

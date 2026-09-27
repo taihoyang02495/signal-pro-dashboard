@@ -49,6 +49,7 @@ import numpy as np  # noqa: E402
 
 from lib.turso_db import execute  # noqa: E402
 from lib.signal_pro import ENGINE_VERSION  # noqa: E402
+from lib.collect_session import next_session_open, sessions_between  # noqa: E402
 import exec_costs as EC  # noqa: E402
 
 N_SLOTS = 60                 # the measured p95 of concurrent demand
@@ -60,10 +61,23 @@ SEED = 20260925              # tiebreak seed, fixed at Phase 1 start
 # gate. The book ignores them rather than quietly mixing two bases.
 PHASE1_START = "2026-09-25"
 START_NAV_USD = EC.CAPITAL_USD
+# When a session counts as complete enough to decide on. Since 2026-09-27 the
+# collector writes a session in more than one pass — a ticker whose close Yahoo
+# has not published yet is left pending and written by the next run, with its
+# flip — so the newest session can be partial when the book runs. Deciding on
+# it then would advance the cursor past it, and the flips written later that
+# day would never be acted on: a standing bias against late-published names.
+COMPLETE_SLACK = 2           # rows a session may lack against its recent norm
+WAIT_BEFORE_OPEN_H = 6       # stop waiting this close to the next session's open
+REFERENCE = {"US": "SPY", "KR": "^KS11", "TW": "^TWII"}   # "did the market trade?"
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def ensure_tables() -> None:
@@ -228,6 +242,33 @@ def _cursor(market: str) -> str | None:
     return r.rows[0][0] if r.rows else None
 
 
+def ready(market: str, day: str) -> tuple[bool, str]:
+    """May the flips of `day` be decided now?
+
+    Yes when the session is complete — no more than COMPLETE_SLACK rows short of
+    the median of the ten stored sessions before it. Otherwise wait for the
+    collector's next pass, but only until WAIT_BEFORE_OPEN_H before the next
+    session opens: the order must be written before its fill price exists, so
+    past that point the book decides on what is there. A session that already
+    has a successor is past its next open and is always decided (the catch-up
+    path).
+    """
+    r = execute("SELECT date, COUNT(*) FROM daily_snapshots WHERE market=? AND date<=? "
+                "GROUP BY date ORDER BY date DESC LIMIT 11", [market, day])
+    counts = {d: n for d, n in r.rows}
+    n = counts.pop(day, 0)
+    if not counts:
+        return True, "no history to compare"
+    norm = float(np.median(list(counts.values())))
+    if n >= norm - COMPLETE_SLACK:
+        return True, f"{n}/{norm:.0f} rows"
+    hours = (next_session_open(market, day).to_pydatetime() - _now_utc()).total_seconds() / 3600
+    if hours <= WAIT_BEFORE_OPEN_H:
+        return True, (f"only {n}/{norm:.0f} rows, but the next open is "
+                      f"{hours:.1f}h away — deciding on what is published")
+    return False, f"{n}/{norm:.0f} rows; next open in {hours:.1f}h, waiting for the rest"
+
+
 def undecided_sessions(market: str, sess: list[str]) -> list[str]:
     """Every session after the last one we decided on, oldest first.
 
@@ -272,6 +313,10 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
                         "ON CONFLICT(market) DO UPDATE SET last_decided_date=excluded.last_decided_date",
                         [market, day])
             continue
+        ok, why = ready(market, day)
+        if not ok:
+            log.append(f"{day}: not decided yet — {why}")
+            break                       # the cursor stays; later sessions wait behind it
         free = N_SLOTS - len(pos) - _pending_count(market, "BUY")
         cands = [t for t in buy_flips(market, day)
                  if t not in pos and not _has_pending(market, t, "BUY")]
@@ -310,20 +355,62 @@ def _pending_count(market: str, side: str) -> int:
     return int(r.rows[0][0]) if r.rows else 0
 
 
+def market_traded(market: str, day: str) -> bool | None:
+    """Did the exchange trade on `day`? From the reference index's daily bar.
+    None when it cannot be told (network), so the caller waits a run instead of
+    guessing."""
+    import yfinance as yf
+    import pandas as pd
+    try:
+        d = pd.Timestamp(day)
+        df = yf.Ticker(REFERENCE[market]).history(
+            start=day, end=(d + pd.Timedelta(days=1)).strftime("%Y-%m-%d"), auto_adjust=True)
+        if df is None:
+            return None
+        idx = pd.to_datetime(df.index).tz_localize(None).normalize()
+        return bool((idx == d).any())
+    except Exception:
+        return None
+
+
+def next_session(market: str, decided: str, latest: str, stored: set) -> str | None:
+    """The session after `decided` that the order fills in: the exchange
+    calendar's next session — also when the store is missing it (a collection
+    outage must not push the fill a day later) — skipping a calendar session the
+    market did not actually trade (holidays the calendar lacks). None = cannot
+    tell yet."""
+    from datetime import date as _date, timedelta as _td
+    first = (_date.fromisoformat(decided) + _td(days=1)).isoformat()
+    for c in sessions_between(market, first, latest):
+        if c in stored:
+            return c
+        traded = market_traded(market, c)
+        if traded is None:
+            return None
+        if traded:
+            return c
+    return None
+
+
 def arm_orders(market: str, latest: str, dry: bool) -> int:
     """Give every pending order an effective date: the session after it was decided.
 
     Done as its own step so the effective date is written once, from the
-    calendar, and never inferred at fill time.
+    calendar, and never inferred at fill time. It used to be the next STORED
+    session, so a day missing from the store moved the fill a session later.
     """
     r = execute("SELECT id, decided_date FROM mp_orders WHERE market=? AND status='pending' "
                 "AND effective_date IS NULL", [market])
+    if not r.rows:
+        return 0
+    stored = {row[0] for row in execute(
+        "SELECT DISTINCT date FROM daily_snapshots WHERE market=? AND date>?",
+        [market, min(d for _, d in r.rows)]).rows}
     n = 0
     for oid, decided in r.rows:
         if decided >= latest:
             continue                      # the next session has not happened yet
-        nxt = execute("SELECT MIN(date) FROM daily_snapshots WHERE market=? AND date>?",
-                      [market, decided]).rows[0][0]
+        nxt = next_session(market, decided, latest, stored)
         if nxt and not dry:
             execute("UPDATE mp_orders SET effective_date=? WHERE id=?", [nxt, oid])
             n += 1
