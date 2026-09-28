@@ -11,6 +11,7 @@ on:
 permissions:
   contents: read
   issues: write     # scripts/alert_issue.py: one state issue, mailed by GitHub
+  actions: read     # scripts/actions_usage.py: hosted minutes used this cycle
 
 jobs:
   freshness:
@@ -53,6 +54,16 @@ jobs:
       # RESTORE the setup-python step together with runs-on: ubuntu-latest.
       - name: Check data freshness (fails if any market stale/thin)
         run: python3 scripts/freshness_check.py
+
+      # GitHub-hosted minutes used this billing cycle, counted per job the way
+      # GitHub bills them (scripts/actions_usage.py): warns at 75% of the
+      # allowance, pages at 95% — before the block, not after it (09-16).
+      - name: Count GitHub-hosted Actions minutes (warn 75%, page 95%)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/actions_usage.py --sync
 
       # The state as one GitHub issue (scripts/alert_issue.py): body = current
       # digest, edited silently; a comment — which GitHub mails — once a day

@@ -14,6 +14,10 @@ on:
   # runs exhausted the private-repo Actions budget (2,000 min + 500 MB/month).
   workflow_dispatch:
     inputs:
+      spend_hosted_minutes:
+        description: 'Run past the budget gate, spending minutes kept for production (scripts/actions_usage.py)'
+        type: boolean
+        default: false
       n_perm:
         type: string
         default: '200'
@@ -33,7 +37,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Research runs on GitHub-hosted minutes shared with production. On
+  # 2026-09-16 research (1,634 of them a KR alt-data backfill) used the whole
+  # month's allowance and every production job stopped until the reset. This
+  # gate refuses the run when its worst case would eat into the minutes kept
+  # for production (scripts/actions_usage.py); `spend_hosted_minutes` overrides.
+  budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leave production's minutes alone
+        run: |
+          need=180                          # the job's timeout-minutes: its worst case
+          if [ "${{ inputs.spend_hosted_minutes }}" = "true" ]; then
+            echo "budget gate overridden by the dispatcher (up to $need minutes)"
+            python3 scripts/actions_usage.py --gate "$need" || true
+            exit 0
+          fi
+          python3 scripts/actions_usage.py --gate "$need"
+
   bakeoff:
+    needs: budget
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:

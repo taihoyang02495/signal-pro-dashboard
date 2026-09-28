@@ -19,6 +19,10 @@ on:
   # runs exhausted the private-repo Actions budget (2,000 min + 500 MB/month).
   workflow_dispatch:
     inputs:
+      spend_hosted_minutes:
+        description: 'Run past the budget gate, spending minutes kept for production (scripts/actions_usage.py)'
+        type: boolean
+        default: false
       years:
         description: 'Comma-separated years to backfill'
         type: string
@@ -47,7 +51,36 @@ env:
   PY_DEPS: 'numpy pandas exchange_calendars pykrx>=1.2.8,<1.3'
 
 jobs:
+  # Research runs on GitHub-hosted minutes shared with production. On
+  # 2026-09-16 research (1,634 of them a KR alt-data backfill) used the whole
+  # month's allowance and every production job stopped until the reset. This
+  # gate refuses the run when its worst case would eat into the minutes kept
+  # for production (scripts/actions_usage.py); `spend_hosted_minutes` overrides.
+  budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Leave production's minutes alone
+        run: |
+          n=$(printf "%s" "${{ inputs.years }}" | tr "," "\n" | grep -c .)
+          need=$((25 + 60 + 330 * n))     # spike + universe + families x years (timeouts)
+          if [ "${{ inputs.spend_hosted_minutes }}" = "true" ]; then
+            echo "budget gate overridden by the dispatcher (up to $need minutes)"
+            python3 scripts/actions_usage.py --gate "$need" || true
+            exit 0
+          fi
+          python3 scripts/actions_usage.py --gate "$need"
+
   spike:
+    needs: budget
     if: ${{ github.event_name == 'push' || inputs.run_spike }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -74,6 +107,7 @@ jobs:
         run: cat research/results/kr_altdata_spike.md >> "$GITHUB_STEP_SUMMARY" || true
 
   universe:
+    needs: budget
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
