@@ -91,19 +91,26 @@ def test_noop_clears_silence_but_not_a_real_failure():
     print("  ok    a no-op beats but cannot clear a real failure; a writing run can")
 
 
-def test_weekend_no_longer_reads_as_silence():
-    """End to end with the silence rule: without the no-op beat, a Friday
-    heartbeat is 72h old by Monday's run and SILENT_collect opens."""
+def test_holiday_no_op_keeps_the_silence_rule_quiet():
+    """End to end with the silence rule, on a fixed clock: Tuesday 12:00 UTC, the
+    KR run due Monday 07:30 has not reported (the last heartbeat is last week's),
+    so collect/KR is silent. On a holiday the collector writes nothing — without
+    the no-op beat it would stay silent; with it, the rule is quiet."""
     _setup()
-    fri = (datetime.now(timezone.utc) - timedelta(hours=72)).strftime("%Y-%m-%d %H:%M:%S")
+    tue = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
     A.execute("INSERT INTO pipeline_heartbeat (step, market, last_ok_at, rows_written) "
-              "VALUES ('collect','KR',?,150)", [fri])
-    assert any(s["step"] == "collect" and s["market"] == "KR" for s in A.stale_steps()), \
-        "precondition: a 72h-old heartbeat is stale"
-    CR.report_run("KR", processed=0, skipped=150, session="2026-09-25")   # Sunday no-op
-    assert not any(s["step"] == "collect" and s["market"] == "KR" for s in A.stale_steps()), \
-        "the weekend no-op run must refresh the heartbeat"
-    print("  ok    a weekend no-op keeps the silence rule quiet")
+              "VALUES ('collect','KR','2026-10-01 07:41:00',150)")
+    assert any(s["step"] == "collect" and s["market"] == "KR" for s in A.stale_steps(tue)), \
+        "precondition: Monday's run is missing"
+    real_now = A._now
+    A._now = lambda: "2026-10-06 07:45:00"                          # Tuesday's run: a holiday no-op
+    try:
+        CR.report_run("KR", processed=0, skipped=150, session="2026-10-02")
+    finally:
+        A._now = real_now
+    assert not any(s["step"] == "collect" and s["market"] == "KR" for s in A.stale_steps(tue)), \
+        "the holiday no-op run must refresh the heartbeat"
+    print("  ok    a holiday no-op keeps the silence rule quiet (fixed clock)")
 
 
 def test_nothing_stored_and_nothing_written_pages():
@@ -169,7 +176,7 @@ def test_pending_does_not_mask_a_failure():
 def main():
     tests = [test_noop_run_beats,
              test_noop_clears_silence_but_not_a_real_failure,
-             test_weekend_no_longer_reads_as_silence,
+             test_holiday_no_op_keeps_the_silence_rule_quiet,
              test_nothing_stored_and_nothing_written_pages,
              test_empty_universe_pages,
              test_writing_run_beats_with_counts,
