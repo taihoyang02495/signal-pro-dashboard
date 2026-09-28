@@ -484,7 +484,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         })
         time.sleep(1)
         clear_progress(market)
-        return skipped_count, 0, 0
+        return skipped_count, 0, 0, 0
 
     # Phase 2: Build company name cache
     name_cache = {}
@@ -764,10 +764,36 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         log.info(f"[{market}] Complete: {processed} processed, {failed} failed, "
                  f"{inflection_count} inflections, {elapsed:.1f}s")
 
-    return processed + skipped_count, failed, inflection_count
+    return processed + skipped_count, failed, inflection_count, len(pending)
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
+
+def run_exit_code(market, processed, failed, pending, logger):
+    """The process exit code for a finished collection.
+
+    1 for a broken run: nothing processed and nothing to explain it (Turso
+    unreachable, an empty universe), or more than 20% failed. 0 when nothing was
+    written only because the session has no bar yet — every ticker PENDING: a
+    close Yahoo has not published, or an exchange holiday the calendar does not
+    know (TWSE, 2026-09-28, Teachers' Day). That is not an outage; the pager
+    already records it (heartbeat + UNPUBLISHED warning), and a red run for it
+    would teach everyone to ignore red runs.
+    """
+    total = processed + failed
+    if processed == 0 and failed == 0 and pending > 0:
+        logger.info(f"[{market}] nothing written: all {pending} tickers have no bar for the "
+                    f"session yet (unpublished close or unannounced holiday) — not an outage")
+        return 0
+    if processed == 0:
+        logger.error(f"[{market}] NOTHING processed (p=0, f={failed}) — likely data/DB "
+                     f"outage. Exiting 1.")
+        return 1
+    if total > 0 and failed > total * 0.20:
+        logger.error(f"[{market}] High failure rate: {failed}/{total} ({failed/total:.0%}). Exiting 1.")
+        return 1
+    return 0
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -822,7 +848,7 @@ def main():
     try:
         logger.info(f"=== Signal Collection Started ({market}, n={n_stocks}) ===")
 
-        p, f, i = collect_market(
+        p, f, i, pending = collect_market(
             market, n_stocks, args.years, args.lookback,
             workers=args.workers, logger=logger, force=args.force,
             skip_trades=args.skip_trades,
@@ -839,14 +865,9 @@ def main():
         # Fail loud so a broken run turns the Action RED (→ failure email),
         # instead of silently exiting 0. Covers the total-wipeout case the old
         # `p > 0` guard missed (e.g. Turso unreachable → 0 processed → green).
-        total = p + f
-        if p == 0:
-            logger.error(f"[{market}] NOTHING processed (p=0, f={f}) — likely data/DB "
-                         f"outage. Exiting 1.")
-            sys.exit(1)
-        if total > 0 and f > total * 0.20:
-            logger.error(f"[{market}] High failure rate: {f}/{total} ({f/total:.0%}). Exiting 1.")
-            sys.exit(1)
+        code = run_exit_code(market, p, f, pending, logger)
+        if code:
+            sys.exit(code)
 
     finally:
         release_collection_lock(market)

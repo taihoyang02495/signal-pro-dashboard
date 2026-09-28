@@ -132,7 +132,8 @@ def test_unpublished_session_is_not_backdated():
                    frames={t: _frame("2026-09-23") for t in ("AAA", "BBB", "CCC")})
     _setup(world); world._ready = True
     _store("2026-09-23", ["AAA", "BBB", "CCC"])
-    _run(world)
+    out = _run(world)
+    assert out == (0, 0, 0, 3), f"(processed, failed, inflections, pending): {out}"
     assert _rows("2026-09-24") == {}, "no row may be written for an unpublished session"
     assert all(v == ("SELL (no position)", 50.0) for v in _rows("2026-09-23").values()), \
         f"yesterday must be untouched: {_rows('2026-09-23')}"
@@ -190,12 +191,31 @@ def test_fallback_download_of_another_day_is_pending():
     print("  ok    a fallback download that stops short of the session is pending too")
 
 
+class _Log:
+    def __init__(self): self.lines = []
+    def info(self, m): self.lines.append(m)
+    def error(self, m): self.lines.append(m)
+
+
+def test_exit_code_tells_waiting_from_broken():
+    """TWSE 2026-09-28 (Teachers' Day, not in the calendar): every ticker had no
+    bar, nothing was written — correct — but the run exited 1 as an outage."""
+    L = _Log()
+    assert C.run_exit_code("TW", 0, 0, 100, L) == 0, "all pending is waiting, not broken"
+    assert C.run_exit_code("US", 0, 0, 0, L) == 1, "nothing processed and nothing pending is broken"
+    assert C.run_exit_code("US", 0, 5, 245, L) == 1, "failures with nothing written stay red"
+    assert C.run_exit_code("KR", 100, 40, 0, L) == 1, "more than 20% failed"
+    assert C.run_exit_code("KR", 150, 0, 0, L) == 0
+    print("  ok    an all-pending run (holiday, unpublished close) exits 0; an outage still exits 1")
+
+
 def main():
     tests = [test_holiday_rerun_keeps_what_it_skipped,
              test_unpublished_session_is_not_backdated,
              test_late_close_is_picked_up_by_the_next_run,
              test_window_is_anchored_to_the_session,
-             test_fallback_download_of_another_day_is_pending]
+             test_fallback_download_of_another_day_is_pending,
+             test_exit_code_tells_waiting_from_broken]
     print("collect_market (end to end, SQLite):")
     for t in tests:
         t()
