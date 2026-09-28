@@ -56,6 +56,10 @@ EXPECTED = {
     "xsection": (30, ("US", "KR", "TW")),   # rides collect; writes daily_bars
     "kr_altdata": (30, ("KR",)),            # rides collect-kr
     "freshness": (12, ("-",)),              # every 6h
+    # The screening handoff to INVESTMENTS (scripts/handoff_push.sh). It rode
+    # the hosted collect jobs only, so when they were blocked on 2026-09-16 it
+    # stopped for 12 days and nothing here could say so.
+    "handoff": (30, ("US", "KR", "TW")),
     # Phase 1 of flip_book_v2_prereg.md. A book that stops updating silently
     # would be discovered six months later, when the record was supposed to be
     # the evidence.
@@ -69,7 +73,7 @@ EXPECTED = {
 # is SESSION_GRACE_H in the past — and a heartbeat counts if it is no earlier than
 # SESSION_EARLY_H before that run time. Exchange holidays need no calendar: the
 # crons still fire on them and a no-op run beats (#49).
-SESSION_STEPS = {"collect", "xsection", "kr_altdata"}
+SESSION_STEPS = {"collect", "xsection", "kr_altdata", "handoff"}
 SESSION_RUN_UTC = {"US": (21, 0), "KR": (7, 30), "TW": (7, 30)}
 SESSION_GRACE_H = 12
 SESSION_EARLY_H = 3
