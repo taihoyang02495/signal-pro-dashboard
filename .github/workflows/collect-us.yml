@@ -106,189 +106,25 @@ jobs:
             --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
 
-      # screening_v3 / Path G — enrich today's flipped tickers with
-      # preliminary research (moat / growth / valuation / catalysts).
-      # ANTHROPIC_API_KEY is intentionally allowed to be empty per spec;
-      # the underlying preliminary_research.py degrades gracefully — moats
-      # for current-portfolio tickers come from a hardcoded fallback dict,
-      # new-name moats stay None. This step never fails the workflow:
-      # `continue-on-error` ensures a flaky yfinance call can't red-flag
-      # the collect run, which is the more critical of the two.
-      - name: Enrich today's flipped tickers
-        if: ${{ inputs.skip_enrichment != true }}
-        continue-on-error: true
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # SEC requires a declaring contact string on every EDGAR request and
-          # blocks undeclared crawlers. When this secret is unset the EDGAR
-          # catalyst source stays OFF and catalysts fall back to yfinance-only
-          # (scheduled events), which is exactly the pre-2026-08 behaviour.
-          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
-          REF_DATE_INPUT: ${{ inputs.ref_date }}
-        run: |
-          # Forward --ref-date if a backfill override was given, else let
-          # enrichment default to NY-tz-today (matches render's resolution).
-          if [ -n "${REF_DATE_INPUT:-}" ]; then
-            .venv/bin/python scripts/preliminary_research_enrichment.py \
-              --market US \
-              --ensure-schema \
-              --ref-date "$REF_DATE_INPUT"
-          else
-            .venv/bin/python scripts/preliminary_research_enrichment.py \
-              --market US \
-              --ensure-schema
-          fi
-
-      # screening_v3 / Path I' (bridge variant, 2026-05-11) — render today's
-      # digest from Turso and commit it to the private investments-handoff
-      # bridge repo via SSH deploy key, replacing the prior Drive-upload path.
-      #
-      # Why bridge repo instead of Drive (per SHARED_CONTEXT.md OPEN #4):
-      #   - 2026-05-08 Drive scope reduction (`drive.file`) created Chat-side
-      #     write constraints; architecture overall depends less on Drive.
-      #   - launchd-based Drive auto-move was built 2026-05-10, suspended
-      #     same day. Files stranded at Drive root since.
-      #   - GitHub bridge: versioned, auditable (git log), no third-party
-      #     OAuth scope risk, aligns Code+Cowork+Chat on a single
-      #     source-of-truth pattern.
-      #
-      # Bridge repo: ${{ vars.HANDOFF_REPO }}
-      # Deploy key (write access) in repo Secrets as INVESTMENTS_HANDOFF_DEPLOY_KEY.
-      #
-      # Destinations in bridge repo:
-      #   - Digest archive (always): screening/screening_<RESOLVED_DATE>.md
-      #   - Staging proposal (when actionable=true):
-      #     staging/proposal_<RESOLVED_DATE>_0500_screening.md
-      #
-      # Render logic preserved from Path I' (Bug 2 fix, 2026-04-27):
-      # render_digest.py defaults to NY's local today, walks Sat/Sun/holiday
-      # back to most recent NYSE session via
-      # lib.digest_renderer.resolve_us_trading_day. RESOLVED_DATE is read OUT
-      # of the rendered digest's frontmatter so filename and content can
-      # never disagree.
-      #
-      # `continue-on-error: true` matches the enrichment step's posture —
-      # collect is the load-bearing operation; a bridge-push glitch
-      # (concurrent push collision, transient SSH) shouldn't red-flag the
-      # run. Persistent failures show up in the next morning's bridge-repo
-      # gap, which the Mac-side fetcher and Cowork session-start check
-      # surface as stale-state alerts.
-      - name: Render digest and commit to investments-handoff bridge
+      # Enrich the session's flipped tickers, render the screening digest, push
+      # it (and the staging proposal when actionable) to the investments-handoff
+      # bridge, and beat `handoff/US`. One script, shared with the Mac stopgap
+      # (scripts/handoff_push.sh): when this job was billing-blocked on
+      # 2026-09-16 the handoff lived only here and stopped for 12 days unseen.
+      # The session is the newest STORED one, so a close Yahoo has not
+      # published yet never renders an empty digest. Never fails the run.
+      - name: Hand the screening over to INVESTMENTS (enrich, render, push)
         if: ${{ inputs.skip_drive_upload != true }}
         continue-on-error: true
         env:
+          PYTHON: .venv/bin/python
+          HANDOFF_REPO: ${{ vars.HANDOFF_REPO }}
           INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
+          HANDOFF_SKIP_ENRICH: ${{ inputs.skip_enrichment == true && '1' || '0' }}
           REF_DATE_INPUT: ${{ inputs.ref_date }}
-        run: |
-          set -euo pipefail
-
-          # ── 1. Render the digest (unchanged from Path I') ──
-          # If user passed a ref_date via workflow_dispatch, forward it; else
-          # let render_digest default to NY's local today (which it then
-          # walks back to a trading day if needed). Either way, the digest's
-          # frontmatter is the single source of truth for the resolved date.
-          if [ -n "${REF_DATE_INPUT:-}" ]; then
-            echo "rendering digest with override ref_date=$REF_DATE_INPUT..."
-            .venv/bin/python scripts/render_digest.py \
-              --market US \
-              --ref-date "$REF_DATE_INPUT" \
-              --out /tmp/digest.md
-          else
-            echo "rendering digest with auto-resolved ref_date (NY today)..."
-            .venv/bin/python scripts/render_digest.py \
-              --market US \
-              --out /tmp/digest.md
-          fi
-          echo "digest size: $(wc -c < /tmp/digest.md) bytes"
-          echo "--- frontmatter ---"
-          awk '/^---$/{c++; next} c==1{print} c==2{exit}' /tmp/digest.md
-          echo "-------------------"
-
-          # Read the resolved ref_date + flip_count OUT of the rendered file
-          # (single source of truth; used for filename + commit message).
-          RESOLVED_DATE=$(awk -F': ' '/^ref_date:/{print $2; exit}' /tmp/digest.md)
-          FLIP_COUNT=$(awk -F': ' '/^flip_count:/{print $2; exit}' /tmp/digest.md)
-          if [ -z "$RESOLVED_DATE" ]; then
-            echo "ERROR: failed to extract ref_date from digest frontmatter" >&2
-            exit 1
-          fi
-          echo "resolved ref_date: $RESOLVED_DATE  flip_count: ${FLIP_COUNT:-?}"
-
-          # ── 2. Set up SSH deploy key for bridge repo ──
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$INVESTMENTS_HANDOFF_DEPLOY_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
-
-          # ── 3. Clone bridge repo ──
-          rm -rf /tmp/handoff
-          git clone --depth=10 ${{ vars.HANDOFF_REPO }} /tmp/handoff
-          cd /tmp/handoff
-          mkdir -p screening staging
-
-          # ── 4. Copy the rendered files into bridge tree ──
-          # Option X guard (2026-05-26): do NOT overwrite an existing >0-flip
-          # digest with a 0-flip skip-gate re-emit. Trigger case: cron fires on
-          # a non-trading day (US market HOLIDAY, e.g. Memorial Day; or a
-          # weekend tail) → resolve_us_trading_day walks back to an
-          # already-collected session → Bug-6 skip-gate skips collection → 0
-          # inflections → 0-flip render. Without this guard the re-emit
-          # clobbers the bridge's good digest for that date (observed
-          # 2026-05-25 Memorial Day: [US 2026-05-22] 4 flips → overwritten with
-          # 0 flips). NOTE: this also no-ops a genuine force=true re-run that
-          # legitimately yields 0 flips for a date that previously had flips —
-          # acceptable trade-off; preserving the higher-flip digest is safer.
-          TARGET="screening/screening_${RESOLVED_DATE}.md"
-          if [ -f "$TARGET" ] && [ "${FLIP_COUNT:-0}" = "0" ]; then
-            EXISTING_FLIPS=$(awk -F': ' '/^flip_count:/{print $2; exit}' "$TARGET" | tr -dc '0-9')
-            if [ -n "$EXISTING_FLIPS" ] && [ "$EXISTING_FLIPS" -gt 0 ]; then
-              echo "GUARD: $TARGET already has $EXISTING_FLIPS flips; new render has 0 (skip-gate re-emit on non-trading day). Skipping overwrite + commit to preserve good digest."
-              exit 0
-            fi
-          fi
-          cp /tmp/digest.md "$TARGET"
-          echo "wrote $TARGET"
-
-          # Gate the staging proposal on the actionable flag in YAML
-          # frontmatter. ^ anchored to avoid matching the literal word
-          # elsewhere in the body.
-          if grep -Eq '^actionable: true$' /tmp/digest.md; then
-            cp /tmp/digest.md "staging/proposal_${RESOLVED_DATE}_0500_screening.md"
-            echo "actionable=true; wrote staging/proposal_${RESOLVED_DATE}_0500_screening.md"
-          else
-            echo "actionable=false; skipping staging proposal write"
-          fi
-
-          # ── 5. Commit (skip if no changes) ──
-          git config user.email "code-side-automation@noreply.local"
-          git config user.name  "Path I' US Collector"
-          git add screening/ staging/
-          if git diff --cached --quiet; then
-            echo "no changes to commit (bridge already up to date)"
-            exit 0
-          fi
-          git commit -m "[US ${RESOLVED_DATE}] Daily screening — ${FLIP_COUNT:-?} flips"
-
-          # ── 6. Push with retry (handles concurrent commits from KR/TW runs
-          #       on the rare workflow_dispatch parallel case). ──
-          for attempt in 1 2 3; do
-            if git push origin main; then
-              echo "pushed on attempt ${attempt}"
-              break
-            fi
-            echo "push attempt ${attempt} failed; rebase + retry..."
-            # On a rebase conflict, ABORT to restore a clean tree (never push a
-            # half-rebased/conflicted state); the loop then retries cleanly.
-            git pull --rebase --autostash origin main \
-              || { echo "::warning::rebase failed (attempt ${attempt}); aborting"; git rebase --abort 2>/dev/null || true; }
-            sleep $((attempt * 3))
-            if [ "$attempt" = "3" ]; then
-              echo "ERROR: push failed after 3 attempts" >&2
-              exit 1
-            fi
-          done
+        run: bash scripts/handoff_push.sh US "${REF_DATE_INPUT:-}"
 
       # v2 shadow emission (signal-pro-program narrowed Phase 3, 2026-06-12):
       # classifies the trailing window's flips under the v2 emission rules
