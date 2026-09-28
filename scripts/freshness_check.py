@@ -48,24 +48,48 @@ KR_ALT_PAUSED_UNTIL = os.environ.get("FRESHNESS_KR_ALT_PAUSED_UNTIL", "").strip(
 HEARTBEAT_PAUSED_UNTIL = os.environ.get("FRESHNESS_HEARTBEAT_PAUSED_UNTIL", "").strip()
 
 
+# How long a collector may wait on a session with no bar before old data is
+# stale again. A close Yahoo is late with shows up within a day; an exchange
+# holiday the calendar lacks is replaced by the next real session within a day.
+WAITING_MAX_H = float(os.environ.get("FRESHNESS_WAITING_MAX_H", "30"))
+
+
 def collector_covers(market: str, latest: str, now=None) -> str | None:
     """Why `latest` is current although it is old, or None.
 
     The collector records the session each run was about (the latest session
-    that had closed, per the exchange calendar). If it is not silent and that
-    session is `latest`, the exchange has simply not traded since. A collector
-    waiting on a close Yahoo never publishes records a NEWER session, so a
-    stuck feed is still caught by the age rule."""
+    that had closed, per the exchange calendar). If it is not silent:
+      * and that session IS `latest`, the exchange has not traded since
+        (a holiday the calendar knows — KR Chuseok 2026-09-24..26);
+      * and it is a NEWER session for which no ticker had a bar yet — its open
+        UNPUBLISHED alert says so — the collector is waiting: on a close Yahoo
+        has not published, or on a day the exchange was closed but the calendar
+        says otherwise (TWSE 2026-09-28, Teachers' Day). That counts as current
+        for WAITING_MAX_H after the wait began, then pages as stale, so a feed
+        stuck on a close that never comes is still caught."""
     try:
+        from datetime import timezone
         from lib.alerts import stale_steps
         r = execute("SELECT last_ok_at, session FROM pipeline_heartbeat "
                     "WHERE step='collect' AND market=?", [market])
-        if not r.rows or r.rows[0][1] != latest:
+        if not r.rows or not r.rows[0][1]:
             return None
+        beat, session = r.rows[0]
         if any(s["step"] == "collect" and s["market"] == market for s in stale_steps(now)):
             return None
-        return (f"exchange closed since — the collector's run at {r.rows[0][0]} UTC "
-                f"found {latest} to be the latest session")
+        if session == latest:
+            return (f"exchange closed since — the collector's run at {beat} UTC "
+                    f"found {latest} to be the latest session")
+        if session > latest:
+            w = execute("SELECT opened_at FROM alerts WHERE source='collect' AND code='UNPUBLISHED' "
+                        "AND market=? AND resolved_at IS NULL", [market]).rows
+            if w:
+                since = datetime.strptime(w[0][0], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                waited = ((now or datetime.now(timezone.utc)) - since).total_seconds() / 3600
+                if waited <= WAITING_MAX_H:
+                    return (f"waiting — no ticker has a bar for {session} yet (unpublished close "
+                            f"or exchange holiday), {waited:.0f}h of {WAITING_MAX_H:.0f}h")
+        return None
     except Exception:
         return None
 
