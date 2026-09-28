@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib.alerts import EXPECTED, ensure_tables, heartbeats, open_alerts  # noqa: E402
+from lib.alerts import EXPECTED, ensure_tables, heartbeats, open_alerts, stale_steps  # noqa: E402
 from lib.rewrite_guard import recent as recent_rewrites  # noqa: E402
 from lib.turso_db import execute  # noqa: E402
 
@@ -46,6 +46,7 @@ def collect(now: datetime | None = None) -> dict:
     alerts = open_alerts()
     hb = {(h["step"], h["market"]): h for h in heartbeats()}
 
+    silent = {(x["step"], x["market"]) for x in stale_steps(now)}
     steps = []
     for step, (limit, markets) in EXPECTED.items():
         for market in markets:
@@ -53,7 +54,8 @@ def collect(now: datetime | None = None) -> dict:
             steps.append(dict(step=step, market=market, limit_h=limit,
                               last_ok=h["last_ok_at"] if h else None,
                               rows=h["rows"] if h else None,
-                              age_h=_age_h(h["last_ok_at"], now) if h else None))
+                              age_h=_age_h(h["last_ok_at"], now) if h else None,
+                              silent=(step, market) in silent))
 
     data = []
     for m in MARKETS:
@@ -73,9 +75,14 @@ def collect(now: datetime | None = None) -> dict:
         rewrites = recent_rewrites(24)
     except Exception:
         rewrites = []
+    try:
+        from scripts.actions_usage import status as actions_status
+        actions = actions_status(now)
+    except Exception:
+        actions = None
     return dict(generated_at=now.strftime("%Y-%m-%d %H:%M UTC"), alerts=alerts,
                 steps=steps, data=data, opened_24h=opened, resolved_24h=resolved,
-                rewrites_24h=rewrites)
+                rewrites_24h=rewrites, actions=actions)
 
 
 def render(d: dict) -> str:
@@ -88,13 +95,19 @@ def render(d: dict) -> str:
     for x in d["data"]:
         out.append(f"  {x['market']:3} latest {x['latest'] or '—'}  ({x['rows']} rows)")
 
+    a = d.get("actions")
+    if a:
+        out.append("")
+        out.append(f"ACTIONS  {a['used']} of {a['allowance']} GitHub-hosted minutes since "
+                   f"{a['cycle_start']} ({a['share']:.0%}; {a['reserve']} kept for production)")
+
     out.append("")
     out.append("STEPS (when each last said it ran)")
     for s in sorted(d["steps"], key=lambda s: (s["step"], s["market"])):
         if s["last_ok"] is None:
             state = "NEVER REPORTED"
-        elif s["age_h"] is not None and s["age_h"] > s["limit_h"]:
-            state = f"SILENT {s['age_h']:.0f}h (limit {s['limit_h']}h)"
+        elif s.get("silent"):
+            state = f"SILENT {s['age_h']:.0f}h"
         else:
             state = f"ok {s['age_h']:.0f}h ago, {s['rows']} rows"
         out.append(f"  {s['step']}/{s['market']:3} {state}")
