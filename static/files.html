@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Signal Pro — Files</title>
+<style>
+  :root {
+    --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
+    --fg: #e6edf3; --fg2: #8b949e;
+    --border: #30363d; --accent: #58a6ff;
+    --ok: #3fb950; --bad: #f85149; --warn: #f0883e;
+    --btn: #238636; --btn-hover: #2ea043;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  header h1 { font-size: 20px; font-weight: 600; }
+  header nav { display: flex; gap: 12px; font-size: 13px; }
+  header .spacer { flex: 1; }
+  .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  button, .btn { background: var(--bg3); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
+    font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  button:hover, .btn:hover { border-color: var(--fg2); }
+  button.primary { background: var(--btn); border-color: var(--btn); color: #fff; }
+  button.primary:hover { background: var(--btn-hover); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font: inherit; min-width: 0; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  label { font-size: 12px; color: var(--fg2); display: block; margin-bottom: 4px; }
+  .hidden { display: none !important; }
+  .muted { color: var(--fg2); font-size: 12px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 20px; margin-top: 8px; }
+
+  #login { max-width: 360px; margin: 12vh auto 0; }
+  #login form { display: flex; gap: 8px; margin-top: 12px; }
+  #login input { flex: 1; }
+
+  .usage { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg2); }
+  .bar { width: 140px; height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ok); }
+
+  .drop { border: 2px dashed var(--border); border-radius: 8px; padding: 26px 12px; text-align: center; cursor: pointer; color: var(--fg2); }
+  .drop.over { border-color: var(--accent); color: var(--fg); background: rgba(88,166,255,.06); }
+  .drop strong { color: var(--fg); }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .meta input { width: 100%; }
+  .queue { margin-top: 10px; display: grid; gap: 6px; }
+  .q { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-size: 13px; }
+  .q .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q .bar { width: 100%; grid-column: 1 / -1; }
+  .q.done .bar i { background: var(--ok); } .q.fail .bar i { background: var(--bad); } .q .bar i { background: var(--accent); }
+
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .filters input { flex: 1; min-width: 160px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; font-weight: 500; color: var(--fg2); padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 9px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td.num { white-space: nowrap; color: var(--fg2); font-size: 13px; }
+  .fname { font-weight: 500; word-break: break-all; }
+  .chips { margin-top: 3px; display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--bg3); color: var(--fg2); }
+  .chip.folder { color: var(--accent); }
+  .days { font-size: 12px; } .days.soon { color: var(--warn); font-weight: 600; }
+  .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .versions td { background: var(--bg); font-size: 13px; }
+  .empty { text-align: center; color: var(--fg2); padding: 30px 0; }
+
+  dialog { background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; width: min(420px, 92vw); margin: auto; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog .row { margin-bottom: 12px; } dialog input { width: 100%; }
+  dialog .acts { margin-top: 6px; }
+
+  @media (max-width: 720px) {
+    .meta { grid-template-columns: 1fr; }
+    thead { display: none; }
+    table, tbody, tr, td { display: block; width: 100%; }
+    tr.file { border-bottom: 1px solid var(--border); padding: 8px 0; }
+    tr.file td { border: 0; padding: 3px 0; }
+    td.num { display: inline-block; width: auto; margin-right: 12px; }
+    .acts { justify-content: flex-start; }
+    .versions td { padding: 6px 8px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>파일 보관함</h1>
+    <nav><a href="/signals">Signals</a><a href="/dashboard">Dashboard</a><a href="/holdings">Holdings</a></nav>
+    <span class="spacer"></span>
+    <div class="usage hidden" id="usage"><span id="usageText"></span><span class="bar"><i id="usageBar"></i></span></div>
+    <button id="logout" class="hidden">로그아웃</button>
+  </header>
+
+  <section id="login" class="card hidden">
+    <div style="font-weight:600">비밀번호를 입력하세요</div>
+    <div class="muted">이 기기에서는 30일 동안 로그인이 유지됩니다.</div>
+    <form id="loginForm">
+      <input type="password" id="password" autocomplete="current-password" required autofocus>
+      <button class="primary" type="submit">로그인</button>
+    </form>
+    <div class="err" id="loginErr"></div>
+  </section>
+
+  <main id="app" class="hidden">
+    <section class="card">
+      <div class="drop" id="drop" tabindex="0">
+        <strong>파일을 여기로 끌어다 놓거나 클릭해서 선택</strong><br>
+        <span class="muted" id="dropHint">파일당 최대 100MB · 모든 형식 · 올린 날로부터 30일 보관</span>
+      </div>
+      <input type="file" id="picker" multiple hidden>
+      <div class="meta">
+        <div><label for="upFolder">폴더 (선택)</label><input id="upFolder" list="folderList" placeholder="예: 리서치/MU"></div>
+        <div><label for="upTags">태그 (쉼표로 구분, 선택)</label><input id="upTags" placeholder="예: 모델, 3Q26"></div>
+      </div>
+      <datalist id="folderList"></datalist>
+      <div class="queue" id="queue"></div>
+    </section>
+
+    <section class="card">
+      <div class="filters">
+        <select id="fFolder"><option value="">모든 폴더</option></select>
+        <input id="fText" placeholder="이름·태그 검색">
+      </div>
+      <table>
+        <thead><tr><th>파일</th><th>크기</th><th>올린 날</th><th>남은 기간</th><th></th></tr></thead>
+        <tbody id="list"></tbody>
+      </table>
+      <div class="err" id="listErr"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <div class="row"><label for="eName">이름</label><input id="eName" required></div>
+    <div class="row"><label for="eFolder">폴더</label><input id="eFolder" list="folderList"></div>
+    <div class="row"><label for="eTags">태그 (쉼표로 구분)</label><input id="eTags"></div>
+    <div class="muted">이름을 바꾸면 모든 버전이 새 이름으로 내려받아집니다.</div>
+    <div class="err" id="editErr"></div>
+    <div class="acts"><button value="cancel" formnovalidate>취소</button><button class="primary" id="editSave" value="save">저장</button></div>
+  </form>
+</dialog>
+
+<script type="module">
+import { uploadPresigned } from "/static/vendor/vercel-blob-client.js";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const DAY = 864e5;
+let state = { files: [], usage: null, open: new Set() };
+
+async function api(action, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-vault": "1" }, body: JSON.stringify(body) };
+  const r = await fetch(`/api/files/${action}`, { credentials: "same-origin", ...opt });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && action !== "login") { showLogin(); throw new Error(j.error || "로그인이 필요합니다."); }
+  if (!r.ok) throw new Error(j.error || `요청 실패 (${r.status})`);
+  return j;
+}
+
+const mb = (n) => !n ? "0MB" : n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
+const date = (ms) => new Date(ms).toLocaleDateString("ko-KR", { year: "2-digit", month: "2-digit", day: "2-digit" });
+const left = (ms) => Math.ceil((ms - Date.now()) / DAY);
+
+function showLogin() {
+  $("app").classList.add("hidden"); $("logout").classList.add("hidden"); $("usage").classList.add("hidden");
+  $("login").classList.remove("hidden"); $("password").focus();
+}
+function showApp() {
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden"); $("logout").classList.remove("hidden"); $("usage").classList.remove("hidden");
+}
+
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("loginErr").textContent = "";
+  try {
+    await api("login", { password: $("password").value });
+    $("password").value = "";
+    showApp(); await refresh();
+  } catch (err) { $("loginErr").textContent = err.message; }
+});
+$("logout").addEventListener("click", async () => { await api("logout", {}).catch(() => {}); showLogin(); });
+
+// ---------------------------------------------------------------- list
+async function refresh() {
+  try {
+    const j = await api("list");
+    state.files = j.files; state.usage = j.usage;
+    $("listErr").textContent = "";
+    render();
+  } catch (err) { $("listErr").textContent = err.message; }
+}
+
+function render() {
+  const u = state.usage;
+  if (u) {
+    const pct = Math.min(100, (u.bytes / u.cap) * 100);
+    $("usageText").textContent = `${mb(u.bytes)} / ${Math.round(u.cap / 1048576)}MB`;
+    $("usageBar").style.width = `${pct}%`;
+    $("usageBar").style.background = pct > 80 ? "var(--warn)" : "var(--ok)";
+  }
+  const folders = [...new Set(state.files.map((f) => f.folder).filter(Boolean))].sort();
+  const cur = $("fFolder").value;
+  $("fFolder").innerHTML = `<option value="">모든 폴더</option>` + folders.map((f) => `<option${f === cur ? " selected" : ""}>${esc(f)}</option>`).join("");
+  $("folderList").innerHTML = folders.map((f) => `<option value="${esc(f)}">`).join("");
+
+  const fFolder = $("fFolder").value, q = $("fText").value.trim().toLowerCase();
+  const rows = state.files.filter((f) => (!fFolder || f.folder === fFolder || f.folder.startsWith(fFolder + "/"))
+    && (!q || f.name.toLowerCase().includes(q) || f.tags.some((t) => t.toLowerCase().includes(q))));
+  if (!rows.length) {
+    $("list").innerHTML = `<tr><td colspan="5" class="empty">${state.files.length ? "검색 결과가 없습니다." : "아직 올린 파일이 없습니다."}</td></tr>`;
+    return;
+  }
+  $("list").innerHTML = rows.map((f) => {
+    const v = f.versions[0], d = left(v.expiresAt), n = f.versions.length, open = state.open.has(f.gkey);
+    const chips = (f.folder ? `<span class="chip folder">${esc(f.folder)}</span>` : "") + f.tags.map((t) => `<span class="chip">#${esc(t)}</span>`).join("");
+    let html = `<tr class="file" data-g="${esc(f.gkey)}">
+      <td><div class="fname">${esc(f.name)}</div>${chips ? `<div class="chips">${chips}</div>` : ""}</td>
+      <td class="num">${mb(v.size)}</td>
+      <td class="num">${date(v.uploadedAt)}${n > 1 ? ` · v${v.version}` : ""}</td>
+      <td class="num"><span class="days${d <= 3 ? " soon" : ""}">${d <= 0 ? "오늘 만료" : `${d}일 남음`}</span></td>
+      <td><div class="acts">
+        <button data-act="download" data-id="${esc(v.id)}">다운로드</button>
+        <button data-act="extend">30일 연장</button>
+        ${n > 1 ? `<button data-act="versions">버전 ${n}</button>` : ""}
+        <button data-act="edit">편집</button>
+        <button data-act="delete" class="danger">삭제</button>
+      </div></td></tr>`;
+    if (open && n > 1) {
+      html += f.versions.map((x) => `<tr class="versions" data-g="${esc(f.gkey)}">
+        <td>v${x.version}${x === v ? " (최신)" : ""}</td><td class="num">${mb(x.size)}</td><td class="num">${date(x.uploadedAt)}</td>
+        <td class="num"><span class="days${left(x.expiresAt) <= 3 ? " soon" : ""}">${left(x.expiresAt)}일 남음</span></td>
+        <td><div class="acts"><button data-act="download" data-id="${esc(x.id)}">다운로드</button>
+        <button data-act="delete-version" data-id="${esc(x.id)}" class="danger">이 버전 삭제</button></div></td></tr>`).join("");
+    }
+    return html;
+  }).join("");
+}
+
+$("fFolder").addEventListener("change", render);
+$("fText").addEventListener("input", render);
+
+$("list").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const gkey = b.closest("tr").dataset.g;
+  const f = state.files.find((x) => x.gkey === gkey);
+  if (!f) return;
+  const act = b.dataset.act;
+  try {
+    if (act === "versions") { state.open.has(gkey) ? state.open.delete(gkey) : state.open.add(gkey); render(); return; }
+    if (act === "edit") return openEdit(f);
+    if (act === "download") return await download(b);
+    if (act === "extend") { b.disabled = true; await api("extend", { gkey }); }
+    if (act === "delete") {
+      const n = f.versions.length;
+      if (!confirm(`"${f.name}"${n > 1 ? `의 모든 버전(${n}개)` : ""}을 삭제할까요? 되돌릴 수 없습니다.`)) return;
+      await api("delete", { gkey });
+    }
+    if (act === "delete-version") {
+      if (!confirm("이 버전을 삭제할까요? 되돌릴 수 없습니다.")) return;
+      await api("delete", { id: b.dataset.id });
+    }
+    await refresh();
+  } catch (err) { $("listErr").textContent = err.message; b.disabled = false; }
+});
+
+// ---------------------------------------------------------------- download
+// The server hands out a 5-minute signed URL; the page fetches it and saves the file under the name kept in the
+// vault (Blob's own header would give a percent-encoded name for Korean file names).
+async function download(b) {
+  const label = b.textContent;
+  b.disabled = true;
+  try {
+    const { url, name, size } = await api(`download?id=${encodeURIComponent(b.dataset.id)}`);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`다운로드 실패 (${r.status})`);
+    const parts = [];
+    let got = 0;
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      b.textContent = `${Math.floor((got / size) * 100)}%`;
+    }
+    const href = URL.createObjectURL(new Blob(parts, { type: r.headers.get("content-type") || "application/octet-stream" }));
+    const a = Object.assign(document.createElement("a"), { href, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } finally {
+    b.textContent = label; b.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- edit
+let editing = null;
+function openEdit(f) {
+  editing = f;
+  $("eName").value = f.name; $("eFolder").value = f.folder; $("eTags").value = f.tags.join(", ");
+  $("editErr").textContent = "";
+  $("editDlg").showModal();
+}
+$("editForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "save") return;
+  e.preventDefault();
+  $("editSave").disabled = true;
+  try {
+    await api("edit", { gkey: editing.gkey, name: $("eName").value, folder: $("eFolder").value, tags: $("eTags").value });
+    $("editDlg").close(); await refresh();
+  } catch (err) { $("editErr").textContent = err.message; }
+  $("editSave").disabled = false;
+});
+
+// ---------------------------------------------------------------- upload
+const drop = $("drop");
+drop.addEventListener("click", () => $("picker").click());
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("picker").click(); } });
+$("picker").addEventListener("change", () => { sendAll([...$("picker").files]); $("picker").value = ""; });
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => sendAll([...e.dataTransfer.files]));
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+
+async function sendAll(files) {
+  const folder = $("upFolder").value, tags = $("upTags").value;
+  for (const file of files) await sendOne(file, folder, tags);
+  await refresh();
+}
+
+async function sendOne(file, folder, tags) {
+  const row = document.createElement("div");
+  row.className = "q";
+  row.innerHTML = `<span class="name">${esc(file.name)}</span><span class="muted st">준비 중</span><span class="bar"><i style="width:0"></i></span>`;
+  $("queue").prepend(row);
+  const st = row.querySelector(".st"), bar = row.querySelector("i");
+  try {
+    const { pathname } = await api("prepare", { name: file.name, size: file.size });
+    st.textContent = "0%";
+    await uploadPresigned(pathname, file, {
+      access: "private",
+      handleUploadUrl: "/api/files/upload",
+      headers: { "x-vault": "1" },
+      multipart: file.size > 10 * 1048576,
+      contentType: file.type || undefined,
+      onUploadProgress: (p) => { bar.style.width = `${p.percentage}%`; st.textContent = `${Math.floor(p.percentage)}%`; },
+    });
+    const c = await api("commit", { pathname, name: pathname.split("/").pop(), folder, tags });
+    row.classList.add("done"); bar.style.width = "100%";
+    st.textContent = c.version > 1 ? `완료 (v${c.version})` : "완료";
+  } catch (err) {
+    row.classList.add("fail"); bar.style.width = "100%";
+    st.textContent = err.message;
+  }
+}
+
+// ---------------------------------------------------------------- start
+(async () => {
+  try {
+    const s = await (await fetch("/api/files/session", { credentials: "same-origin" })).json();
+    if (!s.configured) { showLogin(); $("loginErr").textContent = "아직 비밀번호가 설정되지 않았습니다."; return; }
+    if (s.authed) { showApp(); await refresh(); } else showLogin();
+  } catch { showLogin(); $("loginErr").textContent = "서버에 연결하지 못했습니다."; }
+})();
+</script>
+</body>
+</html>
