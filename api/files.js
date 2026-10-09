@@ -1,12 +1,13 @@
 // /api/files/* — the file vault behind /files (static/files.html).
-// Files live in a PRIVATE Vercel Blob store; the browser uploads straight to Blob with a one-time client token
-// (functions only take 4.5 MB per request) and downloads through 5-minute signed URLs. File records (folder, tags,
+// Files live in a PRIVATE Vercel Blob store; the browser uploads straight to Blob through a presigned URL for one
+// pathname (functions only take 4.5 MB per request) and downloads through 5-minute signed URLs. File records (folder, tags,
 // versions, expiry) are in Turso. Every action needs the session cookie set by /api/files/login.
 //
-// Env: FILES_PASSWORD_HASH (scripts/vault_password_hash.mjs), BLOB_READ_WRITE_TOKEN + BLOB_STORE_ID (added when the
-// Blob store is connected), TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (already used by the Python API), CRON_SECRET.
+// Env: FILES_PASSWORD_HASH (scripts/vault_password_hash.mjs), BLOB_STORE_ID (added when the Blob store is connected;
+// the SDK signs in with Vercel's short-lived OIDC token, so no long-lived read-write token is needed),
+// TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (already used by the Python API), CRON_SECRET.
 import { del, head, issueSignedToken, list, presignUrl, rename } from "@vercel/blob";
-import { handleUpload } from "@vercel/blob/client";
+import { handleUploadPresigned } from "@vercel/blob/client";
 import { createClient } from "@libsql/client/web";
 import crypto from "node:crypto";
 import {
@@ -100,17 +101,17 @@ async function prepare(req, res) {
 }
 
 async function uploadToken(req, res) {
-  const out = await handleUpload({
+  const out = await handleUploadPresigned({
     body: req.body,
     request: req,
-    onBeforeGenerateToken: async (pathname) => {
+    getSignedToken: async (pathname) => {
       if (!authed(req)) throw new Error("로그인이 필요합니다.");
       if (!PATH_RE.test(pathname)) throw new Error("허용되지 않는 경로입니다.");
+      const validUntil = Date.now() + 30 * MIN;
+      const token = await issueSignedToken({ pathname, operations: ["put"], maximumSizeInBytes: MAX_FILE_BYTES, validUntil });
       return {
-        maximumSizeInBytes: MAX_FILE_BYTES,
-        addRandomSuffix: false,
-        allowOverwrite: false,
-        validUntil: Date.now() + 30 * MIN,
+        token,
+        urlOptions: { maximumSizeInBytes: MAX_FILE_BYTES, addRandomSuffix: false, allowOverwrite: false, validUntil },
       };
     },
   });

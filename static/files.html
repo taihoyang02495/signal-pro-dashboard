@@ -148,7 +148,7 @@
 </dialog>
 
 <script type="module">
-import { upload } from "/static/vendor/vercel-blob-client.js";
+import { uploadPresigned } from "/static/vendor/vercel-blob-client.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -164,7 +164,7 @@ async function api(action, body) {
   return j;
 }
 
-const mb = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
+const mb = (n) => !n ? "0MB" : n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
 const date = (ms) => new Date(ms).toLocaleDateString("ko-KR", { year: "2-digit", month: "2-digit", day: "2-digit" });
 const left = (ms) => Math.ceil((ms - Date.now()) / DAY);
 
@@ -316,7 +316,7 @@ async function sendOne(file, folder, tags) {
   try {
     const { pathname } = await api("prepare", { name: file.name, size: file.size });
     st.textContent = "0%";
-    await upload(pathname, file, {
+    await uploadPresigned(pathname, file, {
       access: "private",
       handleUploadUrl: "/api/files/upload",
       headers: { "x-vault": "1" },
