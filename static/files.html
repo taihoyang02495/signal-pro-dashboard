@@ -141,7 +141,7 @@
     <div class="row"><label for="eName">이름</label><input id="eName" required></div>
     <div class="row"><label for="eFolder">폴더</label><input id="eFolder" list="folderList"></div>
     <div class="row"><label for="eTags">태그 (쉼표로 구분)</label><input id="eTags"></div>
-    <div class="muted">이름을 바꾸면 모든 버전의 다운로드 파일명도 바뀝니다.</div>
+    <div class="muted">이름을 바꾸면 모든 버전이 새 이름으로 내려받아집니다.</div>
     <div class="err" id="editErr"></div>
     <div class="acts"><button value="cancel" formnovalidate>취소</button><button class="primary" id="editSave" value="save">저장</button></div>
   </form>
@@ -227,7 +227,7 @@ function render() {
       <td class="num">${date(v.uploadedAt)}${n > 1 ? ` · v${v.version}` : ""}</td>
       <td class="num"><span class="days${d <= 3 ? " soon" : ""}">${d <= 0 ? "오늘 만료" : `${d}일 남음`}</span></td>
       <td><div class="acts">
-        <a class="btn" href="/api/files/download?id=${encodeURIComponent(v.id)}">다운로드</a>
+        <button data-act="download" data-id="${esc(v.id)}">다운로드</button>
         <button data-act="extend">30일 연장</button>
         ${n > 1 ? `<button data-act="versions">버전 ${n}</button>` : ""}
         <button data-act="edit">편집</button>
@@ -237,7 +237,7 @@ function render() {
       html += f.versions.map((x) => `<tr class="versions" data-g="${esc(f.gkey)}">
         <td>v${x.version}${x === v ? " (최신)" : ""}</td><td class="num">${mb(x.size)}</td><td class="num">${date(x.uploadedAt)}</td>
         <td class="num"><span class="days${left(x.expiresAt) <= 3 ? " soon" : ""}">${left(x.expiresAt)}일 남음</span></td>
-        <td><div class="acts"><a class="btn" href="/api/files/download?id=${encodeURIComponent(x.id)}">다운로드</a>
+        <td><div class="acts"><button data-act="download" data-id="${esc(x.id)}">다운로드</button>
         <button data-act="delete-version" data-id="${esc(x.id)}" class="danger">이 버전 삭제</button></div></td></tr>`).join("");
     }
     return html;
@@ -257,6 +257,7 @@ $("list").addEventListener("click", async (e) => {
   try {
     if (act === "versions") { state.open.has(gkey) ? state.open.delete(gkey) : state.open.add(gkey); render(); return; }
     if (act === "edit") return openEdit(f);
+    if (act === "download") return await download(b);
     if (act === "extend") { b.disabled = true; await api("extend", { gkey }); }
     if (act === "delete") {
       const n = f.versions.length;
@@ -270,6 +271,34 @@ $("list").addEventListener("click", async (e) => {
     await refresh();
   } catch (err) { $("listErr").textContent = err.message; b.disabled = false; }
 });
+
+// ---------------------------------------------------------------- download
+// The server hands out a 5-minute signed URL; the page fetches it and saves the file under the name kept in the
+// vault (Blob's own header would give a percent-encoded name for Korean file names).
+async function download(b) {
+  const label = b.textContent;
+  b.disabled = true;
+  try {
+    const { url, name, size } = await api(`download?id=${encodeURIComponent(b.dataset.id)}`);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`다운로드 실패 (${r.status})`);
+    const parts = [];
+    let got = 0;
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      b.textContent = `${Math.floor((got / size) * 100)}%`;
+    }
+    const href = URL.createObjectURL(new Blob(parts, { type: r.headers.get("content-type") || "application/octet-stream" }));
+    const a = Object.assign(document.createElement("a"), { href, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } finally {
+    b.textContent = label; b.disabled = false;
+  }
+}
 
 // ---------------------------------------------------------------- edit
 let editing = null;

@@ -53,12 +53,13 @@ test("pathnames: new ones match the accepted pattern, others do not", () => {
     "vault/0123456789abcdef0123456789abcdef/a/b.xlsx", "vault/0123456789abcdef0123456789abcdef/"]) {
     assert.doesNotMatch(bad, V.PATH_RE, bad);
   }
-  assert.equal(V.withName(p, "새 이름.xlsx"), p.replace(/[^/]+$/, "새 이름.xlsx"));
 });
 
 test("versions: same folder + same name (any case) is one file", () => {
   assert.equal(V.groupKey("MU", "Model.xlsx"), V.groupKey("mu", "model.XLSX"));
   assert.notEqual(V.groupKey("MU", "Model.xlsx"), V.groupKey("SNDK", "Model.xlsx"));
+  assert.notEqual(V.groupKey("a/b", "c.xlsx"), V.groupKey("a", "b/c.xlsx"), "a slash in a name cannot fake a folder");
+  assert.doesNotMatch(V.groupKey("리서치/MU", "모델.xlsx"), /[\u0000-\u001f]/, "no control characters");
 });
 
 test("expiry: 30 days, extend adds 30 days from the later of expiry or today, at most 90 days ahead", () => {

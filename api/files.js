@@ -1,19 +1,23 @@
 // /api/files/* — the file vault behind /files (static/files.html).
 // Files live in a PRIVATE Vercel Blob store; the browser uploads straight to Blob through a presigned URL for one
-// pathname (functions only take 4.5 MB per request) and downloads through 5-minute signed URLs. File records (folder, tags,
+// pathname (functions only take 4.5 MB per request) and downloads through a 5-minute signed URL, saving the file under
+// the name kept in Turso (Blob's own Content-Disposition percent-encodes non-ASCII names).
+// Signed tokens are store-wide ("*"): Blob mangles a non-ASCII pathname scope (UTF-8 read as Latin-1, 2026-10-09), and
+// the client never gets the signing key — each URL is signed here for one pathname and a URL edited to another path
+// is refused (403 "invalid presigned signature", tested 2026-10-09). File records (folder, tags,
 // versions, expiry) are in Turso. Every action needs the session cookie set by /api/files/login.
 //
 // Env: FILES_PASSWORD_HASH (scripts/vault_password_hash.mjs), BLOB_STORE_ID (added when the Blob store is connected;
 // the SDK signs in with Vercel's short-lived OIDC token, so no long-lived read-write token is needed),
 // TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (already used by the Python API), CRON_SECRET.
-import { del, head, issueSignedToken, list, presignUrl, rename } from "@vercel/blob";
+import { del, head, issueSignedToken, list, presignUrl } from "@vercel/blob";
 import { handleUploadPresigned } from "@vercel/blob/client";
 import { createClient } from "@libsql/client/web";
 import crypto from "node:crypto";
 import {
   CLEAR_COOKIE, LOGIN_LOCK_MIN, LOGIN_MAX_FAILS, MAX_FILE_BYTES, PATH_RE, STORE_CAP_BYTES,
   checkSession, cleanFolder, cleanName, cleanTags, expiryFrom, extendedExpiry, groupKey, makeSession, newPathname,
-  readCookie, sessionCookie, verifyPassword, withName,
+  readCookie, sessionCookie, verifyPassword,
 } from "../lib/vault.js";
 
 const MIN = 60 * 1000;
@@ -108,7 +112,7 @@ async function uploadToken(req, res) {
       if (!authed(req)) throw new Error("로그인이 필요합니다.");
       if (!PATH_RE.test(pathname)) throw new Error("허용되지 않는 경로입니다.");
       const validUntil = Date.now() + 30 * MIN;
-      const token = await issueSignedToken({ pathname, operations: ["put"], maximumSizeInBytes: MAX_FILE_BYTES, validUntil });
+      const token = await issueSignedToken({ pathname: "*", operations: ["put"], maximumSizeInBytes: MAX_FILE_BYTES, validUntil });
       return {
         token,
         urlOptions: { maximumSizeInBytes: MAX_FILE_BYTES, addRandomSuffix: false, allowOverwrite: false, validUntil },
@@ -132,7 +136,9 @@ async function commit(req, res) {
   const dup = (await d.execute({ sql: "SELECT id FROM vault_files WHERE pathname = ?", args: [pathname] })).rows[0];
   if (dup) return send(res, 200, { ok: true, id: dup.id });
   const gkey = groupKey(folder, name);
-  const v = (await d.execute({ sql: "SELECT COALESCE(MAX(version), 0) AS v FROM vault_files WHERE gkey = ?", args: [gkey] })).rows[0];
+  const prev = (await d.execute({ sql: "SELECT version, tags FROM vault_files WHERE gkey = ? ORDER BY version DESC LIMIT 1", args: [gkey] })).rows[0];
+  const v = { v: prev ? Number(prev.version) : 0 };
+  if (!tags.length && prev?.tags) tags.push(...prev.tags.split(","));   // a new version with no tags keeps the file's tags
   const now = Date.now(), id = crypto.randomUUID();
   await d.execute({
     sql: `INSERT INTO vault_files (id, folder, name, gkey, tags, version, size, content_type, pathname, uploaded_at, expires_at)
@@ -172,15 +178,14 @@ async function listFiles(req, res) {
 
 async function download(req, res) {
   const d = await db();
-  const r = (await d.execute({ sql: "SELECT pathname, expires_at FROM vault_files WHERE id = ?", args: [String(req.query.id || "")] })).rows[0];
+  const r = (await d.execute({
+    sql: "SELECT pathname, name, version, size, expires_at FROM vault_files WHERE id = ?", args: [String(req.query.id || "")],
+  })).rows[0];
   if (!r || Number(r.expires_at) <= Date.now()) throw new HttpError(404, "파일이 없거나 만료되었습니다.");
   const validUntil = Date.now() + 5 * MIN;
-  const token = await issueSignedToken({ pathname: r.pathname, operations: ["get"], validUntil });
+  const token = await issueSignedToken({ pathname: "*", operations: ["get"], validUntil });
   const { presignedUrl } = await presignUrl(token, { operation: "get", pathname: r.pathname, access: "private", validUntil });
-  const url = new URL(presignedUrl);
-  url.searchParams.set("download", "1");
-  res.setHeader("Cache-Control", "no-store");
-  res.redirect(302, url.toString());
+  send(res, 200, { url: presignedUrl, name: r.name, size: Number(r.size) });
 }
 
 async function groupRows(d, gkey) {
@@ -201,17 +206,10 @@ async function edit(req, res) {
     const clash = (await d.execute({ sql: "SELECT 1 FROM vault_files WHERE gkey = ? LIMIT 1", args: [gkey] })).rows[0];
     if (clash) throw new HttpError(409, "같은 폴더에 같은 이름의 파일이 이미 있습니다.");
   }
-  for (const r of rows) {
-    let pathname = r.pathname;
-    if (r.name !== name) {   // the download is saved under the blob's last path segment, so the blob moves too
-      pathname = withName(r.pathname, name);
-      await rename(r.pathname, pathname, { access: "private", allowOverwrite: false });
-    }
-    await d.execute({
-      sql: "UPDATE vault_files SET name = ?, folder = ?, gkey = ?, tags = ?, pathname = ? WHERE id = ?",
-      args: [name, folder, gkey, tags, pathname, r.id],
-    });
-  }
+  // downloads are saved under the name kept here, so a rename never touches the blob
+  await d.batch(rows.map((r) => ({
+    sql: "UPDATE vault_files SET name = ?, folder = ?, gkey = ?, tags = ? WHERE id = ?", args: [name, folder, gkey, tags, r.id],
+  })), "write");
   send(res, 200, { ok: true, gkey });
 }
 
