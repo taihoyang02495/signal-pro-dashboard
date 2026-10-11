@@ -74,11 +74,20 @@ def sessions_between(market: str, first: str, last: str) -> list[str]:
 
 
 def previous_sessions(market: str, session: str, n: int) -> list[str]:
-    """The n sessions before `session`, oldest first (excludes `session`)."""
+    """The n sessions before `session`, oldest first (excludes `session`).
+
+    `session` may be a holiday: the sessions are those strictly before that
+    date. (exchange_calendars' previous_session() raises on a non-session, and
+    TW 2026-09-28 — Teacher's Day, a holiday since 2025 — turned a test date
+    into one.)"""
     import pandas as pd
     cal = _cal(market)
-    out, s = [], pd.Timestamp(session)
-    for _ in range(n):
+    out = []
+    if n <= 0:
+        return out
+    s = cal.date_to_session(pd.Timestamp(session) - pd.Timedelta(days=1), direction="previous")
+    out.append(s.strftime("%Y-%m-%d"))
+    for _ in range(n - 1):
         s = cal.previous_session(s)
         out.append(s.strftime("%Y-%m-%d"))
     return out[::-1]

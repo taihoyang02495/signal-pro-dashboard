@@ -121,8 +121,14 @@ def test_session_helpers():
     assert CS.sessions_between("KR", "2026-09-21", "2026-09-28") == \
         ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-28"], \
         CS.sessions_between("KR", "2026-09-21", "2026-09-28")
+    # TW 2026-09-25 (Mid-Autumn) and 09-28 (Teacher's Day) are holidays: from the session after them, and from
+    # the holiday itself, the three sessions before are the same
+    assert CS.previous_sessions("TW", "2026-09-29", 3) == \
+        ["2026-09-22", "2026-09-23", "2026-09-24"], CS.previous_sessions("TW", "2026-09-29", 3)
     assert CS.previous_sessions("TW", "2026-09-28", 3) == \
         ["2026-09-22", "2026-09-23", "2026-09-24"], CS.previous_sessions("TW", "2026-09-28", 3)
+    assert CS.previous_sessions("TW", "2026-09-24", 1) == ["2026-09-23"], CS.previous_sessions("TW", "2026-09-24", 1)
+    assert CS.previous_sessions("TW", "2026-09-24", 0) == []
     try:
         CS.closed_session("JP")
         raise AssertionError("an unknown market must raise")
