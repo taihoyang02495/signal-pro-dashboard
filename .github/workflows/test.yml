@@ -30,7 +30,9 @@ concurrency:
 jobs:
   engine-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # The suite reaches its last steps in 3.5-8 min depending on the runner (the KR gate and bake-off controls
+    # alone took 1.5-5.5 min in Oct 2026 runs); 8 cancelled a passing run. A cap, not a cost: green runs are unchanged.
+    timeout-minutes: 15
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
