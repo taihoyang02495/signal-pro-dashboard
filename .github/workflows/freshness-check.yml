@@ -15,14 +15,7 @@ permissions:
 
 jobs:
   freshness:
-    # TEMPORARY (2026-09-24 -> the 10-01 quota reset): GitHub-hosted jobs are
-    # billing-blocked and fail before their first step, which took the dead
-    # man's switch down with everything else. Self-hosted minutes are free and
-    # still run while the block is on — measured, not assumed: run 35947202517
-    # succeeded on this runner while hosted jobs kept failing at start.
-    # REVERT to `runs-on: ubuntu-latest` once the quota resets; this runner is
-    # one Mac that has to be awake.
-    runs-on: [self-hosted, macos-local]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -44,16 +37,11 @@ jobs:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
       - uses: actions/checkout@v4
-      # TEMPORARY, with the self-hosted runner above: actions/setup-python's
-      # macOS installer writes to /Users/runner/hostedtoolcache, a path that
-      # only exists on GitHub's own images — on this Mac it dies with
-      # "mkdir: /Users/runner: Permission denied" (runs 35947675765,
-      # 35947759453), and AGENT_TOOLSDIRECTORY does not redirect it.
-      # freshness_check.py imports nothing outside the standard library, so the
-      # system python3 runs it unchanged; verified on 3.9.6 and on CI's 3.11.
-      # RESTORE the setup-python step together with runs-on: ubuntu-latest.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Check data freshness (fails if any market stale/thin)
-        run: python3 scripts/freshness_check.py
+        run: python scripts/freshness_check.py
 
       # GitHub-hosted minutes used this billing cycle, counted per job the way
       # GitHub bills them (scripts/actions_usage.py): warns at 75% of the
@@ -63,7 +51,7 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/actions_usage.py --sync
+        run: python scripts/actions_usage.py --sync
 
       # The state as one GitHub issue (scripts/alert_issue.py): body = current
       # digest, edited silently; a comment — which GitHub mails — once a day
@@ -80,4 +68,4 @@ jobs:
         run: |
           daily=""
           [ "$(date -u +%H)" = "00" ] && daily="--daily"
-          python3 scripts/alert_issue.py $daily
+          python scripts/alert_issue.py $daily
