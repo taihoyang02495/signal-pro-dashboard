@@ -135,6 +135,55 @@ def test_phantom_session_detected():
     print("  phantom session: zero-volume cross-section flagged; real / empty not")
 
 
+def test_altdata_step_beats_when_it_ran():
+    """scripts/kr_altdata_daily.py beats on a session (rows written) and on a day
+    with nothing to do, and never after an exception or in a dry run — the step
+    never beat before 2026-10-12, so the pager said "NEVER REPORTED" for weeks."""
+    import importlib
+    import lib.alerts as A
+    import lib.turso_db as TD
+    sys.path.insert(0, os.path.join(REPO, "scripts"))
+    D = importlib.import_module("kr_altdata_daily")
+    beats, saved = [], {}
+
+    def patch(mod, **kw):
+        for k, v in kw.items():
+            saved.setdefault((mod, k), getattr(mod, k, None))   # keep the real one on a second patch
+            setattr(mod, k, v)
+
+    class Empty(Exception):
+        pass
+
+    def fetch(fam, ref, board):
+        if fam == "flows" and board == "KOSDAQ":
+            raise Empty("no rows")
+        return pd.DataFrame({"x": [1, 2, 3]})
+
+    patch(A, ensure_tables=lambda: None,
+          heartbeat=lambda step, market, rows=None, note=None, session=None, **k: beats.append((step, market, rows, session, note)))
+    patch(TD, init_db=lambda: None, log_kr_ingest=lambda *a, **k: None, upsert_kr=lambda fam, rows: len(rows))
+    patch(K, is_krx_session=lambda d: d != "2026-10-09", is_phantom_session=lambda df: False, fetch_xs=fetch,
+          FAMILIES=["ohlcv", "flows"], BOARDS=["KOSPI", "KOSDAQ"], KRXEmptyError=Empty,
+          rows_for_turso=lambda fam, df: list(range(len(df))))
+    argv = sys.argv
+    try:
+        sys.argv = ["x", "--ref-date", "2026-10-08"]; D.main()
+        assert beats[-1][:4] == ("kr_altdata", "KR", 9, "2026-10-08"), beats
+        assert "EMPTY: flows/KOSDAQ" in beats[-1][4], beats[-1]
+        sys.argv = ["x", "--ref-date", "2026-10-09"]; D.main()
+        assert beats[-1][:3] == ("kr_altdata", "KR", 0) and len(beats) == 2, beats
+        sys.argv = ["x", "--ref-date", "2026-10-08", "--dry-run"]; D.main()
+        assert len(beats) == 2, "a dry run must not beat"
+        patch(K, fetch_xs=lambda *a: (_ for _ in ()).throw(RuntimeError("KRX down")))
+        sys.argv = ["x", "--ref-date", "2026-10-08"]; assert D.main() == 0
+        assert len(beats) == 2, "a failed run must not beat"
+    finally:
+        sys.argv = argv
+        for (mod, k), v in saved.items():
+            setattr(mod, k, v)
+    print("  kr_altdata beats on a session and on a holiday; not after a failure or a dry run")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
