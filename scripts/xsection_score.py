@@ -94,10 +94,16 @@ def bar_rows(raw, tickers: list[str], index_sym: str, market: str,
 
 
 def _resolve_ref_date(market: str, ref_date: str | None) -> str:
+    """The session whose bars this run persists: the most recent session that has
+    CLOSED, as the collector targets (lib/collect_session.closed_session).
+    resolve_for_market() answers "today's trading day" in the exchange's own
+    date, which before the open is a session with no bars yet: the 2026-10-12
+    08:43 UTC US run asked for 10-12 and wrote "0 of 380" while 10-09 sat at 2
+    rows, and the 05:23 UTC US fire (01:23 New York) would always have done so."""
     if ref_date:
         return ref_date
-    from lib.digest_renderer import resolve_for_market
-    return resolve_for_market(market)
+    from lib.collect_session import closed_session
+    return closed_session(market)
 
 
 def build_rows(market: str, ref_date: str | None = None, raw=None,
