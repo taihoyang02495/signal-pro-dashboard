@@ -30,6 +30,16 @@ on:
     # (per GitHub docs recommendation). Off-minute reduces drop probability;
     # watchdog.yml catches any fire that drops anyway. Changed 2026-06-12.
     - cron: '7 21 * * 1-5'
+    # Second fire for the same session, 05:23 UTC Tue-Sat (Mon-Fri sessions).
+    # GitHub starts the 21:07 fire ~3.5 h late (00:40-01:45 UTC in Oct 2026),
+    # and at that hour Yahoo had not published the day's bar for any of the 250
+    # tickers on 5 of 8 runs — so every US session arrived a day late, through
+    # the next night's heal, and Friday's on Monday night. This fire collects
+    # it the same morning; when the first fire already stored the session it
+    # finds nothing new and writes nothing (the closed-session skip-gate), and
+    # the handoff re-renders the newest STORED session, so a second run cannot
+    # degrade the bridge digest (the 2026-05-22 Sunday-fire problem above).
+    - cron: '23 5 * * 2-6'
   workflow_dispatch:
     inputs:
       force:

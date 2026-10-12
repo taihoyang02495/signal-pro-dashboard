@@ -73,6 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MARKETS_INPUT: ${{ inputs.markets }}
+          FIRED_BY: ${{ github.event.schedule }}
         run: |
           set -euo pipefail
 
@@ -109,9 +110,18 @@ jobs:
 
           markets = os.environ.get('MARKETS_INPUT', '').split()
           if not markets:
-              # 23:53 UTC fire → US window; 11:53 UTC fire → TW+KR window.
-              utc_hour = dt.datetime.now(dt.timezone.utc).hour
-              markets = ['US'] if utc_hour >= 20 else ['TW', 'KR']
+              # 23:53 UTC fire → US window; 11:53 UTC fire → TW+KR window. Chosen
+              # by the cron that fired, not the clock: GitHub starts these ~3 h
+              # late, so the US fire ran at ~02:50 UTC, read hour < 20 and checked
+              # TW+KR — the US collector was never re-dispatched (found 2026-10-12).
+              fired = os.environ.get('FIRED_BY', '')
+              if fired == '53 23 * * 1-5':
+                  markets = ['US']
+              elif fired == '53 11 * * 1-5':
+                  markets = ['TW', 'KR']
+              else:
+                  utc_hour = dt.datetime.now(dt.timezone.utc).hour
+                  markets = ['US'] if utc_hour >= 20 else ['TW', 'KR']
 
           # Authoritative collector data freshness: latest_data_dates[m] is the
           # MAX(date) of daily_snapshots per market — the same date the dashboard
