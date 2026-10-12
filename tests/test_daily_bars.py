@@ -65,6 +65,24 @@ def test_priceless_rows_are_never_written():
     print("  rows without open/close/date/ticker are dropped")
 
 
+def test_ref_date_is_the_last_closed_session():
+    """Before the open the bars belong to the last CLOSED session, not today's."""
+    from datetime import datetime, timezone
+    import lib.collect_session as CS
+    real = CS.datetime
+    class Clock(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 10, 12, 8, 43, tzinfo=timezone.utc)   # Mon, 04:43 New York
+    CS.datetime = Clock
+    try:
+        assert XS._resolve_ref_date("US", None) == "2026-10-09", XS._resolve_ref_date("US", None)
+        assert XS._resolve_ref_date("US", "2026-10-08") == "2026-10-08"
+    finally:
+        CS.datetime = real
+    print("  ok    bars are dated the last closed session, not a session that has not opened")
+
+
 def test_bar_rows_strict_ref_date():
     d = pd.bdate_range("2026-09-01", "2026-09-14")
     raw = _Raw()
