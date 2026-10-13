@@ -68,7 +68,11 @@ START_NAV_USD = EC.CAPITAL_USD
 # it then would advance the cursor past it, and the flips written later that
 # day would never be acted on: a standing bias against late-published names.
 COMPLETE_SLACK = 2           # rows a session may lack against its recent norm
-WAIT_BEFORE_OPEN_H = 6       # stop waiting this close to the next session's open
+# Stop waiting for a partial session this close to the next session's open. It was
+# 6 h while the book ran twice a day (02:00 and 13:00 UTC); since 2026-10-13 it runs
+# every hour, so 2.5 h still leaves two or three runs before the open and waits for
+# the late-published names (the US 05:23 UTC collect) far longer than 6 h would.
+WAIT_BEFORE_OPEN_H = 2.5
 REFERENCE = {"US": "SPY", "KR": "^KS11", "TW": "^TWII"}   # "did the market trade?"
 
 
@@ -269,6 +273,35 @@ def ready(market: str, day: str) -> tuple[bool, str]:
     return False, f"{n}/{norm:.0f} rows; next open in {hours:.1f}h, waiting for the rest"
 
 
+def hours_past_open(market: str, day: str) -> float | None:
+    """How long ago the session after `day` opened, or None if it has not opened.
+    An order for `day` decided now fills at that open: a positive value means the
+    order is being written after its fill price exists — the one thing this book
+    is built to prevent. It happened to 16 of the first 25 fills (2026-09-29 ..
+    10-08) while the book ran at fixed times that the delayed collectors missed."""
+    h = (_now_utc() - next_session_open(market, day).to_pydatetime()).total_seconds() / 3600
+    return h if h > 0 else None
+
+
+def _flag_late(market: str, late: list[tuple[str, float]], on_time: bool) -> None:
+    """Page a decision written after its fill session opened; clear the page once a
+    session is decided in time again. Monitoring only: the order itself is kept
+    exactly as the registered rule writes it."""
+    try:
+        from lib.alerts import ensure_tables as ea, raise_alert, resolve_alert
+        ea()
+        if late:
+            worst = max(h for _, h in late)
+            raise_alert("flip_book", "LATE_DECISION",
+                        f"{market}: decided {', '.join(d for d, _ in late)} {worst:.1f}h after the "
+                        f"fill session opened — the order exists only after its fill price "
+                        f"(book not run in time, or the session arrived late)", market=market)
+        elif on_time:
+            resolve_alert("flip_book", "LATE_DECISION", market=market)
+    except Exception as e:  # noqa: BLE001
+        print(f"  late-decision alert failed: {e}")
+
+
 def undecided_sessions(market: str, sess: list[str]) -> list[str]:
     """Every session after the last one we decided on, oldest first.
 
@@ -285,7 +318,7 @@ def undecided_sessions(market: str, sess: list[str]) -> list[str]:
 def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> list:
     """Write pending orders from the published state. No prices involved."""
     st = states(market, latest)
-    log = []
+    log, late, on_time = [], [], False
 
     for ticker, p in list(pos.items()):
         sig = st.get(ticker)
@@ -305,6 +338,11 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
             if not dry:
                 _order(market, ticker, "SELL", latest, reason)
             log.append(f"SELL {ticker} ({reason})")
+            h = hours_past_open(market, latest)
+            if h is None:
+                on_time = True
+            elif (latest, h) not in late:
+                late.append((latest, h))
 
     for day in undecided_sessions(market, sess):
         if day < PHASE1_START:
@@ -328,10 +366,18 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
             if not dry:
                 _order(market, t, "BUY", day, "BUY flip")
             log.append(f"BUY {t} (flip {day})")
+        h = hours_past_open(market, day)
+        if h is None:
+            on_time = True
+        elif cands and (day, h) not in late:
+            late.append((day, h))
+            log.append(f"{day}: LATE — decided {h:.1f}h after the fill session opened")
         if not dry:
             execute("INSERT INTO mp_cursor (market,last_decided_date) VALUES (?,?) "
                     "ON CONFLICT(market) DO UPDATE SET last_decided_date=excluded.last_decided_date",
                     [market, day])
+    if not dry:
+        _flag_late(market, late, on_time)
     return log
 
 
