@@ -157,3 +157,16 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/fill_gaps.py --market KR --recent 3
+
+      # Phase 1 book (scripts/model_portfolio.py): decide in the cloud right after
+      # the session lands, so an order never waits for the Mac to wake and is
+      # written before the next open (16 of the first 26 fills were not, while the
+      # book ran only on the Mac at fixed times). The Mac's hourly launchd run stays
+      # as a backup; a per-market lock keeps the two from writing at once. After the
+      # heal so it sees the whole session; never fails the collect job — the
+      # flip_book heartbeat pages if the book stops.
+      - name: Phase 1 book — decide on the session just stored
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/model_portfolio.py --market KR

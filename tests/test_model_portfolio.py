@@ -278,6 +278,23 @@ def test_hourly_runs_wait_for_late_names_until_near_the_open():
     print(f"  ok    a partial session waits until {MP.WAIT_BEFORE_OPEN_H} h before the open, then is decided in time")
 
 
+def test_one_writer_per_market():
+    """The cloud (after each collect) and the Mac (hourly backup) both run the
+    book. A run that finds the market's lock held skips; an expired lock is taken
+    over; a finished run releases it."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES], flips=[("2026-09-25", "N0")])
+    MP.execute("INSERT INTO mp_lock (market, holder, expires_at) VALUES ('US', 'other-run', '2026-09-26 02:10:00')")
+    MP.run("US")
+    assert _orders() == [], "a held lock must make this run skip"
+    MP.execute("UPDATE mp_lock SET expires_at='2026-09-26 01:59:00' WHERE market='US'")   # the other run died
+    MP.run("US")
+    assert [r[0] for r in _orders()] == ["N0"], _orders()
+    assert MP.execute("SELECT COUNT(*) FROM mp_lock").rows[0][0] == 0, "a finished run releases its lock"
+    print("  ok    one writer per market: a held lock skips, an expired one is taken, a finished run releases")
+
+
 def test_normal_shortfall_is_not_waited_on():
     PRICES.clear(); TRADED.clear()
     NOW[0] = "2026-09-26 02:00"
@@ -337,6 +354,7 @@ def main():
              test_waiting_ends_before_the_next_open,
              test_a_decision_after_the_fill_open_is_paged,
              test_hourly_runs_wait_for_late_names_until_near_the_open,
+             test_one_writer_per_market,
              test_normal_shortfall_is_not_waited_on,
              test_fill_session_comes_from_the_calendar_not_the_store,
              test_a_holiday_the_calendar_misses_is_skipped]

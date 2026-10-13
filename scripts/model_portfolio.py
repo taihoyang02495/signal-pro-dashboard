@@ -37,7 +37,7 @@ import argparse
 import os
 import sys
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 warnings.filterwarnings("ignore")
 
@@ -111,6 +111,11 @@ def ensure_tables() -> None:
             UNIQUE(market))
     """)
     execute("""
+        CREATE TABLE IF NOT EXISTS mp_lock (
+            market TEXT NOT NULL, holder TEXT NOT NULL, expires_at TEXT NOT NULL,
+            UNIQUE(market))
+    """)
+    execute("""
         CREATE TABLE IF NOT EXISTS mp_nav (
             market TEXT NOT NULL, date TEXT NOT NULL,
             nav_local REAL NOT NULL, cash_local REAL NOT NULL,
@@ -118,6 +123,36 @@ def ensure_tables() -> None:
             engine_version TEXT, created_at TEXT NOT NULL,
             UNIQUE(market, date))
     """)
+
+
+# ── one writer per market ────────────────────────────────────────────────────
+# Since 2026-10-13 the book runs in the cloud at the end of each collect job and,
+# as a backup, hourly on the Mac. Two runs at once would both read the same cash
+# (the latest mp_nav row) and fill the same pending orders, so a run first takes
+# the market's lock; a run that cannot get it skips — the other one is doing the
+# same work. The lock expires on its own, so a crashed run cannot hold it.
+LOCK_TTL_MIN = 20
+
+
+def _holder() -> str:
+    import socket
+    import uuid
+    where = "gha-" + os.environ["GITHUB_RUN_ID"] if os.environ.get("GITHUB_RUN_ID") else socket.gethostname()
+    return f"{where}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+
+
+def take_lock(market: str, holder: str) -> bool:
+    now = _now_utc()
+    exp = (now + timedelta(minutes=LOCK_TTL_MIN)).strftime("%Y-%m-%d %H:%M:%S")
+    execute("INSERT INTO mp_lock (market, holder, expires_at) VALUES (?,?,?) "
+            "ON CONFLICT(market) DO UPDATE SET holder=excluded.holder, expires_at=excluded.expires_at "
+            "WHERE mp_lock.expires_at < ?", [market, holder, exp, now.strftime("%Y-%m-%d %H:%M:%S")])
+    r = execute("SELECT holder FROM mp_lock WHERE market=?", [market])
+    return bool(r.rows) and r.rows[0][0] == holder
+
+
+def release_lock(market: str, holder: str) -> None:
+    execute("DELETE FROM mp_lock WHERE market=? AND holder=?", [market, holder])
 
 
 # ── state ────────────────────────────────────────────────────────────────────
@@ -482,6 +517,19 @@ def mark(market: str, latest: str, pos: dict, cash: float, dry: bool) -> float:
 
 def run(market: str, dry: bool = False) -> int:
     ensure_tables()
+    if dry:
+        return _run(market, dry)
+    holder = _holder()
+    if not take_lock(market, holder):
+        print(f"[{market}] another run holds the book — skipping (it is doing the same work)")
+        return 0
+    try:
+        return _run(market, dry)
+    finally:
+        release_lock(market, holder)
+
+
+def _run(market: str, dry: bool) -> int:
     sess = sessions(market)
     if not sess:
         print(f"[{market}] no sessions in daily_snapshots — nothing to do")
