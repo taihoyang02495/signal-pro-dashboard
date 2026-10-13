@@ -238,6 +238,46 @@ def test_waiting_ends_before_the_next_open():
     print("  ok    near the next open, a still-partial session is decided on what is there")
 
 
+def _open_alerts(code):
+    return [r for r in MP.execute("SELECT source, code, market FROM alerts WHERE resolved_at IS NULL").rows
+            if r[1] == code]
+
+
+def test_a_decision_after_the_fill_open_is_paged():
+    """The book exists so that an order is written before its fill price does.
+    When a run comes too late for that — the book did not run in time, or the
+    session arrived late — the order is still written exactly as the rule says
+    (the record is not edited), but it pages, and the page clears once a session
+    is decided in time again. 16 of the first 25 fills were decided late."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-28 15:00"                  # the 09-28 open (fill of 09-25) was 1.5h ago
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES], flips=[("2026-09-25", "N0")])
+    MP.run("US")
+    assert [(r[0], r[2]) for r in _orders()] == [("N0", "2026-09-25")], _orders()
+    assert len(_open_alerts("LATE_DECISION")) == 1, "a late decision must page"
+    _add(snapshots=[("2026-09-28", t, LONG) for t in NAMES], flips=[("2026-09-28", "N1")])
+    NOW[0] = "2026-09-29 02:00"                  # 09-28 decided 11.5h before the 09-29 open
+    MP.run("US")
+    assert "N1" in [r[0] for r in _orders()], _orders()
+    assert _open_alerts("LATE_DECISION") == [], "an on-time decision clears the page"
+    print("  ok    a decision after the fill session opened pages; the order is kept as written")
+
+
+def test_hourly_runs_wait_for_late_names_until_near_the_open():
+    """With the book running every hour, a partial US session waits through the
+    morning (the 05:23 UTC collect is still to land) and is decided only inside
+    WAIT_BEFORE_OPEN_H of the open."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-28 09:20"                  # 4.2h before the 13:30 UTC open
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES[:3]], flips=[("2026-09-25", "N0")])
+    MP.run("US")
+    assert _orders() == [], "4 h before the open a partial session still waits"
+    NOW[0] = "2026-09-28 11:20"                  # 2.2h before the open
+    MP.run("US")
+    assert [r[0] for r in _orders()] == ["N0"] and _open_alerts("LATE_DECISION") == [], _orders()
+    print(f"  ok    a partial session waits until {MP.WAIT_BEFORE_OPEN_H} h before the open, then is decided in time")
+
+
 def test_normal_shortfall_is_not_waited_on():
     PRICES.clear(); TRADED.clear()
     NOW[0] = "2026-09-26 02:00"
@@ -295,6 +335,8 @@ def main():
              test_a_locked_bar_is_not_a_fill,
              test_a_partial_session_waits_for_the_rest,
              test_waiting_ends_before_the_next_open,
+             test_a_decision_after_the_fill_open_is_paged,
+             test_hourly_runs_wait_for_late_names_until_near_the_open,
              test_normal_shortfall_is_not_waited_on,
              test_fill_session_comes_from_the_calendar_not_the_store,
              test_a_holiday_the_calendar_misses_is_skipped]
