@@ -37,6 +37,14 @@ should list them and show the verdict with and without them.
 - Upstream: a second US collect at 05:23 UTC, the watchdog re-dispatching the US again, and
   `daily_bars` dated by the last closed session (PRs #65, #66).
 
+**Same day, later — the book moves to the cloud.** The first hourly day showed the
+Mac asleep from 12:08 to 18:20 HKT (four runs missing, one skipped for "no network"),
+and the KR/TW decisions fall in the HKT night. The book now runs at the end of every
+collect job (`collect-us/kr/tw.yml`, after the heal step), so a session is decided
+minutes after it is stored, whatever the Mac is doing. The Mac's hourly run stays as a
+backup; a per-market lock (`mp_lock`, 20-minute expiry) keeps the two from writing at
+once. Ops only; the rules are unchanged.
+
 **The 16 orders.**
 
 16 of 26 orders with a fill session (as of 2026-10-13):
