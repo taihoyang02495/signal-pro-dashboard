@@ -24,6 +24,12 @@ name: Screening Watchdog
 #     21:07 UTC; drift ~1.5h → landed by ~22:45 UTC. A redispatch lands
 #     ~00:15 UTC = 08:15 HKT, inside the US fetcher T4-T5 windows
 #     (08:30 / 09:00 HKT).
+#   03:53 UTC Tue-Sat = 11:53 HKT — checks US again (added 2026-10-14). GitHub
+#     starts the 21:07 collector 3-5 h late, and Yahoo publishes the US daily bars
+#     only ~4-6 h after the close (none at 00:15 UTC on 10-14, all at 02:13), so
+#     the first collect often writes nothing; a re-dispatch from here still lands
+#     hours before the 13:30 UTC open. It replaced a second collect fire at 05:23
+#     UTC that GitHub started at 12:47 UTC — 43 min before the open.
 #
 # The watchdog's own cron can in principle also be dropped, but it is
 # off-minute at a quiet slot, and a simultaneous drop of both the collector
@@ -33,6 +39,7 @@ on:
   schedule:
     - cron: '53 11 * * 1-5'
     - cron: '53 23 * * 1-5'
+    - cron: '53 3 * * 2-6'
   workflow_dispatch:
     inputs:
       markets:
@@ -115,7 +122,7 @@ jobs:
               # late, so the US fire ran at ~02:50 UTC, read hour < 20 and checked
               # TW+KR — the US collector was never re-dispatched (found 2026-10-12).
               fired = os.environ.get('FIRED_BY', '')
-              if fired == '53 23 * * 1-5':
+              if fired in ('53 23 * * 1-5', '53 3 * * 2-6'):
                   markets = ['US']
               elif fired == '53 11 * * 1-5':
                   markets = ['TW', 'KR']

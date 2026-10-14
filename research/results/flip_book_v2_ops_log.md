@@ -67,3 +67,26 @@ once. Ops only; the rules are unchanged.
 | 23 | TW | 2886.TW | BUY | 2026-10-06 | 2026-10-07 | 2026-10-07 01:00 | 2026-10-07 02:00 | 1.0 h |
 | 24 | KR | 402340.KS | SELL | 2026-10-07 | 2026-10-08 | 2026-10-08 00:00 | 2026-10-08 13:13 | 13.2 h |
 | 25 | KR | 000150.KS | SELL | 2026-10-07 | 2026-10-08 | 2026-10-08 00:00 | 2026-10-08 13:13 | 13.2 h |
+
+## 2026-10-14 — a TW order expired on a vendor gap; the US second fire replaced
+
+**TW 2451.TW BUY (order 27) expired.** Decided on 2026-10-08 (written 10-09 02:00 UTC,
+before the open), effective 2026-10-12 — the exchange's next session, the market having
+been closed 10-09 and 10-10. Taiwan traded on 10-12 (^TWII has the bar), but Yahoo served
+no 10-12 bar for TW stocks until 10-14, so on 10-13 the book found "no fillable open" and
+expired the order, as the rule requires ("an unfillable open expires the order instead of
+inventing a price"). The ledger is left as written. For the Phase 1 report: this is a data
+vendor gap, not a signal or rule outcome. The open Yahoo later published for 2451.TW on
+10-12 was 288.0 (10-13 open 282.5), so the counterfactual is a fill at 288.0 plus costs.
+The whole TW 10-12 session was missing from the store for the same reason; the heal step
+re-reads the last three sessions, so the TW collect of 10-14 is the last one that can add
+it.
+
+**US: the 05:23 UTC collect fire is replaced by a 03:53 UTC watchdog check.** The 05:23
+fire (2026-10-12) was started by GitHub at 12:47 UTC on 10-13 — 43 min before the US open.
+The US session of 10-13 was rescued instead by the watchdog: the 21:07 collect ran at 00:14
+UTC and found nothing published (Yahoo posts US daily bars ~4-6 h after the close; all 250
+were there at 02:13), the 23:53 watchdog ran at 02:11, re-dispatched the collector (#69), and
+the cloud book decided at 02:17 UTC, 11.2 h before the open. A second US watchdog check at
+03:53 UTC (Tue-Sat) now gives a second chance; it costs about a minute and does nothing when
+the data is there.
