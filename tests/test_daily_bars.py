@@ -83,6 +83,46 @@ def test_ref_date_is_the_last_closed_session():
     print("  ok    bars are dated the last closed session, not a session that has not opened")
 
 
+def _geo(dates, seed):
+    rng = np.random.default_rng(seed)
+    close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(dates))))
+    return pd.DataFrame({"Open": close * 0.999, "High": close * 1.01, "Low": close * 0.99,
+                         "Close": close, "Volume": rng.integers(1e5, 1e6, len(dates)).astype(float)},
+                        index=pd.DatetimeIndex(dates))
+
+
+def test_a_past_ref_date_writes_that_session_not_today():
+    """--ref-date for a past session: bars and scores are dated that session. It used
+    to write no bars (each name's last bar was later) and to score today's data under
+    today's date — on 2026-10-15 a TW run for 10-12 wrote 101 rows dated 10-15."""
+    import lib.alerts as A
+    import lib.turso_db as TD
+    names = [f"T{i}" for i in range(35)]
+    d = pd.bdate_range(end="2026-09-14", periods=1300)       # the factors need ~1,010 bars
+    raw = pd.concat({t: _geo(d, i) for i, t in enumerate(names + ["^GSPC"])}, axis=1)
+    assert XS.bar_rows(raw, names, "^GSPC", "US", "2026-09-10") == [], "the old failure: last bar is 09-14"
+    got, saved = {}, {}
+    patches = [(XS, "_universe", lambda m: names), (XS, "_fetch", lambda tickers, ix: raw),
+               (TD, "upsert_daily_bars", lambda rows: got.setdefault("bars", rows) and len(rows)),
+               (TD, "upsert_xsection_scores", lambda rows: got.setdefault("scores", rows)),
+               (A, "ensure_tables", lambda: None), (A, "heartbeat", lambda *a, **k: None)]
+    for mod, k, v in patches:
+        saved[(mod, k)] = getattr(mod, k); setattr(mod, k, v)
+    argv = sys.argv
+    try:
+        sys.argv = ["x", "--market", "US", "--ref-date", "2026-09-10"]
+        XS.main()
+    finally:
+        sys.argv = argv
+        for (mod, k), v in saved.items():
+            setattr(mod, k, v)
+    assert {r["date"] for r in got.get("bars", [])} == {"2026-09-10"} and len(got["bars"]) == 36, got.get("bars", [])[:2]
+    assert {r["date"] for r in got.get("scores", [])} == {"2026-09-10"}, {r["date"] for r in got.get("scores", [])}
+    full = XS.cut_to(raw, "2026-09-14")
+    assert len(full) == len(raw), "a run after the close loses nothing"
+    print("  ok    a past --ref-date writes bars and scores for that session; after the close nothing is cut")
+
+
 def test_bar_rows_strict_ref_date():
     d = pd.bdate_range("2026-09-01", "2026-09-14")
     raw = _Raw()
