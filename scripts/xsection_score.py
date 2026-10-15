@@ -57,6 +57,19 @@ def _fetch(tickers: list[str], index_sym: str):
     return data
 
 
+def cut_to(raw, ref_date: str):
+    """Drop every bar after `ref_date`, so a run sees the market as of the session it
+    is about. Without it a past --ref-date wrote nothing (bar_rows takes each name's
+    last bar) and scored today's data under today's date — on 2026-10-15 a TW run for
+    10-12 wrote 101 xsection_scores rows dated 10-15 from a session still trading.
+    For the scheduled runs, which come after the close, it removes nothing."""
+    import pandas as pd
+    if raw is None or not len(raw):
+        return raw
+    idx = raw.index.tz_localize(None) if getattr(raw.index, "tz", None) is not None else raw.index
+    return raw[idx.normalize() <= pd.Timestamp(ref_date)]
+
+
 def bar_rows(raw, tickers: list[str], index_sym: str, market: str,
              ref_date: str) -> list[dict]:
     """Last OHLCV bar per symbol, ONLY where that bar is dated exactly ref_date.
@@ -188,13 +201,14 @@ def main() -> int:
     try:
         tickers = _universe(args.market)
         raw = _fetch(tickers, INDEX_PROXY[args.market]) if tickers else None
+        ref = _resolve_ref_date(args.market, args.ref_date)
+        raw = cut_to(raw, ref)        # nothing after the session this run is about
 
         # Step 9 of the weekly-screen plan: persist today's raw bars BEFORE
         # the panel rail can skip the run. This rides the same yfinance pull
         # (no fourth download per collect job) and writes only to daily_bars,
         # INSERT OR IGNORE, so it can never alter an existing row.
         if raw is not None:
-            ref = _resolve_ref_date(args.market, args.ref_date)
             bars = bar_rows(raw, tickers, INDEX_PROXY[args.market],
                             args.market, ref)
             print(f"[bars] {args.market} {ref}: {len(bars)} of {len(tickers)} "
