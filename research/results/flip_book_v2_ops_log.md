@@ -90,3 +90,23 @@ were there at 02:13), the 23:53 watchdog ran at 02:11, re-dispatched the collect
 the cloud book decided at 02:17 UTC, 11.2 h before the open. A second US watchdog check at
 03:53 UTC (Tue-Sat) now gives a second chance; it costs about a minute and does nothing when
 the data is there.
+
+## 2026-10-15 — TW 2026-10-12 restored; five flips for it were written two days late
+
+**Restored.** The heal step of the 10-14 TW collect (12:58 UTC) inserted all 100 TW
+snapshots for 2026-10-12 (listed in `gap_fills`, engine v2). The 102 `daily_bars` rows for
+that day were added by hand on 10-15 from Yahoo's data cut at 10-12, through
+`xsection_score.bar_rows()` and `INSERT OR IGNORE`.
+
+**Five flips dated 2026-10-12 were written on 2026-10-14 12:56 UTC** (2609, 2356, 3702,
+2377, 8454 — all SELL→BUY). The collector re-derives recent transitions on every run; once
+Yahoo had the 10-12 bar, the 10-14 run found them. Nobody could have seen them on 10-12.
+The book did not act on them: its TW cursor was already past 10-12, so no order exists for
+that session. Any count of TW flips by date must use `inflection_events.collected_at` to
+tell these apart from flips seen on the day.
+
+**A slip, corrected.** Running `xsection_score.py --market TW --ref-date 2026-10-12` on
+10-15 01:48 UTC wrote no bars (the script takes each name's *last* bar, which was 10-15),
+and it wrote 101 `xsection_scores` rows dated 2026-10-15 from a TW session still trading.
+Those rows were deleted at once (all 101 had `created_at` 2026-10-15T01:48:31Z); the
+10-15 TW collect writes the real ones. `--ref-date` does not work for a past date.
