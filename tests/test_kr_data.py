@@ -184,6 +184,50 @@ def test_altdata_step_beats_when_it_ran():
     print("  kr_altdata beats on a session and on a holiday; not after a failure or a dry run")
 
 
+def test_altdata_takes_the_closed_session_and_heals_missing_days():
+    """Without --ref-date the step takes the last CLOSED session — not "today" in Seoul,
+    which after midnight KST is a session that has not traded (2026-11-02/03 were lost
+    that way) — and re-reads the two before it if kr_ingest_log does not show them."""
+    import importlib
+    import lib.alerts as A
+    import lib.turso_db as TD
+    sys.path.insert(0, os.path.join(REPO, "scripts"))
+    D = importlib.import_module("kr_altdata_daily")
+    fetched, beats, saved = [], [], {}
+
+    def patch(mod, **kw):
+        for k, v in kw.items():
+            saved.setdefault((mod, k), getattr(mod, k, None))
+            setattr(mod, k, v)
+
+    def fetch(fam, ref, board):
+        fetched.append(ref)
+        return pd.DataFrame({"x": [1, 2]})
+
+    patch(A, ensure_tables=lambda: None,
+          heartbeat=lambda step, market, rows=None, note=None, session=None, **k: beats.append((rows, session, note)))
+    patch(TD, init_db=lambda: None, log_kr_ingest=lambda *a, **k: None, upsert_kr=lambda fam, rows: len(rows))
+    patch(K, is_krx_session=lambda d: True, is_phantom_session=lambda df: False, fetch_xs=fetch,
+          FAMILIES=["ohlcv"], BOARDS=["KOSPI"], rows_for_turso=lambda fam, df: list(range(len(df))))
+    patch(D, closed_session=lambda m: "2026-11-03",
+          previous_sessions=lambda m, s, n: ["2026-10-30", "2026-11-02"][-n:],
+          _logged_ok=lambda s: s == "2026-10-30")
+    argv = sys.argv
+    try:
+        sys.argv = ["x"]; D.main()
+        assert sorted(set(fetched)) == ["2026-11-02", "2026-11-03"], fetched   # 10-30 complete, skipped
+        assert beats[-1][0] == 4 and beats[-1][1] == "2026-11-03", beats
+        fetched.clear()
+        patch(D, _logged_ok=lambda s: True)
+        D.main()
+        assert fetched == [] and beats[-1][:2] == (0, "2026-11-03"), (fetched, beats)
+    finally:
+        sys.argv = argv
+        for (mod, k), v in saved.items():
+            setattr(mod, k, v)
+    print("  kr_altdata takes the closed session, heals the two before it, beats when all is complete")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
