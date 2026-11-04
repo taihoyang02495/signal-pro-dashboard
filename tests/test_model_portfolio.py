@@ -243,24 +243,50 @@ def _open_alerts(code):
             if r[1] == code]
 
 
-def test_a_decision_after_the_fill_open_is_paged():
-    """The book exists so that an order is written before its fill price does.
-    When a run comes too late for that — the book did not run in time, or the
-    session arrived late — the order is still written exactly as the rule says
-    (the record is not edited), but it pages, and the page clears once a session
-    is decided in time again. 16 of the first 25 fills were decided late."""
+def test_a_late_session_misses_its_buys_and_pages():
+    """Rule (b), 2026-11-04. A session that reaches the book after the open its BUYs would
+    fill at could not have been traded in time: its flips are written as 'missed' — never
+    armed, never filled, no slot taken — and it pages. The next on-time session clears
+    the page. (TW 2026-11-02 reached the book 14.4 h after the 11-03 open.)"""
     PRICES.clear(); TRADED.clear()
     NOW[0] = "2026-09-28 15:00"                  # the 09-28 open (fill of 09-25) was 1.5h ago
     _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES], flips=[("2026-09-25", "N0")])
     MP.run("US")
-    assert [(r[0], r[2]) for r in _orders()] == [("N0", "2026-09-25")], _orders()
-    assert len(_open_alerts("LATE_DECISION")) == 1, "a late decision must page"
+    assert [(r[0], r[2], r[3], r[4]) for r in _orders()] == [("N0", "2026-09-25", None, "missed")], _orders()
+    assert len(_open_alerts("LATE_DECISION")) == 1, "a late session must page"
+    PRICES[("N0", "2026-09-28")] = (100.0, 101.0)
     _add(snapshots=[("2026-09-28", t, LONG) for t in NAMES], flips=[("2026-09-28", "N1")])
     NOW[0] = "2026-09-29 02:00"                  # 09-28 decided 11.5h before the 09-29 open
     MP.run("US")
-    assert "N1" in [r[0] for r in _orders()], _orders()
+    st = {r[0]: r[4] for r in _orders()}
+    assert st == {"N0": "missed", "N1": "pending"}, f"a missed BUY is never filled later: {_orders()}"
+    assert MP.execute("SELECT COUNT(*) FROM mp_positions").rows[0][0] == 0
     assert _open_alerts("LATE_DECISION") == [], "an on-time decision clears the page"
-    print("  ok    a decision after the fill session opened pages; the order is kept as written")
+    print("  ok    a late session's BUYs are recorded as missed (never filled); the page clears on time")
+
+
+def test_a_late_session_sells_at_the_next_open_still_ahead():
+    """Rule (b): the exit of a late session is kept, but it cannot use the open that has
+    already happened — it fills at the next open still ahead."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-28 15:00"                  # 09-25 is stored after the 09-28 open
+    _setup(snapshots=HISTORY + [("2026-09-25", t, FLAT) for t in NAMES])
+    MP.execute("INSERT INTO mp_positions (market,ticker,shares,entry_px,entry_date,notional_local,"
+               "last_seen_date,engine_version) VALUES ('US','N3',10,100,'2026-09-22',1000,'2026-09-22','v2')")
+    MP.run("US")
+    sells = [(r[0], r[1], r[2], r[3], r[4]) for r in _orders()]
+    assert sells == [("N3", "SELL", "2026-09-25", "2026-09-29", "pending")], sells
+    PRICES[("N3", "2026-09-28")] = (90.0, 91.0); PRICES[("N3", "2026-09-29")] = (95.0, 96.0)
+    _add(snapshots=[("2026-09-28", t, FLAT) for t in NAMES])
+    NOW[0] = "2026-09-29 02:00"
+    MP.run("US")                                 # 09-28 stored: the SELL must not use its open
+    assert [r[4] for r in _orders()] == ["pending"], _orders()
+    _add(snapshots=[("2026-09-29", t, FLAT) for t in NAMES])
+    NOW[0] = "2026-09-30 02:00"
+    MP.run("US")
+    r = _orders()[0]
+    assert r[4] == "filled" and r[3] == "2026-09-29" and abs(r[5] - 95.0) < 1.0, r
+    print("  ok    a late session's SELL fills at the next open still ahead, not the one already past")
 
 
 def test_hourly_runs_wait_for_late_names_until_near_the_open():
@@ -352,7 +378,8 @@ def main():
              test_a_locked_bar_is_not_a_fill,
              test_a_partial_session_waits_for_the_rest,
              test_waiting_ends_before_the_next_open,
-             test_a_decision_after_the_fill_open_is_paged,
+             test_a_late_session_misses_its_buys_and_pages,
+             test_a_late_session_sells_at_the_next_open_still_ahead,
              test_hourly_runs_wait_for_late_names_until_near_the_open,
              test_one_writer_per_market,
              test_normal_shortfall_is_not_waited_on,
