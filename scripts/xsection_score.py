@@ -70,6 +70,46 @@ def cut_to(raw, ref_date: str):
     return raw[idx.normalize() <= pd.Timestamp(ref_date)]
 
 
+HEAL_SESSIONS = 3          # earlier sessions re-checked for missing bars on every run
+THIN_FRACTION = 0.8        # a session with fewer bars than this share of the universe is healed
+
+
+def _bar_counts(market: str, sessions: list[str]) -> dict:
+    from lib.turso_db import execute
+    if not sessions:
+        return {}
+    q = ",".join("?" * len(sessions))
+    r = execute(f"SELECT date, COUNT(*) FROM daily_bars WHERE market=? AND date IN ({q}) GROUP BY date",
+                [market] + list(sessions))
+    return {d: int(n) for d, n in r.rows}
+
+
+def heal_bars(raw, tickers: list[str], market: str, sessions: list[str], dry: bool) -> dict:
+    """Write the bars of earlier sessions that daily_bars lacks, from the same download cut
+    at each session. A session is written only once Yahoo has published it, so a day that
+    was late at its own run (KR/TW 2026-11-02, US 10-21 ...) is filled by a later one
+    instead of staying empty — and the step stops reporting itself SILENT for it.
+    INSERT OR IGNORE: an existing row is never changed. Returns {session: rows written}."""
+    if raw is None or not sessions:
+        return {}
+    have = _bar_counts(market, sessions)
+    need = int(THIN_FRACTION * (len(tickers) + 1))
+    out = {}
+    for s in sessions:
+        if have.get(s, 0) >= need:
+            continue
+        rows = bar_rows(cut_to(raw, s), tickers, INDEX_PROXY[market], market, s)
+        if len(rows) < need:
+            print(f"[bars] {market} {s}: still only {len(rows)} bars published — left for a later run")
+            continue
+        if not dry:
+            from lib.turso_db import upsert_daily_bars
+            upsert_daily_bars(rows)
+        out[s] = len(rows)
+        print(f"[bars] {market} {s}: healed {len(rows)} bars (had {have.get(s, 0)})")
+    return out
+
+
 def bar_rows(raw, tickers: list[str], index_sym: str, market: str,
              ref_date: str) -> list[dict]:
     """Last OHLCV bar per symbol, ONLY where that bar is dated exactly ref_date.
@@ -196,6 +236,9 @@ def main() -> int:
     ap.add_argument("--ref-date", default=None)
     ap.add_argument("--dry-run", action="store_true",
                     help="compute and print, do not write to the DB")
+    ap.add_argument("--heal-bars-since", default=None, metavar="YYYY-MM-DD",
+                    help="only fill missing daily_bars for every session from this date to the "
+                         "last closed one, then exit (no scores, no heartbeat)")
     args = ap.parse_args()
 
     try:
@@ -203,6 +246,13 @@ def main() -> int:
         raw = _fetch(tickers, INDEX_PROXY[args.market]) if tickers else None
         ref = _resolve_ref_date(args.market, args.ref_date)
         raw = cut_to(raw, ref)        # nothing after the session this run is about
+        from lib.collect_session import previous_sessions, sessions_between
+        if args.heal_bars_since:
+            done = heal_bars(raw, tickers, args.market,
+                             [s for s in sessions_between(args.market, args.heal_bars_since, ref)],
+                             args.dry_run)
+            print(f"[bars] {args.market}: healed {len(done)} sessions since {args.heal_bars_since}")
+            return 0
 
         # Step 9 of the weekly-screen plan: persist today's raw bars BEFORE
         # the panel rail can skip the run. This rides the same yfinance pull
@@ -217,14 +267,24 @@ def main() -> int:
                 from lib.turso_db import upsert_daily_bars
                 n = upsert_daily_bars(bars)
                 print(f"[bars] wrote {n} statements (INSERT OR IGNORE)")
+            try:   # a failed heal must never cost today's bars or scores
+                healed = heal_bars(raw, tickers, args.market,
+                                   previous_sessions(args.market, ref, HEAL_SESSIONS), args.dry_run)
+            except Exception as _e:
+                print(f"[bars] heal failed (non-fatal): {type(_e).__name__}: {_e}")
+                healed = {}
+            if (bars or healed) and not args.dry_run:
                 # This step runs continue-on-error, so a failure here is
                 # invisible in the workflow. daily_bars sat at zero rows from
                 # the day it shipped for exactly that reason: say so out loud.
                 try:
                     from lib.alerts import ensure_tables, heartbeat
                     ensure_tables()
-                    heartbeat("xsection", args.market, rows=len(bars),
-                              note=f"daily_bars {ref}")
+                    note = f"daily_bars {ref}" + (f" ({len(bars)})" if not bars else "")
+                    if healed:
+                        note += "; healed " + ", ".join(f"{d} ({n})" for d, n in healed.items())
+                    heartbeat("xsection", args.market, rows=len(bars) + sum(healed.values()),
+                              note=note)
                 except Exception as _e:
                     print(f"[bars] heartbeat failed: {_e}")
 

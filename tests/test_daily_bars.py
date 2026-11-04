@@ -123,6 +123,49 @@ def test_a_past_ref_date_writes_that_session_not_today():
     print("  ok    a past --ref-date writes bars and scores for that session; after the close nothing is cut")
 
 
+def _run_main(argv, raw, names, counts):
+    """Run xsection_score.main() on synthetic data; returns (bar dates written, score dates, beats)."""
+    import lib.alerts as A
+    import lib.turso_db as TD
+    bars, scores, beats, saved = [], [], [], {}
+    patches = [(XS, "_universe", lambda m: names), (XS, "_fetch", lambda tickers, ix: raw),
+               (XS, "_bar_counts", lambda m, ss: {s: counts.get(s, 0) for s in ss}),
+               (TD, "upsert_daily_bars", lambda rows: bars.append(sorted({r["date"] for r in rows})) or len(rows)),
+               (TD, "upsert_xsection_scores", lambda rows: scores.append(sorted({r["date"] for r in rows}))),
+               (A, "ensure_tables", lambda: None),
+               (A, "heartbeat", lambda step, market, rows=None, note=None, **k: beats.append((rows, note)))]
+    for mod, k, v in patches:
+        saved[(mod, k)] = getattr(mod, k); setattr(mod, k, v)
+    old = sys.argv
+    try:
+        sys.argv = ["x"] + argv
+        XS.main()
+    finally:
+        sys.argv = old
+        for (mod, k), v in saved.items():
+            setattr(mod, k, v)
+    return bars, scores, beats
+
+
+def test_earlier_thin_sessions_are_healed():
+    """A session Yahoo had not published at its own run is filled by a later run; a
+    complete one is left alone, and the heartbeat says what was healed."""
+    names = [f"T{i}" for i in range(35)]
+    d = pd.bdate_range(end="2026-09-14", periods=1300)
+    raw = pd.concat({t: _geo(d, i) for i, t in enumerate(names + ["^GSPC"])}, axis=1)
+    # the three US sessions before 09-10 (09-07 was Labor Day): 09-04, 09-08, 09-09
+    bars, scores, beats = _run_main(["--market", "US", "--ref-date", "2026-09-10"], raw, names,
+                                    {"2026-09-04": 0, "2026-09-08": 36, "2026-09-09": 3})
+    assert bars == [["2026-09-10"], ["2026-09-04"], ["2026-09-09"]], bars
+    assert scores == [["2026-09-10"]], scores
+    assert beats and beats[-1][0] == 36 * 3 and "healed 2026-09-04 (36), 2026-09-09 (36)" in beats[-1][1], beats
+    bars, scores, beats = _run_main(["--market", "US", "--ref-date", "2026-09-10", "--heal-bars-since", "2026-09-01"],
+                                    raw, names, {"2026-09-01": 36, "2026-09-02": 36, "2026-09-03": 36,
+                                                 "2026-09-08": 36, "2026-09-10": 36})
+    assert bars == [["2026-09-04"], ["2026-09-09"]] and scores == [] and beats == [], (bars, scores, beats)
+    print("  ok    thin earlier sessions are healed from the same download; --heal-bars-since writes bars only")
+
+
 def test_bar_rows_strict_ref_date():
     d = pd.bdate_range("2026-09-01", "2026-09-14")
     raw = _Raw()
