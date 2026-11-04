@@ -15,6 +15,7 @@ own SQL on SQLite behind the Turso HTTP layer.
 
 import importlib.util
 import os
+from datetime import datetime, timedelta
 import sys
 import time
 
@@ -99,13 +100,16 @@ def test_complete_build_is_saved_and_used():
 def test_partial_build_never_replaces_a_complete_cache():
     _fresh()
     _stub_fetch()
-    T.save_market_caps(dict(CAP), "US")                         # last week's complete cache
-    T.execute("UPDATE market_cap_cache SET updated_at='2026-09-01 00:00:00'")
+    T.save_market_caps(dict(CAP), "US")                         # an older complete cache
+    # 30 days old: past the 7-day freshness limit, inside the 60-day fallback. It was
+    # pinned to 2026-09-01, which aged out of the fallback on 2026-10-31.
+    old = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+    T.execute("UPDATE market_cap_cache SET updated_at=?", [old])
     _stub_fetch(fail=set(SEEDS[20:]))                            # yfinance fails half the seeds
     tickers, caps = C._rebuild_universe("US", 10, _Log())
     assert sorted(tickers) == sorted(_true_top(10)), "the old complete cache ranks the universe"
     n = T.execute("SELECT COUNT(*), MIN(updated_at) FROM market_cap_cache").rows[0]
-    assert n == (len(SEEDS), "2026-09-01 00:00:00"), f"the complete cache must not be overwritten: {n}"
+    assert n == (len(SEEDS), old), f"the complete cache must not be overwritten: {n}"
     assert _open("UNIVERSE_PARTIAL") == [("warn",)], _open("UNIVERSE_PARTIAL")
     print("  ok    a partial build never overwrites a complete cache; the old one is used, with a warning")
 
