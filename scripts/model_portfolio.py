@@ -318,6 +318,19 @@ def hours_past_open(market: str, day: str) -> float | None:
     return h if h > 0 else None
 
 
+def first_unopened_session(market: str, after: str) -> str | None:
+    """The first calendar session after `after` whose open is still in the future."""
+    from datetime import date as _date, timedelta as _td
+    start = (_date.fromisoformat(after) + _td(days=1)).isoformat()
+    end = (_date.fromisoformat(after) + _td(days=21)).isoformat()
+    prev = after
+    for c in sessions_between(market, start, end):
+        if next_session_open(market, prev).to_pydatetime() > _now_utc():
+            return c
+        prev = c
+    return None
+
+
 def _flag_late(market: str, late: list[tuple[str, float]], on_time: bool) -> None:
     """Page a decision written after its fill session opened; clear the page once a
     session is decided in time again. Monitoring only: the order itself is kept
@@ -328,9 +341,9 @@ def _flag_late(market: str, late: list[tuple[str, float]], on_time: bool) -> Non
         if late:
             worst = max(h for _, h in late)
             raise_alert("flip_book", "LATE_DECISION",
-                        f"{market}: decided {', '.join(d for d, _ in late)} {worst:.1f}h after the "
-                        f"fill session opened — the order exists only after its fill price "
-                        f"(book not run in time, or the session arrived late)", market=market)
+                        f"{market}: {', '.join(d for d, _ in late)} reached the book {worst:.1f}h after "
+                        f"the next open — its BUY flips are recorded as missed and its SELLs fill at "
+                        f"the next open still ahead (rule (b), 2026-11-04)", market=market)
         elif on_time:
             resolve_alert("flip_book", "LATE_DECISION", market=market)
     except Exception as e:  # noqa: BLE001
@@ -370,10 +383,14 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
             if gap >= COVERAGE_GAP:
                 reason = f"coverage gap {gap} sessions"
         if reason and not _has_pending(market, ticker, "SELL"):
-            if not dry:
-                _order(market, ticker, "SELL", latest, reason)
-            log.append(f"SELL {ticker} ({reason})")
             h = hours_past_open(market, latest)
+            # Rule (b), 2026-11-04: a session that reached the book after the next open
+            # cannot be exited at that open — its price was already known. The SELL
+            # fills at the next open still ahead instead.
+            eff = first_unopened_session(market, latest) if h is not None else None
+            if not dry:
+                _order(market, ticker, "SELL", latest, reason, effective=eff)
+            log.append(f"SELL {ticker} ({reason})" + (f" — session late, fills {eff}" if eff else ""))
             if h is None:
                 on_time = True
             elif (latest, h) not in late:
@@ -397,16 +414,25 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
             rng = np.random.default_rng(SEED + int(day.replace("-", "")))
             cands = list(rng.permutation(cands))[:max(free, 0)]   # exogenous tiebreak
             log.append(f"{day}: capacity {N_SLOTS} binds, {len(cands)} flips taken at random")
-        for t in cands[:max(free, 0)]:
-            if not dry:
-                _order(market, t, "BUY", day, "BUY flip")
-            log.append(f"BUY {t} (flip {day})")
         h = hours_past_open(market, day)
-        if h is None:
-            on_time = True
-        elif cands and (day, h) not in late:
-            late.append((day, h))
-            log.append(f"{day}: LATE — decided {h:.1f}h after the fill session opened")
+        if h is not None and cands:
+            # Rule (b), 2026-11-04: the session reached the book after the open its BUYs
+            # would fill at, so they could not have been placed in time. They are written
+            # as 'missed' (never filled, no slot taken) and counted in the Phase 1 report.
+            for t in cands:
+                if not dry:
+                    _order(market, t, "BUY", day, "BUY flip — session stored after the next open",
+                           status="missed")
+                log.append(f"MISSED BUY {t} (flip {day}, session {h:.1f}h late)")
+            if (day, h) not in late:
+                late.append((day, h))
+        else:
+            for t in cands[:max(free, 0)]:
+                if not dry:
+                    _order(market, t, "BUY", day, "BUY flip")
+                log.append(f"BUY {t} (flip {day})")
+            if h is None:
+                on_time = True
         if not dry:
             execute("INSERT INTO mp_cursor (market,last_decided_date) VALUES (?,?) "
                     "ON CONFLICT(market) DO UPDATE SET last_decided_date=excluded.last_decided_date",
@@ -416,12 +442,13 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
     return log
 
 
-def _order(market: str, ticker: str, side: str, decided: str, reason: str) -> None:
+def _order(market: str, ticker: str, side: str, decided: str, reason: str,
+           status: str = "pending", effective: str | None = None) -> None:
     execute("""INSERT OR IGNORE INTO mp_orders
                (market,ticker,side,decided_date,effective_date,reason,status,
                 engine_version,created_at)
-               VALUES (?,?,?,?,NULL,?, 'pending', ?, ?)""",
-            [market, ticker, side, decided, reason, ENGINE_VERSION, _now()])
+               VALUES (?,?,?,?,?,?,?, ?, ?)""",
+            [market, ticker, side, decided, effective, reason, status, ENGINE_VERSION, _now()])
 
 
 def _has_pending(market: str, ticker: str, side: str) -> bool:

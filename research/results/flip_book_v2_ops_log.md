@@ -110,3 +110,25 @@ tell these apart from flips seen on the day.
 and it wrote 101 `xsection_scores` rows dated 2026-10-15 from a TW session still trading.
 Those rows were deleted at once (all 101 had `created_at` 2026-10-15T01:48:31Z); the
 10-15 TW collect writes the real ones. `--ref-date` does not work for a past date.
+
+## 2026-11-04 — amendment (user decision): a session that reaches the book late
+
+**Decided by the user on 2026-11-04 (option b), in force from that day.** This changes how
+the book handles one situation; the entry, exit, capacity and cost rules of
+`flip_book_v2_prereg.md` are otherwise unchanged. The Phase 1 report must state it.
+
+**The situation.** From 2026-11-02 Yahoo published KR and TW daily bars hours to a day late
+(KR 11-02/11-03 and TW 11-02 had no bars 12 h after the close). Such a session is stored the
+next day — by the heal step, or by a later collect that back-dates the session's flips — and
+so reaches the book *after* the open its orders would fill at. TW 11-02's two BUY flips
+(1402, 2882) were decided 14.4 h after the 11-03 open; they expired unfilled only because the
+11-03 open was not yet in the data. KR 11-02 reached the book with no flips at all.
+
+**The rule.** When the book decides a session whose next open has already passed:
+- its BUY flips are written to `mp_orders` with status `missed` — never armed, never filled,
+  taking no slot — so the report can count them;
+- its SELLs are kept, but fill at the first open still ahead (`effective_date` set at
+  decision time), not at the open that has already happened;
+- `flip_book/LATE_DECISION` pages; the next session decided in time clears it.
+Before this, such orders were written as ordinary pending orders and could fill at a price
+already known when they were written.
