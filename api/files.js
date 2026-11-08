@@ -10,7 +10,8 @@
 // Env: FILES_PASSWORD_HASH (scripts/vault_password_hash.mjs), BLOB_STORE_ID (added when the Blob store is connected;
 // the SDK signs in with Vercel's short-lived OIDC token, so no long-lived read-write token is needed),
 // TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (already used by the Python API), CRON_SECRET.
-import { del, head, issueSignedToken, list, presignUrl } from "@vercel/blob";
+import { del, get, head, issueSignedToken, list, presignUrl, put } from "@vercel/blob";
+import { Readable } from "node:stream";
 import { handleUploadPresigned } from "@vercel/blob/client";
 import { createClient } from "@libsql/client/web";
 import crypto from "node:crypto";
@@ -21,6 +22,7 @@ import {
 } from "../lib/vault.js";
 
 const MIN = 60 * 1000;
+const PART_CHUNK = 3 * 1024 * 1024;   // raw bytes per proxied chunk; base64 of this stays < 4.5 MB (the function body cap)
 let _db, _schema;
 
 function db() {
@@ -148,6 +150,52 @@ async function commit(req, res) {
   send(res, 200, { ok: true, id, version: Number(v.v) + 1 });
 }
 
+// ---- proxied upload (for a network that blocks the direct PUT to *.blob.vercel-storage.com) ----
+// The browser sends the file in <= PART_CHUNK pieces, base64 in JSON, to this host — the one it
+// already reaches (login works) — never to the Blob host. Each piece lands as its own private blob
+// under vault/<id>/.parts/; "assemble" streams them into the final blob server-side and deletes them.
+function _partsPrefix(pathname) {
+  return `vault/${pathname.split("/")[1]}/.parts/`;
+}
+
+async function uploadPart(req, res) {
+  const { pathname, data } = req.body || {};
+  const index = Number(req.body?.index);
+  if (!PATH_RE.test(String(pathname || ""))) throw new HttpError(400, "허용되지 않는 경로입니다.");
+  if (!Number.isInteger(index) || index < 0 || index > 999) throw new HttpError(400, "조각 번호가 잘못되었습니다.");
+  if (typeof data !== "string" || !data) throw new HttpError(400, "조각 데이터가 비어 있습니다.");
+  const buf = Buffer.from(data, "base64");
+  if (!buf.length || buf.length > PART_CHUNK + 4096) throw new HttpError(413, "조각이 너무 큽니다.");
+  await put(`${_partsPrefix(pathname)}${String(index).padStart(5, "0")}`, buf,
+            { access: "private", addRandomSuffix: false, allowOverwrite: true });
+  send(res, 200, { ok: true });
+}
+
+async function* _concatParts(paths) {
+  for (const p of paths) {
+    const r = await get(p, { access: "private" });
+    if (!r || r.statusCode !== 200) throw new HttpError(409, "업로드한 조각을 찾지 못했습니다. 다시 올려 주세요.");
+    for await (const chunk of r.stream) yield chunk;
+  }
+}
+
+async function assemble(req, res) {
+  const { pathname, contentType } = req.body || {};
+  const name = cleanName(req.body?.name);
+  const parts = Number(req.body?.parts);
+  if (!PATH_RE.test(String(pathname || "")) || pathname.split("/").pop() !== name) {
+    throw new HttpError(400, "업로드 정보가 맞지 않습니다.");
+  }
+  if (!Number.isInteger(parts) || parts < 1 || parts > 999) throw new HttpError(400, "조각 수가 잘못되었습니다.");
+  const prefix = _partsPrefix(pathname);
+  const paths = Array.from({ length: parts }, (_, i) => `${prefix}${String(i).padStart(5, "0")}`);
+  await put(pathname, Readable.from(_concatParts(paths)),
+            { access: "private", addRandomSuffix: false, allowOverwrite: false, multipart: true,
+              contentType: contentType || "application/octet-stream" });
+  await del(paths).catch(() => {});          // the temporary pieces are no longer needed
+  send(res, 200, { ok: true });
+}
+
 async function removeExpired(d, now = Date.now()) {
   const gone = (await d.execute({ sql: "SELECT id, pathname FROM vault_files WHERE expires_at <= ?", args: [now] })).rows;
   if (!gone.length) return 0;
@@ -265,6 +313,8 @@ const ROUTES = {
   "POST prepare": prepare,
   "POST upload": uploadToken,
   "POST commit": commit,
+  "POST part": uploadPart,
+  "POST assemble": assemble,
   "GET list": listFiles,
   "GET download": download,
   "POST edit": edit,
