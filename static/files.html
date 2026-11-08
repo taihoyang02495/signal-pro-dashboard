@@ -119,6 +119,10 @@
         <div><label for="upTags">태그 (쉼표로 구분, 선택)</label><input id="upTags" placeholder="예: 모델, 3Q26"></div>
       </div>
       <datalist id="folderList"></datalist>
+      <label style="display:flex; align-items:center; gap:6px; margin-top:10px; font-size:13px; cursor:pointer;">
+        <input type="checkbox" id="proxyUp" style="width:auto;">
+        회사 네트워크에서 업로드 (직접 업로드가 막힐 때 켜세요 — 느리지만 됩니다)
+      </label>
       <div class="queue" id="queue"></div>
     </section>
 
@@ -330,6 +334,48 @@ drop.addEventListener("drop", (e) => sendAll([...e.dataTransfer.files]));
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 
+// The proxy choice is remembered per browser: a company PC ticks it once and skips the slow
+// direct attempt next time. localStorage can throw (private mode), so every access is guarded.
+const PROXY_KEY = "vault_proxy_upload";
+function proxyPref() { try { return localStorage.getItem(PROXY_KEY) === "1"; } catch { return false; } }
+function setProxyPref(on) { try { on ? localStorage.setItem(PROXY_KEY, "1") : localStorage.removeItem(PROXY_KEY); } catch {} }
+$("proxyUp").checked = proxyPref();
+$("proxyUp").addEventListener("change", (e) => setProxyPref(e.target.checked));
+
+const PART_CHUNK = 3 * 1024 * 1024;   // must match the server; base64 stays under the 4.5 MB body cap
+
+function sliceToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",", 2)[1] || "");   // strip "data:...;base64,"
+    r.onerror = () => reject(new Error("파일을 읽지 못했습니다."));
+    r.readAsDataURL(blob);
+  });
+}
+
+// Upload through this site's own host only — the file never goes to the Blob host directly.
+async function proxiedUpload(pathname, file, onPct) {
+  const parts = Math.max(1, Math.ceil(file.size / PART_CHUNK));
+  for (let i = 0; i < parts; i++) {
+    const data = await sliceToBase64(file.slice(i * PART_CHUNK, (i + 1) * PART_CHUNK));
+    await api("part", { pathname, index: i, data });
+    onPct(Math.floor(((i + 1) / (parts + 1)) * 100));   // leave the last step for assembly
+  }
+  await api("assemble", { pathname, name: pathname.split("/").pop(), parts, contentType: file.type || "" });
+  onPct(100);
+}
+
+async function directUpload(pathname, file, onPct) {
+  await uploadPresigned(pathname, file, {
+    access: "private",
+    handleUploadUrl: "/api/files/upload",
+    headers: { "x-vault": "1" },
+    multipart: file.size > 10 * 1048576,
+    contentType: file.type || undefined,
+    onUploadProgress: (p) => onPct(Math.floor(p.percentage)),
+  });
+}
+
 async function sendAll(files) {
   const folder = $("upFolder").value, tags = $("upTags").value;
   for (const file of files) await sendOne(file, folder, tags);
@@ -342,17 +388,24 @@ async function sendOne(file, folder, tags) {
   row.innerHTML = `<span class="name">${esc(file.name)}</span><span class="muted st">준비 중</span><span class="bar"><i style="width:0"></i></span>`;
   $("queue").prepend(row);
   const st = row.querySelector(".st"), bar = row.querySelector("i");
+  const pct = (p) => { bar.style.width = `${p}%`; st.textContent = `${p}%`; };
   try {
     const { pathname } = await api("prepare", { name: file.name, size: file.size });
-    st.textContent = "0%";
-    await uploadPresigned(pathname, file, {
-      access: "private",
-      handleUploadUrl: "/api/files/upload",
-      headers: { "x-vault": "1" },
-      multipart: file.size > 10 * 1048576,
-      contentType: file.type || undefined,
-      onUploadProgress: (p) => { bar.style.width = `${p.percentage}%`; st.textContent = `${Math.floor(p.percentage)}%`; },
-    });
+    pct(0);
+    if (proxyPref()) {
+      st.textContent = "회사망 업로드…";
+      await proxiedUpload(pathname, file, pct);
+    } else {
+      try {
+        await directUpload(pathname, file, pct);
+      } catch (err) {
+        // The direct PUT to the Blob host failed (often a corporate proxy). Fall back to the
+        // proxied path through this site, and remember it so later uploads skip the retry.
+        setProxyPref(true); $("proxyUp").checked = true;
+        st.textContent = "회사망 우회 업로드…"; bar.style.width = "0";
+        await proxiedUpload(pathname, file, pct);
+      }
+    }
     const c = await api("commit", { pathname, name: pathname.split("/").pop(), folder, tags });
     row.classList.add("done"); bar.style.width = "100%";
     st.textContent = c.version > 1 ? `완료 (v${c.version})` : "완료";
