@@ -442,6 +442,68 @@ def decide(market: str, latest: str, sess: list[str], pos: dict, dry: bool) -> l
     return log
 
 
+def _held_on(market: str, ticker: str, day: str) -> bool:
+    """Was `ticker` held by the book at the close of `day`? From the filled orders:
+    the last filled BUY on or before `day` with no filled SELL after it up to `day`."""
+    r = execute("SELECT side, filled_date FROM mp_orders WHERE market=? AND ticker=? "
+                "AND status='filled' AND filled_date<=? ORDER BY filled_date, id",
+                [market, ticker, day])
+    held = False
+    for side, _ in r.rows:
+        held = side == "BUY"
+    return held
+
+
+def late_flips(market: str, cursor: str | None) -> list[tuple[str, str, str, float]]:
+    """BUY flips the book never saw: dated a session it has already decided, and
+    written to inflection_events after that session's next open.
+
+    How they arise. fill_gaps stores a late session without flips (it writes no
+    inflection_events), the book decides it with nothing to buy and moves its cursor
+    on, and the next collector run re-derives the last `lookback` sessions and writes
+    the session's flips back-dated. decide() only reads flips of sessions after the
+    cursor, so these were neither ordered nor recorded: from 2026-11-02 most KR and
+    many TW sessions went this way, and the Phase 1 record could not count them.
+
+    Under rule (b) such a flip is a missed BUY: it could not have been acted on at the
+    open it would fill at. A flip written BEFORE that open but not ordered is not one
+    of these (capacity tiebreak, a name already held or pending) and is left alone.
+    Returns (date, ticker, collected_at, hours after the next open), oldest first."""
+    if not cursor:
+        return []
+    r = execute("SELECT i.date, i.ticker, MIN(i.collected_at) FROM inflection_events i "
+                "WHERE i.market=? AND i.to_signal LIKE 'BUY%' AND i.date>=? AND i.date<=? "
+                "AND i.collected_at IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM mp_orders o WHERE o.market=i.market "
+                "  AND o.ticker=i.ticker AND o.side='BUY' AND o.decided_date=i.date) "
+                "GROUP BY i.date, i.ticker ORDER BY i.date, i.ticker",
+                [market, PHASE1_START, cursor])
+    out = []
+    for day, ticker, seen in r.rows:
+        try:
+            seen_at = datetime.strptime(seen[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        h = (seen_at - next_session_open(market, day).to_pydatetime()).total_seconds() / 3600
+        if h <= 0 or _held_on(market, ticker, day):
+            continue
+        out.append((day, ticker, seen, h))
+    return out
+
+
+def record_late_flips(market: str, dry: bool) -> list:
+    """Write every late flip (see late_flips) as a 'missed' BUY order — never armed,
+    never filled, no slot taken — so the Phase 1 report counts it. Idempotent: the
+    order's UNIQUE key is (market, ticker, side, decided_date)."""
+    log = []
+    for day, ticker, seen, h in late_flips(market, _cursor(market)):
+        if not dry:
+            _order(market, ticker, "BUY", day,
+                   f"BUY flip — written {seen} UTC, after the session was decided", status="missed")
+        log.append(f"MISSED BUY {ticker} (flip {day}, written {h:.1f}h after the next open)")
+    return log
+
+
 def _order(market: str, ticker: str, side: str, decided: str, reason: str,
            status: str = "pending", effective: str | None = None) -> None:
     execute("""INSERT OR IGNORE INTO mp_orders
@@ -569,6 +631,7 @@ def _run(market: str, dry: bool) -> int:
     pos, cash, fills = fill_pending(market, latest, pos, cash, dry)
     nav = mark(market, latest, pos, cash, dry)
     decisions = decide(market, latest, sess, pos, dry)
+    decisions += record_late_flips(market, dry)
 
     for line in fills + decisions:
         print(f"  {line}")
@@ -589,8 +652,26 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", required=True, choices=["US", "KR", "TW"])
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--audit-missed", action="store_true",
+                    help="read only: list the BUY flips written after their session was decided "
+                         "and not yet in mp_orders, by session, then exit")
     args = ap.parse_args()
+    if args.audit_missed:
+        return audit_missed(args.market)
     return run(args.market, dry=args.dry_run)
+
+
+def audit_missed(market: str) -> int:
+    """Read-only count of what record_late_flips would write. No table is created."""
+    from collections import Counter
+    rows = late_flips(market, _cursor(market))
+    by_day = Counter(d for d, *_ in rows)
+    print(f"[{market}] {len(rows)} BUY flips written after their session was decided, "
+          f"not in mp_orders (since {PHASE1_START}):")
+    for d in sorted(by_day):
+        names = [t for dd, t, *_ in rows if dd == d]
+        print(f"  {d}: {by_day[d]:3d}  {' '.join(names)}")
+    return 0
 
 
 if __name__ == "__main__":

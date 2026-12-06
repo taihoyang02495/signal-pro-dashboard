@@ -372,7 +372,9 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     Returns (processed_count, failed_count, inflection_count).
     """
     log = logger or logging.getLogger("collect")
-    now_iso = time.strftime("%Y-%m-%d %H:%M:%S")
+    # UTC, not the host clock: the book compares collected_at with exchange opens
+    # (model_portfolio.late_flips), and a run on a Mac in KST would read 9h late.
+    now_iso = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
 
     # Record collection run
     run_id = insert_collection_run(market, n_stocks)
