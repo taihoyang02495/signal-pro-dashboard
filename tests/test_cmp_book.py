@@ -113,6 +113,29 @@ def test_runner_replays_inception_decision_offline():
     assert all(f["side"] == "BUY" for f in out["fills"])
 
 
+def test_per_name_cost_and_carried_names():
+    d = ["2026-12-07"]
+    opens = {"A": {d[0]: 10.0}, "B": {d[0]: 10.0}}
+    closes = {"A": {d[0]: 10.0}, "B": {d[0]: 10.0}}
+    dec = {"id": "x", "effective_session": d[0], "targets": ["A", "B"],
+           "cost_side": {"B": 0.01}, "carried": ["A"]}
+    r = B.run_book("KR", [dec], d, opens, closes)
+    cost = {f["ticker"]: f["cost_frac"] for f in r.fills}
+    assert cost["A"] == 0.0                                   # carried from the backfill
+    assert math.isclose(cost["B"], 50 / 1.01 * 0.01 / 100, rel_tol=1e-9)
+    assert math.isclose(r.nav[0]["nav"], 50 + 50 / 1.01, rel_tol=1e-9)
+
+
+def test_carried_is_free_only_in_the_first_decision():
+    d = ["s1", "s2"]
+    px = {"A": {"s1": 10, "s2": 10}, "B": {"s1": 10, "s2": 10}}
+    decs = [{"id": "1", "effective_session": "s1", "targets": ["A"], "carried": ["A"]},
+            {"id": "2", "effective_session": "s2", "targets": ["B"], "carried": ["B"]}]
+    r = B.run_book("US", decs, d, px, px)
+    fb = [f for f in r.fills if f["ticker"] == "B"][0]
+    assert fb["cost_frac"] > 0
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_") and callable(v):

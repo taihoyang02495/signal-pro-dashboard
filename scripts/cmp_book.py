@@ -37,7 +37,7 @@ from lib import cmp_book as B  # noqa: E402
 from lib.collect_session import closed_session, sessions_between  # noqa: E402
 
 DEC_DIR = os.path.join(REPO, "portfolio", "decisions")
-FACTORS = ["growth", "profitability", "safety", "revision", "value", "momentum", "lowvol", "dividend"]
+FACTORS = ["growth", "quality", "revision", "value", "momentum", "lowvol"]          # cmp-v2
 TRADING_KINDS = ("inception", "rebalance")
 
 
@@ -108,7 +108,8 @@ def build_market(m: str, decs: list[dict], today: str | None = None) -> dict:
     start = (pd.Timestamp(first) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
     ao, ac, ro, rc = prices(tick, start) if sess else ({}, {}, {}, {})
     bk = [{"id": d["id"], "effective_session": d["markets"][m]["effective_session"],
-           "targets": d["markets"][m]["targets"]} for d in trading]
+           "targets": d["markets"][m]["targets"], "cost_side": d["markets"][m].get("cost_side"),
+           "carried": d["markets"][m].get("carried")} for d in trading]
     res = B.run_book(m, bk, sess, ao, ac)
     bt = B.BENCHMARK[m]
     b0 = ao.get(bt, {}).get(first) or ac.get(bt, {}).get(first)

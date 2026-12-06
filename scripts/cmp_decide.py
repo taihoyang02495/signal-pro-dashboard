@@ -3,7 +3,13 @@
 cmp_decide.py — write one rebalance decision of the checklist model portfolio.
 
     python3 scripts/cmp_decide.py --id 2026-12-06 --asof 2026-11-30 \
-        --checklist-dir /path/to/live --tech tech.json --decided-at 2026-12-06T13:00:00Z
+        --backfill-dir /path/to/backfill --variant static --decided-at 2026-12-06T15:00:00Z
+
+cmp-v2: the checklist comes from research/harness/cmp_backfill.py (run with --tech),
+whose last month carries every universe name with its 3-month-average score, rank,
+factor z-scores, technical state and per-name cost estimate. The selection is
+re-applied here to the LIVE holdings (the last decision's targets); the first live
+decision starts from the backfill's holdings, and those names are marked "carried".
 
 Reads the checklist files made by research/harness/fs_live.py, the Signal Pro
 technical state of each name ({"US": {"asof": d, "states": {ticker: state}}, ...};
@@ -30,7 +36,7 @@ from lib import cmp_book as B  # noqa: E402
 from lib.collect_session import next_session_open  # noqa: E402
 
 DEC_DIR = os.path.join(REPO, "portfolio", "decisions")
-FACTORS = ["growth", "profitability", "safety", "revision", "value", "momentum", "lowvol", "dividend"]
+FACTORS = ["growth", "quality", "revision", "value", "momentum", "lowvol"]          # cmp-v2
 
 
 TRADING_KINDS = ("inception", "rebalance")
@@ -85,7 +91,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--id", required=True)
     ap.add_argument("--asof", required=True)
-    ap.add_argument("--checklist-dir", required=True)
+    ap.add_argument("--backfill-dir", required=True)
+    ap.add_argument("--variant", default="static", choices=["static", "regime"])
     ap.add_argument("--tech", help="JSON file of states; omit to read the latest snapshots from Turso")
     ap.add_argument("--decided-at", default=None)
     ap.add_argument("--kind", default="rebalance", choices=["inception", "rebalance", "monitor"])
@@ -96,32 +103,44 @@ def main() -> None:
     prev = last_decision(a.id)
     out = {"id": a.id, "kind": a.kind, "rule_version": B.RULE_VERSION, "decided_at": decided.isoformat(),
            "scores_asof": a.asof, "n": B.N_NAMES, "buffer": B.BUFFER, "markets": {}}
+    out["variant"] = a.variant
     for m in ["US", "KR", "TW"]:
-        df = pd.read_csv(os.path.join(a.checklist_dir, f"{m}_checklist_{a.asof.replace('-', '')}.csv"))
+        bf = json.load(open(os.path.join(a.backfill_dir, f"backfill_{a.variant}_{m}.json")))
+        last = bf["months"][-1]
+        if last["date"] != a.asof:
+            raise SystemExit(f"{m}: backfill ends {last['date']}, not {a.asof}")
+        rows = last["checklist"]
         st = tech.get(m, {}).get("states", {})
-        rows = []
-        for r in df.itertuples(index=False):
-            rk = getattr(r, "rank")
-            rows.append({
-                "ticker": r.yticker, "bbg": r.ticker, "name": (getattr(r, "name", None) if isinstance(getattr(r, "name", None), str) else None),
-                "sector": r.sector if isinstance(r.sector, str) else None,
-                "rank": int(rk) if pd.notna(rk) else None,
-                "score": _f(r.score), "F": _f(r.F), "S": _f(r.S), "F_pct": _f(r.F_pct), "S_pct": _f(r.S_pct),
-                **{f: _f(getattr(r, f)) for f in FACTORS},
-                "tech": st.get(r.yticker), "investable": bool(r.investable),
-            })
-        held = prev["markets"][m]["targets"] if prev else []
+        for r in rows:                      # the tech file given here wins over the backfill's
+            if st:
+                r["tech"] = st.get(r["ticker"])
+        sfx = {"KR": ".KS", "TW": ".TW"}.get(m, "")
+        bb2y = {r["bbg"]: r["ticker"] for r in rows}
+        y = lambda b: bb2y.get(b) or (b.split()[0].replace("/", "-") + sfx)  # noqa: E731
+        if prev:
+            held = prev["markets"][m]["targets"]
+            carried = []
+        else:
+            held = [y(t) for t in last["held_before"]]
+            carried = held
         targets, trades = B.select(rows, held)
+        tg = [t["ticker"] for t in targets]
+        trade_t = {t["ticker"] for t in trades}
         out["markets"][m] = {
             "effective_session": effective_session(m, decided),
             "tech_asof": tech.get(m, {}).get("asof"),
-            "targets": [t["ticker"] for t in targets],
+            "regime": last.get("regime"),
+            "targets": tg,
             "target_detail": targets,
             "trades": trades,
-            "checklist": sorted(rows, key=lambda r: (r["rank"] is None, r["rank"] or 0)),
+            "carried": [t for t in carried if t in tg],
+            "cost_side": {r["ticker"]: r["cost_side"] for r in rows
+                          if r["ticker"] in set(tg) | trade_t | set(held) and r.get("cost_side") is not None},
+            "checklist": rows,
         }
         print(m, "eff", out["markets"][m]["effective_session"], "targets", len(targets),
-              "trades", len(trades), "BUY-priority adds", sum(1 for t in targets if t["reason"] == B.REASON_ENTER_BUY))
+              "trades", len(trades), "carried", len(out["markets"][m]["carried"]),
+              "BUY-priority adds", sum(1 for t in targets if t["reason"] == B.REASON_ENTER_BUY))
     os.makedirs(DEC_DIR, exist_ok=True)
     p = os.path.join(DEC_DIR, f"{a.id}.json")
     if a.kind == "monitor":

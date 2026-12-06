@@ -1,0 +1,7 @@
+{
+ "live": "static",
+ "shadow": "regime",
+ "backfill_start": "2021-11-30",
+ "backfill_end": "2026-11-30",
+ "note": "live variant chosen by TY; the other is tracked monthly as a shadow"
+}

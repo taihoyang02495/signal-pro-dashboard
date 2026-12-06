@@ -164,3 +164,4 @@ jobs:
           python tests/test_freshness_holiday.py
           python tests/test_actions_usage.py
           python tests/test_cmp_book.py
+          python tests/test_cmp_v2.py

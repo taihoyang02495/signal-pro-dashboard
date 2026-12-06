@@ -2,18 +2,25 @@
 cmp_book.py — the checklist model portfolio (CMP): selection rule and book engine.
 
 Design: Claude Doc "Signal Pro 체크리스트 모델 포트폴리오 설계 (v2)", approved by TY
-2026-12-06. One rule for US, KR and TW:
+2026-12-06, and the regime-style revision of the same day (cmp-v2,
+research/harness/fs_v2.py). One rule for US, KR and TW:
 
-  checklist  fundamental layer (growth, profitability, safety, revision) and style
-             layer (value, momentum, low vol, dividend), sector-neutral z-scores
-             from the Bloomberg pull (research/harness/fs_screen.py, TRAIN params);
-             composite = mean of the two layers; technical = Signal Pro state.
+  checklist  fundamental layer (growth, quality, revision) and style layer
+             (value, momentum, low vol), sector-neutral z-scores from the
+             Bloomberg pull; composite = weighted mean of the six factors (the
+             "regime" variant tilts the five styles by PMI phase and US 10Y
+             change; "static" does not), ranked on its 3-month average;
+             technical = Signal Pro state.
   hold       a held name stays while its composite rank <= BUFFER (30)
   fill       empty slots come from the top BUFFER names not held: names whose
              technical state is BUY first, in rank order, then the rest in rank
              order (option C), until N (20) names are held
   weights    equal, reset to 1/N at every rebalance; fills at the next session open
   costs      per side = commission+tax (half of costs.ROUND_TRIP_COST) + slippage
+             + square-root market impact, estimated per name at the decision
+             (decision "cost_side"); the flat rate is the fallback
+  carried    the first live decision continues the 5-year backfill: names it
+             already held ("carried") are bought at the first open without cost
 
 Pure logic, no I/O: scripts/cmp_book.py feeds it decisions and prices and
 writes what it returns. The decisions themselves are files under
@@ -27,7 +34,7 @@ from dataclasses import dataclass, field
 
 N_NAMES = 20
 BUFFER = 30
-RULE_VERSION = "cmp-v1"
+RULE_VERSION = "cmp-v2"
 
 ROUND_TRIP_COST = {"US": 0.0020, "KR": 0.0040, "TW": 0.0050}   # research/harness/costs.py
 SLIPPAGE_SIDE = {"US": 0.0010, "KR": 0.0015, "TW": 0.0015}     # fs prereg, per side
@@ -109,8 +116,11 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
              opens: dict, closes: dict, start_nav: float = 100.0) -> BookResult:
     """Replay the book from its decisions.
 
-    decisions: [{id, effective_session, targets:[ticker,...]}] in order; each is
-               a full rebalance to equal weight at that session's open.
+    decisions: [{id, effective_session, targets:[ticker,...], cost_side?: {ticker: c},
+               carried?: [ticker,...]}] in order; each is a full rebalance to equal
+               weight at that session's open. cost_side overrides the flat per-side
+               cost for a name; carried names of the FIRST decision cost nothing
+               (they were already held in the backfill the live book continues).
     sessions:  the market's sessions from the first effective session to the
                latest closed one, in order.
     opens/closes: {ticker: {date: price}} on one adjustment basis (total return).
@@ -128,12 +138,23 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
     dec_id = None
     dec_nav = start_nav
     deferred: set[str] = set()                 # exits whose open was missing
-    c = cost_side(market)
+    c0 = cost_side(market)
+    first_id = queue[0]["id"] if queue else None
+    costs: dict[str, float] = {}
+    carried: set[str] = set()
+
+    def cst(t: str) -> float:
+        if dec_id == first_id and t in carried:
+            return 0.0
+        return costs.get(t, c0)
+
     for d in sessions:
         traded = 0.0
         while queue and queue[0]["effective_session"] <= d:
             dec = queue.pop(0)
             dec_id = dec["id"]
+            costs = {**costs, **(dec.get("cost_side") or {})}
+            carried = set(dec.get("carried") or []) if dec_id == first_id else set()
             tgt = list(dict.fromkeys(dec["targets"]))
             w = 1.0 / len(tgt) if tgt else 0.0
             want = {t: w for t in tgt}
@@ -154,6 +175,7 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
                 cur = units[t] * p
                 if cur > tgt_val + 1e-12:
                     sell_val = cur - tgt_val
+                    c = cst(t)
                     cash += sell_val * (1 - c)
                     units[t] -= sell_val / p
                     traded += sell_val
@@ -168,6 +190,7 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
             p = _px(opens, t, d)
             if t in units and math.isfinite(p):
                 val = units.pop(t) * p
+                c = cst(t)
                 cash += val * (1 - c)
                 traded += val
                 entry.pop(t, None)
@@ -182,6 +205,7 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
                 if not math.isfinite(p):
                     continue
                 cur = units.get(t, 0.0) * p
+                c = cst(t)
                 buy_val = (want[t] - cur) / (1 + c)        # spend incl. cost = shortfall
                 if buy_val > 1e-12:
                     buy_val = min(buy_val, cash / (1 + c)) if cash > 0 else 0.0
