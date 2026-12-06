@@ -1,0 +1,103 @@
+"""
+portfolio_api.py — read side of the checklist model portfolio (scripts/cmp_book.py writes).
+
+  GET /api/portfolio/data?market=US|KR|TW|ALL
+      nav + benchmark series, stats, holdings (joined with the latest checklist
+      scores), fills, factor exposure, sector weights, alerts, decisions list
+  GET /api/portfolio/checklist?market=US[&decision=<id>]
+      the full checklist of a decision (latest by default)
+
+Read only; every table is cmp_* (the Phase 1 flip book's mp_* tables are separate).
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from flask import Flask, jsonify, request  # noqa: E402
+
+from lib.turso_db import execute  # noqa: E402
+
+app = Flask(__name__)
+MARKETS = ("US", "KR", "TW")
+
+
+def _rows(sql, args=None):
+    r = execute(sql, args or [])
+    return [dict(zip(r.columns, row)) for row in r.rows]
+
+
+def _meta(m):
+    return {r["key"]: json.loads(r["value"]) if r["value"] else None
+            for r in _rows("SELECT key, value FROM cmp_meta WHERE market=?", [m])}
+
+
+def _checklist(m, decision=None):
+    if decision:
+        rows = _rows("SELECT * FROM cmp_checklist WHERE market=? AND decision_id=?", [m, decision])
+    else:
+        rows = _rows("SELECT * FROM cmp_checklist WHERE market=? ORDER BY decision_id DESC LIMIT 1", [m])
+    if not rows:
+        return None
+    r = rows[0]
+    r["payload"] = json.loads(r["payload"])
+    return r
+
+
+@app.route("/api/portfolio/data")
+def portfolio_data():
+    m = (request.args.get("market") or "US").upper()
+    try:
+        nav = _rows("SELECT date, nav, bench, cash, n, turnover, decision_id FROM cmp_nav "
+                    "WHERE market=? ORDER BY date", [m])
+        if m == "ALL":
+            out = {"market": "ALL", "nav": nav, "meta": _meta("ALL"), "markets": {}}
+            for mm in MARKETS:
+                me = _meta(mm)
+                out["markets"][mm] = {"stats": me.get("stats"), "benchmark": me.get("benchmark"),
+                                      "last_session": me.get("last_session")}
+            return jsonify(out)
+        meta = _meta(m)
+        pos = _rows("SELECT ticker, weight, units, entry_date, entry_px_raw, last_close_raw, ret_since_entry "
+                    "FROM cmp_positions WHERE market=? ORDER BY weight DESC", [m])
+        fills = _rows("SELECT decision_id, ticker, side, date, px_raw, value_frac, cost_frac, reason "
+                      "FROM cmp_fills WHERE market=? ORDER BY date DESC, side DESC, ticker", [m])
+        cl = _checklist(m)
+        by_t = {r["ticker"]: r for r in (cl["payload"]["checklist"] if cl else [])}
+        names = {}
+        for d in _rows("SELECT payload FROM cmp_checklist WHERE market=?", [m]):
+            for r in json.loads(d["payload"])["checklist"]:
+                names.setdefault(r["ticker"], r)
+        for p in pos:
+            p["score"] = by_t.get(p["ticker"]) or names.get(p["ticker"])
+        for f in fills:
+            r = by_t.get(f["ticker"]) or names.get(f["ticker"]) or {}
+            f["name"] = r.get("name")
+        decs = _rows("SELECT decision_id, kind, asof, tech_asof, effective_session FROM cmp_checklist "
+                     "WHERE market=? ORDER BY decision_id DESC", [m])
+        preview = None
+        if cl:
+            top = [r for r in cl["payload"]["checklist"] if r.get("rank") is not None][:40]
+            held = {p["ticker"] for p in pos}
+            preview = {"decision_id": cl["decision_id"], "kind": cl["kind"], "asof": cl["asof"],
+                       "tech_asof": cl["tech_asof"], "top": top,
+                       "held_outside_top": [by_t[t] for t in held if t in by_t and (by_t[t].get("rank") or 999) > 40]}
+        return jsonify({"market": m, "nav": nav, "meta": meta, "positions": pos, "fills": fills,
+                        "decisions": decs, "checklist": preview})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/portfolio/checklist")
+def portfolio_checklist():
+    m = (request.args.get("market") or "US").upper()
+    try:
+        cl = _checklist(m, request.args.get("decision"))
+        if not cl:
+            return jsonify({"error": "no checklist"}), 404
+        return jsonify({"market": m, "decision_id": cl["decision_id"], "kind": cl["kind"], "asof": cl["asof"],
+                        "tech_asof": cl["tech_asof"], "effective_session": cl["effective_session"],
+                        **cl["payload"]})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": str(e)}), 500

@@ -188,7 +188,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <div class="nav-bar">
   <a href="/" class="nav-link">Signals DB</a>
   <a href="/dashboard" class="nav-link">Dashboard</a>
-  <a href="/holdings" class="nav-link active">Holdings</a>
+  <a href="/holdings" class="nav-link active">Holdings</a><a href="/portfolio" class="nav-link">Model Portfolio</a>
   <a href="/ticker" class="nav-link">Single Ticker</a>
 </div>
     <div class="toolbar">
