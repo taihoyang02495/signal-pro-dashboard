@@ -429,6 +429,13 @@ def signals_collect():
 # before local midnight (all of October, and the 12-02/12-03 09:xx UTC runs)
 # wrote 150/150. The GitHub crons stay as the backup: a second run skips the
 # tickers already collected.
+#
+# Two fires, 08:10 and 10:40 UTC. 08:10 is 40 min after the KR close and no log
+# shows Yahoo has the KR bar that soon (the earliest same-day success on record is
+# 09:12 UTC); a pass that finds the close unpublished writes nothing and leaves
+# the session to the next run. Without the 10:40 pass that next run is the late
+# GitHub fire after Asian midnight, which is the failure this cron exists to avoid.
+# 10:40 UTC is still well before midnight in Seoul (19:40) and Taipei (18:40).
 ASIA_DISPATCH = ("collect-kr.yml", "collect-tw.yml")
 
 
