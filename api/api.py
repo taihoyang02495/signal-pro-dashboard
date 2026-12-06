@@ -416,6 +416,64 @@ def signals_collect():
         return jsonify({"error": str(e)}), 500
 
 
+# ── GET /api/cron/dispatch-asia ─────────────────────────────────────────────
+# Vercel cron (vercel.json) that starts the KR and TW collectors with
+# workflow_dispatch, which GitHub runs at once, unlike its `schedule` fires.
+#
+# Why (2026-12): from 2026-11-02 GitHub started the 07:23/07:41 UTC KR/TW cron
+# fires 8-13 h late (15:11-20:30 UTC). That is after midnight in Seoul/Taipei,
+# and in that window Yahoo serves no daily bar for the session that just closed
+# (it has rolled to the new local day and the closed session is not in its
+# history until ~00:00 UTC). Every late run wrote 0 tickers; fill_gaps only
+# stored the session the next day, after the next open. Runs that started
+# before local midnight (all of October, and the 12-02/12-03 09:xx UTC runs)
+# wrote 150/150. The GitHub crons stay as the backup: a second run skips the
+# tickers already collected.
+ASIA_DISPATCH = ("collect-kr.yml", "collect-tw.yml")
+
+
+@app.route("/api/cron/dispatch-asia")
+def cron_dispatch_asia():
+    import urllib.request
+    import urllib.error
+    import json as _json
+
+    secret = os.environ.get("CRON_SECRET", "")
+    if not secret or request.headers.get("Authorization") != f"Bearer {secret}":
+        return jsonify({"error": "unauthorized"}), 401
+
+    github_token = os.environ.get("GITHUB_TOKEN", "")
+    github_repo = os.environ.get("GITHUB_REPO", "taihoyang02495/signal-pro-dashboard")
+    if not github_token:
+        return jsonify({"error": "GITHUB_TOKEN not configured"}), 500
+
+    triggered, errors = [], []
+    for wf in ASIA_DISPATCH:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{github_repo}/actions/workflows/{wf}/dispatches",
+            data=_json.dumps({"ref": "main"}).encode("utf-8"),
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {github_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=10)
+            if resp.status in (200, 204):
+                triggered.append(wf)
+            else:
+                errors.append(f"{wf}: HTTP {resp.status}")
+        except urllib.error.HTTPError as e:
+            errors.append(f"{wf}: {e.code} {e.reason}")
+        except Exception as e:
+            errors.append(f"{wf}: {e}")
+
+    status = 200 if not errors else (207 if triggered else 502)
+    return jsonify({"triggered": triggered, "errors": errors or None}), status
+
+
 # ── GET /api/signals/strategy-ranking ───────────────────────────────────────
 @app.route("/api/signals/strategy-ranking")
 def signals_strategy_ranking():
