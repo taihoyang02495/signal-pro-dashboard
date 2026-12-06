@@ -133,7 +133,16 @@ def test_weekday_crons_do_not_page_on_weekends():
     for check in ("2026-10-03 18:17", "2026-10-04 12:17", "2026-10-05 06:17", "2026-10-05 18:17"):
         now = datetime.strptime(check, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
         assert _silent(now) == [], f"{check}: nothing was due since Friday's runs: {_silent(now)}"
-    print("  ok    Friday's runs keep the collectors quiet all weekend")
+    # The book rides the collect jobs, so the same weekend must not page it either
+    # (2026-11-29/30: flip_book paged KR/TW at 35-60 h, US at 41-71 h).
+    for m, at in fri.items():
+        _beat("flip_book", m, at + timedelta(minutes=5), rows=3)
+    for check in ("2026-10-03 18:17", "2026-10-04 12:17", "2026-10-05 06:17"):
+        now = datetime.strptime(check, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        assert _silent(now, "flip_book") == [], f"{check}: {_silent(now, 'flip_book')}"
+    tue = datetime(2026, 10, 6, 12, 17, tzinfo=timezone.utc)   # Monday's runs never came
+    assert _silent(tue, "flip_book") == ["KR", "TW", "US"], _silent(tue, "flip_book")
+    print("  ok    Friday's runs keep the collectors and the book quiet all weekend; Monday's absence pages")
 
 
 def test_a_missed_weekday_run_still_pages():
