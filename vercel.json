@@ -50,6 +50,7 @@
   ],
   "crons": [
     { "path": "/api/files/cleanup", "schedule": "17 18 * * *" },
-    { "path": "/api/cron/dispatch-asia", "schedule": "10 8 * * 1-5" }
+    { "path": "/api/cron/dispatch-asia", "schedule": "10 8 * * 1-5" },
+    { "path": "/api/cron/dispatch-asia", "schedule": "40 10 * * 1-5" }
   ]
 }
