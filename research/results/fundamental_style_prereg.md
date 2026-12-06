@@ -128,3 +128,31 @@ target-price upside.
      from 12-month monthly vol; ADV = monthly TURNOVER / exchange sessions.
   10. **Layers**: fundamental = Growth, Profitability, Safety, Revision; style =
      Value, Momentum, Low Vol, Dividend (regime tilt applies to style only).
+
+## Adoption bar (written after VALIDATION, before TEST is run) — 2026-12-06
+
+TRAIN choices (research/results/fs/train_choices.json, 57 trials logged): z-score,
+winsorize 2.5/97.5, min sector 10 (rank-z was +0.0004 IC, inside the "simpler wins"
+margin), exit buffer 1.5×N (+1.2%p/yr over 2×N in TRAIN), revision window 1 month,
+momentum 12–1, vol 12m, regime = US 10Y 6-month change beyond ±0.75 sd, tilt size 1.0.
+VALIDATION (val_results.json): 45 books; none reached Deflated Sharpe ≥ 0.95
+(highest 0.37, KR style N=20). The regime tilt did not beat static style in KR or
+US in VALIDATION.
+
+**Candidates that go to TEST for adoption** (VALIDATION percentile vs null ≥ 0.90):
+US F/10 · KR S/10, S/20, S/30, FS/10, FS_tilt/10 · TW F/30, S/20, FS_tilt/30.
+All 45 books are still run and reported in TEST; only these nine can be adopted.
+
+**Bar (all must hold in TEST, 2023-01 → 2026-10, 46 months):**
+1. Excess CAGR over the median turnover-matched random book ≥ X, where X is the
+   VALIDATION 95th-percentile spread of the random books for that book size:
+   **X = 8.6%p/yr (N=10), 5.9%p/yr (N=20), 4.7%p/yr (N=30)**. Equivalently, above
+   the 95th percentile of 1,000 random books.
+2. Deflated Sharpe ≥ 0.95 on the excess series, counting every trial so far
+   (57 TRAIN + 45 VALIDATION + 45 TEST = 147).
+3. Excess still ≥ 0 at ×2 slippage.
+4. Regimes: TEST holds 36 flat, 9 rising and 1 falling month, so "≥ 2 of 3" cannot
+   be judged on TEST alone. Rule: excess > 0 in every regime with ≥ 6 TEST months
+   (flat, rising), and in ≥ 2 of 3 regimes over VALIDATION + TEST combined.
+A candidate that fails any item is not adopted. If none passes: "adopt nothing",
+per the TEST-failure rule above.
