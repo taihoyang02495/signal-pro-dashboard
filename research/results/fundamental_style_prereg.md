@@ -49,7 +49,7 @@ Returns in local currency, total return. Entry at the next session's open.
 | Significance | 95th percentile of the null; multiple testing via Deflated Sharpe Ratio (Bailey & López de Prado 2014) on the logged number of trials |
 | Regime condition | positive vs random in ≥ 2 of 3 rate regimes (rising / falling / flat) |
 | Selection rule | within statistical error, the simpler candidate wins (equal weight, literature default) |
-| Liquidity | USD 100mn per market; position ≤ what exits in 10 sessions at 15% ADV (ADV = 30-day average traded value). Applied at every rebalance as an investability filter: a name whose N-book position could not exit is skipped and the next rank fills |
+| Liquidity | USD 100mn per market; position ≤ what exits in 20 sessions at 15% ADV (ADV = 30-day average traded value). Applied at every rebalance as an investability filter: a name whose N-book position could not exit is skipped and the next rank fills |
 | Costs | `research/harness/costs.py` commission + tax; slippage US 10bp / KR·TW 15bp per side, plus square-root market impact on order size vs ADV; also run at ×2 slippage |
 | z-score | winsorize, z, sector re-standardize within market × GICS sector, clip ±3; a factor is dropped for a stock if ≥ half its metrics are missing |
 | Live stop rule | 12-month cumulative return below random AND in the bottom 10% of the random distribution → stop and review |
@@ -94,3 +94,7 @@ target-price upside.
   (owner's choice); at current ADV, names failing at a 10-name book:
   KOSPI 200 37% (54% at 5 sessions), TAIEX top 150 9% (20%). Announcement-date
   lag and financials metric rule added to prevent look-ahead and empty fields.
+- 2026-12-06 (still before any research data): owner changed the liquidity
+  rule to 20 sessions at 15% ADV to make it nearly non-binding. At current ADV,
+  names failing at a 10 / 20 / 30-name book: KOSPI 200 25% / 13% / 7%,
+  TAIEX top 150 1% / 1% / 0%.
