@@ -1,0 +1,77 @@
+# Fundamental + style-factor screen — pre-registration
+
+**Committed 2026-12-06, before any data is pulled and before any code.** The
+design was agreed with TY in a 2026-12-06 interview; the full design document
+(Korean) is the project's "Signal Pro 3-레이어 스크리닝 설계서". Everything in
+"Fixed now" below is final. A later change to a fixed item is a new
+pre-registration, not an amendment.
+
+## Question
+
+Does a monthly-rebalanced, long-only, per-market book built from sector-neutral
+fundamental and style-factor z-scores (optionally tilted by a US 10Y rate regime,
+optionally timed by BUY flips) beat a random book of the same size, net of
+costs, over a 3-month (one-quarter) horizon, in US, KR and TW?
+
+## Priors (stated so they can be wrong)
+
+- Most likely outcome: **adopt nothing.** A2, Stage 0 and the weekly screen all
+  landed at random.
+- Factor timing on macro variables has weak published support (AQR 2017;
+  Ilmanen et al.). The regime tilt is expected to add nothing over static weights.
+- Published quality premia are long-short (QMJ US 1957–2016: 0.29%/month,
+  t=3.62); a long-only top-N book should capture less.
+- A 10-name equal-weight book has roughly ±9.5%/yr of luck vs random
+  (30% idio vol / √10; estimate).
+
+## Data
+
+Bloomberg via Citrix (bloomberg-citrix route), month-end, 2010-01 → 2026-11.
+Universe = historical index members at each month-end: S&P 500, KOSPI 200,
+TWSE 50 + TWSE Mid-Cap 100. Excluded: preferreds, ADRs, listings < 1 year.
+Returns in local currency, total return. Entry at the next session's open.
+
+## Fixed now
+
+| item | value |
+|---|---|
+| Splits | TRAIN 2010-01–2018-12 · VALIDATION 2019-01–2022-12 · TEST 2023-01–2026-11 |
+| TEST | looked at **once**, after the adoption bar is written into this file |
+| Null | ≥ 1,000 random books, same dates, same N, same costs |
+| Significance | 95th percentile of the null; multiple testing via Deflated Sharpe Ratio (Bailey & López de Prado 2014) on the logged number of trials |
+| Regime condition | positive vs random in ≥ 2 of 3 rate regimes (rising / falling / flat) |
+| Selection rule | within statistical error, the simpler candidate wins (equal weight, literature default) |
+| Liquidity | USD 100mn per market; position ≤ what exits in 5 sessions at 15% ADV |
+| Costs | `research/harness/costs.py` commission + tax; slippage US 10bp / KR·TW 15bp per side, plus square-root market impact on order size vs ADV; also run at ×2 slippage |
+| z-score | winsorize, z, sector re-standardize within market × GICS sector, clip ±3; a factor is dropped for a stock if ≥ half its metrics are missing |
+| Live stop rule | 12-month cumulative return below random AND in the bottom 10% of the random distribution → stop and review |
+| TEST failure | conclusion is "adopt nothing"; no retry on this history; shadow-only from then |
+
+## Candidates (TEST set — no additions)
+
+5 layer combinations × 2 entry modes × 3 book sizes = 30:
+- layers: fundamental only · style static · style + regime tilt ·
+  fundamental + style static · fundamental + style + regime tilt
+- entry: (a) rank only · (b) rank + BUY flip timing
+- N: 10 / 20 / 30
+
+## Chosen in TRAIN or VALIDATION (coarse grids, 3–4 values each)
+
+Exit buffer (1.5/2/3×N) · layer weights (1/3 each as baseline) · per-market
+shrinkage to common weights (100/50/0%) · winsorize (1/99, 2.5/97.5, 5/95) ·
+min sector size (5/10/15; smaller sectors use market-wide z) · metric weights
+(equal vs IC) · revision windows (1/3/6m) and revision speed / acceleration /
+breadth / dispersion-scaled / target-price variants · momentum (6–1, 12–1) ·
+vol window (6/12m) · rate-change window (1/3/6/12m) and weight (50/70/100%,
+TY prior 50%) · flat-regime band (±0.25/0.5/0.75 sd) · tilt size (0 always
+included) · scoring (winsorized z / rank z / 2022 0–3 buckets as baseline) ·
+weighting (equal vs z-proportional, cap 1.5/2/3×) · SELL-flip exit (hold to
+rebalance vs exit next open). The adoption bar (random + X %p/yr) is set in
+VALIDATION and written here before TEST.
+
+## Factors
+
+Value · Growth · Profitability (ROE, ROE−COE, EVA, GP/A) · Safety (ROE range/sd,
+FCF sd, leverage) · Earnings Revision · Momentum · Low Vol · Dividend. Size
+excluded. Candidate add-ons: accruals, net share issuance, payout, consensus
+target-price upside.
