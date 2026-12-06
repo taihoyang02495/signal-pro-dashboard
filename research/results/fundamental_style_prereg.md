@@ -28,7 +28,15 @@ costs, over a 3-month (one-quarter) horizon, in US, KR and TW?
 
 Bloomberg via Citrix (bloomberg-citrix route), month-end, 2010-01 → 2026-11.
 Universe = historical index members at each month-end: S&P 500, KOSPI 200,
-TWSE 50 + TWSE Mid-Cap 100. Excluded: preferreds, ADRs, listings < 1 year.
+and for Taiwan the top 150 TAIEX (TWSE Index) members by market cap at each
+month-end (approximates TWSE 50 + Mid-Cap 100, whose member history Bloomberg
+does not serve on this route; amended 2026-12-06, see log). Excluded:
+preferreds, ADRs, listings < 1 year (first price date, since EQY_INIT_PO_DT is
+often missing).
+Fundamentals (ROE, BPS etc.) enter only after their announcement date; where
+no announcement date is available, period end + 60 days (quarters) or + 90 days
+(fiscal years). Financials skip EBIT / EBITDA / gross-profit metrics (no
+consensus or not applicable).
 Returns in local currency, total return. Entry at the next session's open.
 
 ## Fixed now
@@ -41,7 +49,7 @@ Returns in local currency, total return. Entry at the next session's open.
 | Significance | 95th percentile of the null; multiple testing via Deflated Sharpe Ratio (Bailey & López de Prado 2014) on the logged number of trials |
 | Regime condition | positive vs random in ≥ 2 of 3 rate regimes (rising / falling / flat) |
 | Selection rule | within statistical error, the simpler candidate wins (equal weight, literature default) |
-| Liquidity | USD 100mn per market; position ≤ what exits in 5 sessions at 15% ADV |
+| Liquidity | USD 100mn per market; position ≤ what exits in 10 sessions at 15% ADV (ADV = 30-day average traded value). Applied at every rebalance as an investability filter: a name whose N-book position could not exit is skipped and the next rank fills |
 | Costs | `research/harness/costs.py` commission + tax; slippage US 10bp / KR·TW 15bp per side, plus square-root market impact on order size vs ADV; also run at ×2 slippage |
 | z-score | winsorize, z, sector re-standardize within market × GICS sector, clip ±3; a factor is dropped for a stock if ≥ half its metrics are missing |
 | Live stop rule | 12-month cumulative return below random AND in the bottom 10% of the random distribution → stop and review |
@@ -75,3 +83,14 @@ Value · Growth · Profitability (ROE, ROE−COE, EVA, GP/A) · Safety (ROE rang
 FCF sd, leverage) · Earnings Revision · Momentum · Low Vol · Dividend. Size
 excluded. Candidate add-ons: accruals, net share issuance, payout, consensus
 target-price upside.
+
+## Amendment log
+
+- 2026-12-06 (before any research data): Bloomberg pilot pull (30 names, field
+  and history check; return series pulled for those 30 but not analysed)
+  showed FTSE TW50 and MSCI Taiwan member history = "Field Not Applicable".
+  Taiwan universe changed to TAIEX top 150 by market cap at each month-end
+  (owner's choice). Liquidity rule changed from 5 to 10 sessions at 15% ADV
+  (owner's choice); at current ADV, names failing at a 10-name book:
+  KOSPI 200 37% (54% at 5 sessions), TAIEX top 150 9% (20%). Announcement-date
+  lag and financials metric rule added to prevent look-ahead and empty fields.
