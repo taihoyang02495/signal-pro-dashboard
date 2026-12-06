@@ -98,3 +98,33 @@ target-price upside.
   rule to 20 sessions at 15% ADV to make it nearly non-binding. At current ADV,
   names failing at a 10 / 20 / 30-name book: KOSPI 200 25% / 13% / 7%,
   TAIEX top 150 1% / 1% / 0%.
+- 2026-12-06 (data pulled; written while TRAIN runs, before VALIDATION or TEST is
+  looked at). What the first full pull can and cannot support, and how the code
+  (research/harness/fs_panel.py, fs_screen.py, fs_run.py) handles it:
+  1. **Entry timing.** Only month-end data were pulled, so books trade at the
+     month-end close used for scoring, not the next session's open. This flatters
+     results by the one-session gap; the ×2 slippage run is the partial check.
+  2. **BUY-flip entry (mode b) and SELL-flip exit are not tested.** They need daily
+     prices for every historical member (2010+); this pull has none. Only entry
+     mode (a), rank only, is run. The candidate set in this pass is therefore
+     5 layer combinations × 3 book sizes = 15 per market.
+  3. **Random null is turnover-matched.** Redrawing random scores each month turns
+     ~80% of a book over and costs ~20%/yr in KR at USD 100mn (measured on KR TRAIN),
+     a null no real book faces. Each random book instead replaces, each month, the
+     same number of names the strategy replaced (names leaving the investable set
+     first), same N, same dates, same investable filter, same costs.
+  4. **ROE−COE and EVA are omitted.** COE needs beta and an equity risk premium
+     that were not pulled; with one COE per market they equal ROE after sector z.
+  5. **Not run in this pass (equal weights and common parameters stand, per the
+     "simpler wins" rule):** IC-weighted metrics, z-proportional position weights,
+     market-specific weights, the TP-upside / accruals / issuance add-ons.
+  6. **Sector** = current GICS sector (BDP); names Bloomberg gives no sector for
+     (mostly delisted, ~16% of US rows) use market-wide z.
+  7. **Fundamentals lag**: no announcement dates were pulled, so the fallback applies
+     (period end + 60 days; + 90 days for December period ends).
+  8. **Delisting**: a missing next-month total return counts as 0 (cash); 0.5–0.7%
+     of US/TW rows.
+  9. **Impact**: square-root law, cost = 0.5 × daily vol × √(order / ADV), daily vol
+     from 12-month monthly vol; ADV = monthly TURNOVER / exchange sessions.
+  10. **Layers**: fundamental = Growth, Profitability, Safety, Revision; style =
+     Value, Momentum, Low Vol, Dividend (regime tilt applies to style only).
