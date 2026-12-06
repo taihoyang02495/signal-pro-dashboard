@@ -45,9 +45,11 @@
     { "src": "^/api/batch/universe$", "dest": "/api/api.py" },
 
     { "src": "^/api/health$", "dest": "/api/api.py" },
+    { "src": "^/api/cron/dispatch-asia$", "dest": "/api/api.py" },
     { "src": "^/static/(.*)", "dest": "/static/$1" }
   ],
   "crons": [
-    { "path": "/api/files/cleanup", "schedule": "17 18 * * *" }
+    { "path": "/api/files/cleanup", "schedule": "17 18 * * *" },
+    { "path": "/api/cron/dispatch-asia", "schedule": "10 8 * * 1-5" }
   ]
 }
