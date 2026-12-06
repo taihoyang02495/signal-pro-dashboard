@@ -293,7 +293,7 @@ def fill(market, sessions, universe=None, *, years=3, lookback=10, workers=4, dr
                          f"engine than this process's {engine}")
 
     t0 = time.time()
-    now_iso = time.strftime("%Y-%m-%d %H:%M:%S")
+    now_iso = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     cached, _ = load_cached_market_caps(market, max_age_days=3650)
     jobs, fields = [], {}
     for s, missing in todo:

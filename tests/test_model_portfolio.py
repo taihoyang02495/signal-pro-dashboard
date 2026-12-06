@@ -64,11 +64,13 @@ def _setup(snapshots=(), flips=()):
     MP.market_traded = lambda m, d: TRADED.get(d)
     MP._now_utc = lambda: datetime.strptime(NOW[0], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
     MP.execute("CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, signal TEXT)")
-    MP.execute("CREATE TABLE inflection_events (date TEXT, ticker TEXT, market TEXT, to_signal TEXT)")
+    MP.execute("CREATE TABLE inflection_events (date TEXT, ticker TEXT, market TEXT, to_signal TEXT, "
+               "collected_at TEXT)")
     for d, t, s in snapshots:
         MP.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", [d, t, "US", s])
     for d, t in flips:
-        MP.execute("INSERT INTO inflection_events VALUES (?,?,?,?)", [d, t, "US", "BUY"])
+        MP.execute("INSERT INTO inflection_events (date, ticker, market, to_signal) VALUES (?,?,?,?)",
+                   [d, t, "US", "BUY"])
     # point the alert store at the same file: the heartbeat path is part of what
     # is under test, and it must not reach the network from a test
     import lib.alerts as A
@@ -196,7 +198,8 @@ def _add(snapshots=(), flips=()):
     for d, t, sig in snapshots:
         MP.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", [d, t, "US", sig])
     for d, t in flips:
-        MP.execute("INSERT INTO inflection_events VALUES (?,?,?,?)", [d, t, "US", "BUY"])
+        MP.execute("INSERT INTO inflection_events (date, ticker, market, to_signal) VALUES (?,?,?,?)",
+                   [d, t, "US", "BUY"])
 
 
 NAMES = [f"N{i}" for i in range(10)]
@@ -369,6 +372,50 @@ def test_a_holiday_the_calendar_misses_is_skipped():
     print("  ok    a holiday the calendar misses is skipped; an unknown day is not guessed")
 
 
+def test_a_back_dated_flip_is_recorded_as_missed():
+    """KR/TW from 2026-11-02: fill_gaps stores a late session WITHOUT flips, the book
+    decides it with nothing to buy and moves on, and the next collector run writes that
+    session's flips back-dated. decide() never looks behind its cursor, so those flips
+    were neither ordered nor counted. They are missed BUYs under rule (b) and must be
+    recorded as such — once. A flip written before its next open that was simply not
+    ordered (capacity, already held) is not one of them."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    _setup(snapshots=HISTORY + [("2026-09-25", t, LONG) for t in NAMES])   # stored with no flips
+    MP.run("US")
+    assert _orders() == [] and _cursor() == "2026-09-25", _orders()
+    ins = ("INSERT INTO inflection_events (date, ticker, market, to_signal, collected_at) "
+           "VALUES (?,?,?,?,?)")
+    MP.execute(ins, ["2026-09-25", "N3", "US", "BUY", "2026-09-29 20:00:00"])   # after the 09-28 open
+    MP.execute(ins, ["2026-09-25", "N4", "US", "BUY", "2026-09-26 01:00:00"])   # before it: not late
+    _add(snapshots=[("2026-09-28", t, LONG) for t in NAMES])
+    NOW[0] = "2026-09-29 21:00"
+    MP.run("US")
+    rows = [(r[0], r[1], r[2], r[3], r[4]) for r in _orders()]
+    assert rows == [("N3", "BUY", "2026-09-25", None, "missed")], rows
+    assert MP.execute("SELECT COUNT(*) FROM mp_positions").rows[0][0] == 0, "a missed BUY takes no slot"
+    MP.run("US")
+    assert len(_orders()) == 1, f"recorded once, not on every run: {_orders()}"
+    print("  ok    a flip back-dated behind the cursor is recorded as missed, once; an on-time one is not")
+
+
+def test_a_repainted_flip_is_not_recorded():
+    """A back-dated flip on a day whose STORED state was not long is the collector
+    re-reading the past with newer data, not a signal anyone was shown. It must not
+    enter the record as a missed BUY (US had 48 such candidates on 2026-12-06)."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    _setup(snapshots=HISTORY + [("2026-09-25", t, FLAT) for t in NAMES])   # published: flat
+    MP.run("US")
+    MP.execute("INSERT INTO inflection_events (date, ticker, market, to_signal, collected_at) "
+               "VALUES (?,?,?,?,?)", ["2026-09-25", "N3", "US", "BUY", "2026-09-29 20:00:00"])
+    _add(snapshots=[("2026-09-28", t, LONG) for t in NAMES])
+    NOW[0] = "2026-09-29 21:00"
+    MP.run("US")
+    assert all(r[2] != "2026-09-25" for r in _orders()), f"a repaint is not a missed BUY: {_orders()}"
+    print("  ok    a back-dated flip the stored state never showed (a repaint) is not recorded")
+
+
 def main():
     tests = [test_order_is_written_before_its_fill_price_exists,
              test_fills_at_the_next_session_open,
@@ -384,7 +431,9 @@ def main():
              test_one_writer_per_market,
              test_normal_shortfall_is_not_waited_on,
              test_fill_session_comes_from_the_calendar_not_the_store,
-             test_a_holiday_the_calendar_misses_is_skipped]
+             test_a_holiday_the_calendar_misses_is_skipped,
+             test_a_back_dated_flip_is_recorded_as_missed,
+             test_a_repainted_flip_is_not_recorded]
     print("model portfolio:")
     for t in tests:
         t()

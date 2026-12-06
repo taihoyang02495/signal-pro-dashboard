@@ -7,14 +7,14 @@ on:
     branches: [main]      # a PR branch is tested by pull_request; testing it twice cost ~1/3 of the runs
     paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
             'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'scripts/model_portfolio.py', 'scripts/freshness_check.py', 'scripts/actions_usage.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py', 'lib/rewrite_guard.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**',
             'tests/**', '.github/workflows/test.yml']
   pull_request:
     paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
             'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'scripts/model_portfolio.py', 'scripts/freshness_check.py', 'scripts/actions_usage.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
-            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py',
+            'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py', 'lib/rewrite_guard.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**', 'tests/**']
   workflow_dispatch:
@@ -165,3 +165,6 @@ jobs:
           python tests/test_actions_usage.py
           python tests/test_cmp_book.py
           python tests/test_cmp_v2.py
+          # The guard that notices a stored row about to be replaced (collect_signals
+          # calls it before every write); its test existed but ran in no workflow.
+          python tests/test_rewrite_guard.py
