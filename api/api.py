@@ -318,18 +318,29 @@ def signals_collect():
     import urllib.error
     import json as _json
 
+    # Anyone who could reach this URL could start collector runs (Actions minutes) and
+    # pass force=true, which re-collects sessions already stored. It now needs a key.
+    # Unset key = endpoint off, rather than open.
+    import hmac
+    key = os.environ.get("COLLECT_KEY", "")
+    if not key:
+        return jsonify({"error": "Collect Now is off: set COLLECT_KEY in Vercel to enable it"}), 403
+    if not hmac.compare_digest(request.headers.get("X-Collect-Key", ""), key):
+        return jsonify({"error": "unauthorized"}), 401
+
     try:
         data = request.get_json(force=True) if request.data else {}
         market = str(data.get("market", "ALL")).upper()
         force = bool(data.get("force", False))
 
-        if market not in ("US", "KR", "ALL"):
-            return jsonify({"error": "Invalid market. Use US, KR, or ALL"}), 400
+        # TW was offered by the dashboard's market picker but refused here with a 400.
+        if market not in ("US", "KR", "TW", "ALL"):
+            return jsonify({"error": "Invalid market. Use US, KR, TW or ALL"}), 400
 
         # Check if collection is already running
         from lib.turso_db import is_market_collecting
         if market == "ALL":
-            if is_market_collecting("US") or is_market_collecting("KR"):
+            if any(is_market_collecting(m) for m in ("US", "KR", "TW")):
                 return jsonify({"error": "Collection already in progress"}), 409
         else:
             if is_market_collecting(market):
@@ -344,7 +355,7 @@ def signals_collect():
         markets_to_collect = []
         already_fresh = []
 
-        target_markets = ["US", "KR"] if market == "ALL" else [market]
+        target_markets = ["US", "KR", "TW"] if market == "ALL" else [market]
         for mkt in target_markets:
             mkt_date = latest_dates.get(mkt)
             mkt_count = ticker_counts.get(mkt, 0)
@@ -372,7 +383,7 @@ def signals_collect():
 
         triggered = []
         errors = []
-        workflow_map = {"US": "collect-us.yml", "KR": "collect-kr.yml"}
+        workflow_map = {"US": "collect-us.yml", "KR": "collect-kr.yml", "TW": "collect-tw.yml"}
 
         for mkt in markets_to_collect:
             url = (f"https://api.github.com/repos/{github_repo}"
