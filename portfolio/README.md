@@ -4,8 +4,8 @@ Rule cmp-v2 (TY 2026-12-06; design doc "Signal Pro 체크리스트 모델 포트
 the regime-style doc https://claude.ai/artifact/GL6gZhDkp8pBSX7H6QMu79):
 
 - US / KR / TW, 20 names each, equal weight, monthly.
-- Six sector-neutral factors: fundamental = growth, quality, revision; style = value,
-  momentum, low volatility (research/harness/fs_v2.py; dividend dropped).
+- Six sector-neutral factors: revision (1/3 of the composite) and five styles (2/3):
+  growth, quality, value, momentum, low volatility (research/harness/fs_v2.py; dividend dropped).
 - Two variants: `static` (equal factor weights) and `regime` (the five styles tilted by
   ISM PMI phase and US 10Y 6-month change, each confirmed two months). The live variant is
   in `static/cmp/config.json`; the other is tracked as a shadow in the monthly backfill.

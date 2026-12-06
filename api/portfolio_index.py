@@ -78,7 +78,7 @@ svg text { fill:var(--fg2); font-size:10px; }
 <script>
 const MKTS = ["US","KR","TW","ALL"];
 const FACT = ["growth","quality","revision","value","momentum","lowvol"];
-const FLAB = {growth:"성장",quality:"퀄리티",revision:"리비전",value:"밸류",momentum:"모멘텀",lowvol:"저변동",F:"펀더멘털",S:"스타일"};
+const FLAB = {growth:"성장",quality:"퀄리티",revision:"리비전",value:"밸류",momentum:"모멘텀",lowvol:"저변동",F:"리비전 레이어",S:"스타일(레짐 가중)"};
 const RLAB = {Expansion:"확장",Slowdown:"둔화",Contraction:"수축",Recovery:"리커버리",Rising:"금리↑",Falling:"금리↓",Flat:"금리 보합"};
 let MKT = new URLSearchParams(location.search).get("m") || "US";
 const pct = (x,d=1) => (x==null||isNaN(x)) ? "—" : (x*100).toFixed(d)+"%";
@@ -123,7 +123,7 @@ async function load(){
   const main=document.getElementById("main"); main.innerHTML='<div class="meta">Loading…</div>';
   let d; try { d = await fetch("/api/portfolio/data?market="+MKT).then(r=>r.json()); } catch(e){ main.innerHTML='<div class="err">'+e+'</div><div id="bf"></div>'; loadBF(); return; }
   if(d.error){ main.innerHTML='<div class="err">'+esc(d.error)+'</div><div id="bf"></div>'; loadBF(); return; }
-  const note='<div class="note">검증되지 않은 체크리스트 포트폴리오입니다(cmp-v2: 6개 팩터, 3개월 평균 점수). 사전등록 기준(DSR)을 통과하지 못했고, 성과는 비용 차감 후·현지통화 기준(ALL은 USD)이며 시가 체결로 기록됩니다. 결정은 portfolio/decisions/ 파일로 체결 전에 커밋됩니다.</div>';
+  const note='<div class="note">검증되지 않은 체크리스트 포트폴리오입니다(cmp-v2: 리비전 1/3 + 레짐 가중 5개 스타일 2/3, 3개월 평균 점수). 사전등록 기준(DSR)을 통과하지 못했고, 성과는 비용 차감 후·현지통화 기준(ALL은 USD)이며 시가 체결로 기록됩니다. 결정은 portfolio/decisions/ 파일로 체결 전에 커밋됩니다.</div>';
   if(MKT==="ALL"){
     const rows=Object.entries(d.markets||{}).map(([m,v])=>{const s=v.stats||{}; return `<tr><td class="l"><a href="?m=${m}" style="color:var(--accent)">${m}</a></td><td class="l dim">${esc(v.benchmark||"")}</td><td class="${cls(s.cum)}">${pct(s.cum,2)}</td><td>${pct(s.bench_cum,2)}</td><td class="${cls(s.excess_cum)}">${pct(s.excess_cum,2)}</td><td>${pct(s.te)}</td><td>${num(s.ir)}</td><td>${pct(s.mdd)}</td><td class="dim">${esc(v.last_session||"")}</td></tr>`}).join("");
     main.innerHTML = note + kpis((d.meta||{}).stats) + `<div class="card"><h2>USD 합산 <small>시장당 USD 100mn 동일 배분, 일간 환율 환산 (Yahoo KRW=X, TWD=X)</small></h2>${chart(d.nav)}</div>

@@ -5,11 +5,10 @@ Design: Claude Doc "Signal Pro 체크리스트 모델 포트폴리오 설계 (v2
 2026-12-06, and the regime-style revision of the same day (cmp-v2,
 research/harness/fs_v2.py). One rule for US, KR and TW:
 
-  checklist  fundamental layer (growth, quality, revision) and style layer
-             (value, momentum, low vol), sector-neutral z-scores from the
-             Bloomberg pull; composite = weighted mean of the six factors (the
-             "regime" variant tilts the five styles by PMI phase and US 10Y
-             change; "static" does not), ranked on its 3-month average;
+  checklist  revision (1/3) and five styles (2/3: growth, quality, value,
+             momentum, low vol), sector-neutral z-scores from the Bloomberg pull;
+             the "regime" variant (live) tilts the styles by PMI phase and US 10Y
+             change, "static" (shadow) does not; ranked on the 3-month average;
              technical = Signal Pro state.
   hold       a held name stays while its composite rank <= BUFFER (30)
   fill       empty slots come from the top BUFFER names not held: names whose

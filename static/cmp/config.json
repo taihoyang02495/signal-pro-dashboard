@@ -1,7 +1,9 @@
 {
- "live": "static",
- "shadow": "regime",
+ "live": "regime",
+ "shadow": "static",
  "backfill_start": "2021-11-30",
  "backfill_end": "2026-11-30",
- "note": "live variant chosen by TY; the other is tracked monthly as a shadow"
+ "note": "live variant chosen by TY; the other is tracked monthly as a shadow",
+ "rev_w": "1/3",
+ "decided": "TY 2026-12-06 21:26 SGT: regime version live; growth/quality are styles; revision weight raised"
 }

@@ -3,11 +3,11 @@
 Design (TY, 2026-12-06, doc https://claude.ai/artifact/GL6gZhDkp8pBSX7H6QMu79):
 
 * Six factors, sector-neutral winsorised z (TRAIN parameters):
-  fundamental layer  growth, quality (= profitability + safety), revision
-  style layer        value, momentum, lowvol
-  Dividend is dropped.
-* Five styles carry a regime weight: growth, quality, value, momentum, lowvol.
-  Revision is never tilted.
+  revision layer     revision (consensus EPS and target-price revisions)
+  style layer        growth, quality (= profitability + safety), value, momentum, lowvol
+  Dividend is dropped. (TY 2026-12-06: growth and quality are styles, since the regime
+  version adds and subtracts style weight; revision weight raised.)
+* The five styles carry a regime weight; revision is never tilted.
 * Regime = two signals, each confirmed for two consecutive month-ends:
   - ISM PMI four phases (level vs 50 x 3m average vs 12m average, one month release lag)
   - US 10Y six-month change, scaled by its trailing 60m sd, +-0.75 -> Rising / Falling / Flat
@@ -15,10 +15,9 @@ Design (TY, 2026-12-06, doc https://claude.ai/artifact/GL6gZhDkp8pBSX7H6QMu79):
   for the one it penalises (maps below, fixed from published research, not fitted).
   Style weight w = 0.2 + 0.2 * votes, clipped to [0, 0.4], renormalised to sum 1.
   One vote: best 0.4, worst 0.0, the rest 0.2. Multiplier m = 5 * w (1 = neutral).
-* Two ways to rank (compared at book level, protocol picks one):
-  - "sum":  composite = sum(m_f * z_f) / sum(m_f) over the six factors
-  - "band": F quintile first (F = m-weighted growth, quality, revision), then
-            S (m-weighted value, momentum, lowvol) inside the quintile
+* Composite = REV_W * revision + (1 - REV_W) * style score, REV_W = 1/3 (grid 1/6, 1/4,
+  1/3, 1/2 in v2_research/rev.py: higher helps US and TW, hurts KR; 1/3 is the middle).
+  An F-quintile "band" ranking was compared and dropped (worse in most cells).
 * Ranking uses the 3-month average of the composite (this month and the two before,
   per name; fewer months for new names). Added 2026-12-06 after the 5-year backfill
   showed costs of 3-8%/yr from monthly rank noise; it cuts turnover by about 40%.
@@ -42,8 +41,8 @@ HERE = os.path.dirname(__file__)
 PARAMS = json.load(open(os.path.join(HERE, "..", "results", "fs", "train_choices.json")))["params"]
 STYLES = ["growth", "quality", "value", "momentum", "lowvol"]
 FACTORS = ["growth", "quality", "revision", "value", "momentum", "lowvol"]
-F_LAYER = ["growth", "quality", "revision"]
-S_LAYER = ["value", "momentum", "lowvol"]
+F_LAYER = ["revision"]
+S_LAYER = ["growth", "quality", "value", "momentum", "lowvol"]
 
 # (favoured, penalised). Sources: Polk, Haghbin & de Longis (JOIM 2020); MSCI Adaptive
 # Multi-Factor Allocation (2018); Daniel & Moskowitz (JFE 2016) for momentum in rebounds.
@@ -127,28 +126,42 @@ def _zd(s: pd.Series, d: pd.Series) -> pd.Series:
     return s.groupby(d).transform(lambda x: (x - x.mean()) / x.std())
 
 
-def scores(P: pd.DataFrame, F: pd.DataFrame, R: pd.DataFrame | None, method: str) -> pd.DataFrame:
-    """R=None -> static (all multipliers 1)."""
+REV_W = 1 / 3       # revision share of the composite (TY 2026-12-06: raise it; 1/6 before)
+
+
+def style_score(P: pd.DataFrame, F: pd.DataFrame, R: pd.DataFrame | None) -> pd.Series:
+    """Regime-weighted mean of the five style z-scores, re-standardised by date.
+    R=None -> static (0.2 each)."""
     d = P["date"]
     if R is None:
-        M = pd.DataFrame(1.0, index=P.index, columns=FACTORS)
+        W = pd.DataFrame(0.2, index=P.index, columns=STYLES)
     else:
-        W = R[[f"w_{f}" for f in STYLES]].reindex(pd.to_datetime(d.values)).fillna(0.2)
-        M = pd.DataFrame(5 * W.values, index=P.index, columns=STYLES)
-        M["revision"] = 1.0
-    Fz = _zd(_wmean(F, M, F_LAYER), d)
-    Sz = _zd(_wmean(F, M, S_LAYER), d)
-    out = pd.DataFrame({"F": Fz, "S": Sz}, index=P.index)
+        W = pd.DataFrame(R[[f"w_{f}" for f in STYLES]].reindex(pd.to_datetime(d.values)).fillna(0.2).values,
+                         index=P.index, columns=STYLES)
+    num = (F[STYLES] * W).sum(axis=1, min_count=1)
+    den = W.where(F[STYLES].notna()).sum(axis=1)
+    return _zd(num / den.replace(0, np.nan), d)
+
+
+def scores(P: pd.DataFrame, F: pd.DataFrame, R: pd.DataFrame | None, method: str = "sum",
+           rev_w: float = REV_W) -> pd.DataFrame:
+    """cmp-v2 composite = rev_w * revision + (1 - rev_w) * style score (five regime-weighted
+    styles: growth, quality, value, momentum, lowvol). F = revision z, S = style score.
+    method "band" (F quintile, then S) was compared and dropped; kept for the record."""
+    d = P["date"]
+    S = style_score(P, F, R)
+    rv = F["revision"]
+    num = pd.concat([rev_w * rv, (1 - rev_w) * S], axis=1).sum(axis=1, min_count=1)
+    den = pd.concat([rv.notna() * rev_w, S.notna() * (1 - rev_w)], axis=1).sum(axis=1)
+    out = pd.DataFrame({"F": _zd(rv, d), "S": S}, index=P.index)
     if method == "sum":
-        out["score"] = _zd(_wmean(F, M, FACTORS), d)
+        out["score"] = _zd(num / den.replace(0, np.nan), d)
     elif method == "band":
-        band = Fz.groupby(d).transform(lambda x: np.ceil(x.rank(pct=True) * 5))
-        out["band"] = band
-        out["score"] = band * 10 + Sz.clip(-3, 3)
+        band = out["F"].groupby(d).transform(lambda x: np.ceil(x.rank(pct=True) * 5))
+        out["score"] = band * 10 + S.clip(-3, 3)
     else:
         raise ValueError(method)
     return out
-
 
 SMOOTH = 3
 
