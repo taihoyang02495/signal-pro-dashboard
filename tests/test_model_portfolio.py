@@ -399,6 +399,23 @@ def test_a_back_dated_flip_is_recorded_as_missed():
     print("  ok    a flip back-dated behind the cursor is recorded as missed, once; an on-time one is not")
 
 
+def test_a_repainted_flip_is_not_recorded():
+    """A back-dated flip on a day whose STORED state was not long is the collector
+    re-reading the past with newer data, not a signal anyone was shown. It must not
+    enter the record as a missed BUY (US had 48 such candidates on 2026-12-06)."""
+    PRICES.clear(); TRADED.clear()
+    NOW[0] = "2026-09-26 02:00"
+    _setup(snapshots=HISTORY + [("2026-09-25", t, FLAT) for t in NAMES])   # published: flat
+    MP.run("US")
+    MP.execute("INSERT INTO inflection_events (date, ticker, market, to_signal, collected_at) "
+               "VALUES (?,?,?,?,?)", ["2026-09-25", "N3", "US", "BUY", "2026-09-29 20:00:00"])
+    _add(snapshots=[("2026-09-28", t, LONG) for t in NAMES])
+    NOW[0] = "2026-09-29 21:00"
+    MP.run("US")
+    assert all(r[2] != "2026-09-25" for r in _orders()), f"a repaint is not a missed BUY: {_orders()}"
+    print("  ok    a back-dated flip the stored state never showed (a repaint) is not recorded")
+
+
 def main():
     tests = [test_order_is_written_before_its_fill_price_exists,
              test_fills_at_the_next_session_open,
@@ -415,7 +432,8 @@ def main():
              test_normal_shortfall_is_not_waited_on,
              test_fill_session_comes_from_the_calendar_not_the_store,
              test_a_holiday_the_calendar_misses_is_skipped,
-             test_a_back_dated_flip_is_recorded_as_missed]
+             test_a_back_dated_flip_is_recorded_as_missed,
+             test_a_repainted_flip_is_not_recorded]
     print("model portfolio:")
     for t in tests:
         t()

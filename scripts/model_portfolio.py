@@ -491,12 +491,36 @@ def late_flips(market: str, cursor: str | None) -> list[tuple[str, str, str, flo
     return out
 
 
+def published_flip(market: str, ticker: str, day: str) -> bool:
+    """Did the STORED state of `ticker` turn long on `day`? Long on `day`, not long on
+    its previous stored session.
+
+    A back-dated flip is one of two things. Either the session was stored late (by
+    fill_gaps, or a second collector pass) and its stored state does say BUY: the
+    signal was real and the book could not act on it in time — a missed BUY. Or the
+    collector, re-deriving the last `lookback` sessions with newer data, now reads a
+    past day differently from what was published on it: a repaint. The stored state
+    of that day is not long, nobody could ever have traded it, and counting it as
+    missed would put signals into the record that were never published. The audit of
+    2026-12-06 found 48 such candidates in US, a market with no late sessions that
+    month, which is what prompted this check."""
+    r = execute("SELECT signal FROM daily_snapshots WHERE market=? AND ticker=? AND date=?",
+                [market, ticker, day])
+    if not r.rows or not is_long(r.rows[0][0]):
+        return False
+    r = execute("SELECT signal FROM daily_snapshots WHERE market=? AND ticker=? AND date<? "
+                "ORDER BY date DESC LIMIT 1", [market, ticker, day])
+    return not (r.rows and is_long(r.rows[0][0]))
+
+
 def record_late_flips(market: str, dry: bool) -> list:
     """Write every late flip (see late_flips) as a 'missed' BUY order — never armed,
     never filled, no slot taken — so the Phase 1 report counts it. Idempotent: the
     order's UNIQUE key is (market, ticker, side, decided_date)."""
     log = []
     for day, ticker, seen, h in late_flips(market, _cursor(market)):
+        if not published_flip(market, ticker, day):
+            continue                    # a repaint: never the published state; not a signal
         if not dry:
             _order(market, ticker, "BUY", day,
                    f"BUY flip — written {seen} UTC, after the session was decided", status="missed")
@@ -665,12 +689,17 @@ def audit_missed(market: str) -> int:
     """Read-only count of what record_late_flips would write. No table is created."""
     from collections import Counter
     rows = late_flips(market, _cursor(market))
-    by_day = Counter(d for d, *_ in rows)
+    real = [r for r in rows if published_flip(market, r[1], r[0])]
+    paint = [r for r in rows if r not in real]
     print(f"[{market}] {len(rows)} BUY flips written after their session was decided, "
           f"not in mp_orders (since {PHASE1_START}):")
-    for d in sorted(by_day):
-        names = [t for dd, t, *_ in rows if dd == d]
-        print(f"  {d}: {by_day[d]:3d}  {' '.join(names)}")
+    for label, group in (("published state turned long — recorded as MISSED", real),
+                         ("repaint — the stored state that day was not a BUY; ignored", paint)):
+        print(f"  {len(group)} {label}")
+        by_day = Counter(d for d, *_ in group)
+        for d in sorted(by_day):
+            names = [t for dd, t, *_ in group if dd == d]
+            print(f"    {d}: {by_day[d]:3d}  {' '.join(names)}")
     return 0
 
 
