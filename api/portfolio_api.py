@@ -6,6 +6,8 @@ portfolio_api.py — read side of the checklist model portfolio (scripts/cmp_boo
       scores), fills, factor exposure, sector weights, alerts, decisions list
   GET /api/portfolio/checklist?market=US[&decision=<id>]
       the full checklist of a decision (latest by default)
+  GET /api/portfolio/config, /api/portfolio/backfill?variant=regime|static&market=US|KR|TW
+      the 5-year hypothetical backfill (files in cmp_data/, behind the site lock)
 
 Read only; every table is cmp_* (the Phase 1 flip book's mp_* tables are separate).
 """
@@ -15,11 +17,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from flask import Flask, jsonify, request  # noqa: E402
+from flask import Flask, Response, jsonify, request  # noqa: E402
 
 from lib.turso_db import execute  # noqa: E402
 
 app = Flask(__name__)
+from lib import site_auth  # noqa: E402
+site_auth.install(app, page=False)
 MARKETS = ("US", "KR", "TW")
 
 
@@ -87,6 +91,25 @@ def portfolio_data():
                         "decisions": decs, "checklist": preview})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": str(e)}), 500
+
+
+CMP_DATA = os.path.join(os.path.dirname(__file__), "..", "cmp_data")
+
+
+@app.route("/api/portfolio/config")
+def portfolio_config():
+    return Response(open(os.path.join(CMP_DATA, "config.json"), "rb").read(), mimetype="application/json")
+
+
+@app.route("/api/portfolio/backfill")
+def portfolio_backfill():
+    v = (request.args.get("variant") or "").lower()
+    m = (request.args.get("market") or "").upper()
+    if v not in ("regime", "static") or m not in MARKETS:
+        return jsonify({"error": "variant=regime|static, market=US|KR|TW"}), 400
+    r = Response(open(os.path.join(CMP_DATA, f"backfill_{v}_{m}.json"), "rb").read(), mimetype="application/json")
+    r.headers["Cache-Control"] = "private, max-age=3600"
+    return r
 
 
 @app.route("/api/portfolio/checklist")

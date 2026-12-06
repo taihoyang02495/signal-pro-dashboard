@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from flask import Flask
 
 app = Flask(__name__)
+from lib import site_auth  # noqa: E402
+site_auth.install(app, page=True)
 
 PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="en">

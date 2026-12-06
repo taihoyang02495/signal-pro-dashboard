@@ -187,6 +187,7 @@ $("loginForm").addEventListener("submit", async (e) => {
   try {
     await api("login", { password: $("password").value });
     $("password").value = "";
+    if (goNext()) return;
     showApp(); await refresh();
   } catch (err) { $("loginErr").textContent = err.message; }
 });
@@ -416,11 +417,17 @@ async function sendOne(file, folder, tags) {
 }
 
 // ---------------------------------------------------------------- start
+// The whole site shares this login (lib/site_auth.py): a locked page sends you here with ?next=/page.
+function goNext() {
+  const n = new URLSearchParams(location.search).get("next") || "";
+  if (/^\/(?![\/\\])/.test(n) && !n.startsWith("/files")) { location.replace(n); return true; }
+  return false;
+}
 (async () => {
   try {
     const s = await (await fetch("/api/files/session", { credentials: "same-origin" })).json();
     if (!s.configured) { showLogin(); $("loginErr").textContent = "아직 비밀번호가 설정되지 않았습니다."; return; }
-    if (s.authed) { showApp(); await refresh(); } else showLogin();
+    if (s.authed) { if (goNext()) return; showApp(); await refresh(); } else showLogin();
   } catch { showLogin(); $("loginErr").textContent = "서버에 연결하지 못했습니다."; }
 })();
 </script>

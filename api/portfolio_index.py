@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from flask import Flask, Response  # noqa: E402
 
 app = Flask(__name__)
+from lib import site_auth  # noqa: E402
+site_auth.install(app, page=True)
 
 PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="ko">
@@ -165,9 +167,9 @@ let BFV = null, BFCFG = null, BFSEL = null;
 async function loadBF(){
   const el=document.getElementById("bf"); if(!el) return;
   try {
-    BFCFG = BFCFG || await fetch("/static/cmp/config.json").then(r=>r.json());
+    BFCFG = BFCFG || await fetch("/api/portfolio/config").then(r=>r.json());
     BFV = BFV || BFCFG.live;
-    const [a,b] = await Promise.all([BFCFG.live,BFCFG.shadow].map(v=>fetch(`/static/cmp/backfill_${v}_${MKT}.json`).then(r=>r.json())));
+    const [a,b] = await Promise.all([BFCFG.live,BFCFG.shadow].map(v=>fetch(`/api/portfolio/backfill?variant=${v}&market=${MKT}`).then(r=>r.json())));
     renderBF(el, {[BFCFG.live]:a, [BFCFG.shadow]:b});
   } catch(e){ el.innerHTML='<div class="err">과거 5년 데이터를 읽지 못했습니다: '+esc(e)+'</div>'; }
 }
