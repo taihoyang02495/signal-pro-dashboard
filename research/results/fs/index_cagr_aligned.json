@@ -1,0 +1,11 @@
+{
+ "KOSPI2 Index|train": 0.0513,
+ "KOSPI2 Index|val": 0.0497,
+ "KOSPI2 Index|test": 0.3021,
+ "SPX Index|train": 0.1314,
+ "SPX Index|val": 0.1271,
+ "SPX Index|test": 0.1818,
+ "TWSE Index|train": 0.0672,
+ "TWSE Index|val": 0.1554,
+ "TWSE Index|test": 0.3307
+}
