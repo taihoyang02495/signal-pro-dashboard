@@ -710,11 +710,20 @@ async function startCollect() {
         document.getElementById('collect-btn').disabled = true;
         document.getElementById('collect-btn').textContent = 'Triggering...';
 
-        const res = await fetch('/api/signals/collect', {
+        // The endpoint starts GitHub Actions runs, so it asks for COLLECT_KEY (set in
+        // Vercel). Asked once and kept in this browser; asked again if it is refused.
+        const post = () => fetch('/api/signals/collect', {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: {'Content-Type': 'application/json',
+                      'X-Collect-Key': localStorage.getItem('collectKey') || ''},
             body: JSON.stringify({market: market}),
         });
+        let res = await post();
+        if (res.status === 401) {
+            const k = window.prompt('Collect key (COLLECT_KEY in Vercel):');
+            if (k) { localStorage.setItem('collectKey', k.trim()); res = await post(); }
+        }
+        if (res.status === 401) localStorage.removeItem('collectKey');
         const data = await res.json();
 
         if (res.status === 409) {
