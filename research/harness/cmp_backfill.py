@@ -18,7 +18,7 @@ out-of-sample claim). Simplifications vs the live book, stated in the output:
 
 Writes OUTDIR/backfill_{variant}_{M}.json (with the last month's full checklist,
 input to scripts/cmp_decide.py) and, with --static-dir, a slim copy for the
-/portfolio page (static/cmp/). Bloomberg-derived; the page is private by TY's
+/portfolio page (cmp_data/). Bloomberg-derived; the page is private by TY's
 decision of 2026-12-06.
 """
 from __future__ import annotations
@@ -194,7 +194,7 @@ def main() -> None:
     ap.add_argument("--tech")
     ap.add_argument("--markets", default="US,KR,TW")
     ap.add_argument("--static-dir", help="also write a slim copy (no full checklist) for the page, "
-                                         "e.g. static/cmp of the repo")
+                                         "e.g. cmp_data of the repo")
     a = ap.parse_args()
     st = pd.read_csv(os.path.join(fs_panel.DATA, "static.csv"))
     names = dict(zip(st["ticker"], st["NAME"]))

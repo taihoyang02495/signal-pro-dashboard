@@ -32,6 +32,8 @@ from lib.helpers import _safe, serialize_result
 from lib.universe_builder import get_universe, US_NAMES, KR_NAMES
 
 app = Flask(__name__)
+from lib import site_auth  # noqa: E402
+site_auth.install(app, page=False)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
