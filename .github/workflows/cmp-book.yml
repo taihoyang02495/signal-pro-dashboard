@@ -1,0 +1,52 @@
+name: Checklist model portfolio (cmp) book
+
+# Replays the checklist model portfolio from portfolio/decisions/*.json and
+# publishes NAV, fills, positions, checklist scores and stats to Turso (cmp_*
+# tables) for /portfolio. The whole history is recomputed each run, so a missed
+# or late run only delays the page; it never leaves a gap.
+#
+# 09:23 UTC Mon-Fri: after the KR (06:30 UTC) and TW (05:30 UTC) closes, once
+#   Yahoo has the bars (their KR/TW daily bars publish well before this).
+# 23:47 UTC Mon-Fri: after the US close (21:00 UTC) and Yahoo's US daily bars.
+# Off-minute marks: GitHub delays fires at :00/:30.
+on:
+  schedule:
+    - cron: '23 9 * * 1-5'
+    - cron: '47 23 * * 1-5'
+  push:
+    branches: [main]
+    paths: ['portfolio/decisions/**']
+  workflow_dispatch:
+
+concurrency:
+  group: cmp-book
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: setup-python
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
+      - name: Install dependencies
+        run: |
+          if [ -x .venv/bin/python ] && .venv/bin/python -c '' 2>/dev/null; then
+            echo "venv OK: $(.venv/bin/python -V)"
+          else
+            rm -rf .venv
+            python -m venv .venv
+            .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
+          fi
+      - name: Replay and publish
+        run: .venv/bin/python scripts/cmp_book.py

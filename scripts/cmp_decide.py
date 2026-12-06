@@ -33,9 +33,17 @@ DEC_DIR = os.path.join(REPO, "portfolio", "decisions")
 FACTORS = ["growth", "profitability", "safety", "revision", "value", "momentum", "lowvol", "dividend"]
 
 
+TRADING_KINDS = ("inception", "rebalance")
+
+
 def last_decision(before_id: str) -> dict | None:
+    """The last decision that traded (a weekly 'monitor' file only displays scores)."""
     files = sorted(f for f in glob.glob(os.path.join(DEC_DIR, "*.json")) if os.path.basename(f)[:-5] < before_id)
-    return json.load(open(files[-1])) if files else None
+    for f in reversed(files):
+        d = json.load(open(f))
+        if d.get("kind") in TRADING_KINDS:
+            return d
+    return None
 
 
 def effective_session(market: str, decided_at: datetime) -> str:
@@ -48,6 +56,21 @@ def effective_session(market: str, decided_at: datetime) -> str:
     while cal.session_open(s) <= ts:
         s = cal.next_session(s)
     return s.strftime("%Y-%m-%d")
+
+
+def tech_from_db(decided: pd.Timestamp) -> dict:
+    """Latest published Signal Pro state per ticker, on or before the decision time."""
+    from lib.turso_db import execute
+    out = {}
+    for m in ["US", "KR", "TW"]:
+        r = execute("SELECT MAX(date) FROM daily_snapshots WHERE market=? AND date<=?",
+                    [m, decided.strftime("%Y-%m-%d")])
+        d = r.rows[0][0] if r.rows else None
+        r = execute("SELECT s.ticker, s.signal, s.date FROM daily_snapshots s JOIN (SELECT ticker, MAX(date) d "
+                    "FROM daily_snapshots WHERE market=? AND date<=? AND date>=date(?, '-10 days') GROUP BY ticker) x "
+                    "ON s.ticker=x.ticker AND s.date=x.d WHERE s.market=?", [m, d, d, m]) if d else None
+        out[m] = {"asof": d, "source": "daily_snapshots", "states": {t: sig for t, sig, _ in (r.rows if r else [])}}
+    return out
 
 
 def _f(x):
@@ -63,13 +86,13 @@ def main() -> None:
     ap.add_argument("--id", required=True)
     ap.add_argument("--asof", required=True)
     ap.add_argument("--checklist-dir", required=True)
-    ap.add_argument("--tech", required=True)
+    ap.add_argument("--tech", help="JSON file of states; omit to read the latest snapshots from Turso")
     ap.add_argument("--decided-at", default=None)
-    ap.add_argument("--kind", default="rebalance")
+    ap.add_argument("--kind", default="rebalance", choices=["inception", "rebalance", "monitor"])
     a = ap.parse_args()
     decided = pd.Timestamp(a.decided_at or datetime.now(timezone.utc).isoformat())
     decided = decided.tz_localize("UTC") if decided.tzinfo is None else decided.tz_convert("UTC")
-    tech = json.load(open(a.tech))
+    tech = json.load(open(a.tech)) if a.tech else tech_from_db(decided)
     prev = last_decision(a.id)
     out = {"id": a.id, "kind": a.kind, "rule_version": B.RULE_VERSION, "decided_at": decided.isoformat(),
            "scores_asof": a.asof, "n": B.N_NAMES, "buffer": B.BUFFER, "markets": {}}
@@ -101,6 +124,10 @@ def main() -> None:
               "trades", len(trades), "BUY-priority adds", sum(1 for t in targets if t["reason"] == B.REASON_ENTER_BUY))
     os.makedirs(DEC_DIR, exist_ok=True)
     p = os.path.join(DEC_DIR, f"{a.id}.json")
+    if a.kind == "monitor":
+        # monitor: what the rule WOULD do; the book ignores it, the page shows it as a preview
+        for m in out["markets"].values():
+            m["preview_only"] = True
     if os.path.exists(p):
         raise SystemExit(f"{p} exists: decisions are never rewritten")
     json.dump(out, open(p, "w"), ensure_ascii=False, indent=1)

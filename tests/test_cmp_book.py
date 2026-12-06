@@ -80,6 +80,39 @@ def test_stats_basic():
     assert math.isnan(s["ann"])          # under a year: not annualised
 
 
+
+def test_runner_replays_inception_decision_offline():
+    """scripts/cmp_book.build_market on the committed inception decision, fake prices."""
+    import importlib.util
+    import random
+    spec = importlib.util.spec_from_file_location(
+        "cmp_runner", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "cmp_book.py"))
+    R = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(R)
+    decs = R.load_decisions()
+    if not decs:
+        return
+    rnd = random.Random(1)
+
+    def fake(tickers, start):
+        days = ["2026-12-07", "2026-12-08", "2026-12-09"]
+        ao, ac = {}, {}
+        for t in tickers:
+            p = 100.0
+            ao[t], ac[t] = {}, {}
+            for d in days:
+                ao[t][d] = p
+                p *= 1 + rnd.uniform(-0.02, 0.02)
+                ac[t][d] = p
+        return ao, ac, ao, ac
+    R.prices = fake
+    out = R.build_market("KR", decs, today="2026-12-09")
+    assert len(out["positions"]) == 20
+    assert abs(sum(p["weight"] for p in out["positions"]) + out["nav"][-1]["cash"] / out["nav"][-1]["nav"] - 1) < 1e-9
+    assert out["nav"][0]["nav"] == 100.0 and len(out["nav"]) == 4
+    assert all(f["side"] == "BUY" for f in out["fills"])
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_") and callable(v):

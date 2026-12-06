@@ -9,6 +9,7 @@
     { "src": "^/$", "dest": "/api/signals_index.py" },
     { "src": "^/dashboard$", "dest": "/api/dashboard_index.py" },
     { "src": "^/holdings$", "dest": "/api/holdings_index.py" },
+    { "src": "^/portfolio$", "dest": "/api/portfolio_index.py" },
     { "src": "^/ticker$", "dest": "/api/ticker_index.py" },
     { "src": "^/signals$", "dest": "/api/signals_index.py" },
     { "src": "^/files$", "dest": "/static/files.html", "headers": { "Cache-Control": "no-cache", "X-Robots-Tag": "noindex" } },
@@ -35,6 +36,8 @@
     { "src": "^/api/scanner/reports$", "dest": "/api/api.py" },
 
     { "src": "^/api/holdings/analyze$", "dest": "/api/api.py" },
+
+    { "src": "^/api/portfolio/(data|checklist)$", "dest": "/api/portfolio_api.py" },
 
     { "src": "^/api/ticker/analyze$", "dest": "/api/api.py" },
     { "src": "^/api/ticker/batch$", "dest": "/api/api.py" },

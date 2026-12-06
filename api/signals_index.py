@@ -363,7 +363,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
     </style>
 </head>
 <body>
-<div class="nav-bar"><a href="/" class="nav-link active">Signals DB</a><a href="/dashboard" class="nav-link">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/ticker" class="nav-link">Single Ticker</a></div>
+<div class="nav-bar"><a href="/" class="nav-link active">Signals DB</a><a href="/dashboard" class="nav-link">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/portfolio" class="nav-link">Model Portfolio</a><a href="/ticker" class="nav-link">Single Ticker</a></div>
 
 <div class="toolbar">
     <h1>SIGNALS DB</h1>
