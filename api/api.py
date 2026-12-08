@@ -610,6 +610,17 @@ def holdings_analyze():
             if row["ticker"] not in flip_lookup:  # first = most recent
                 flip_lookup[row["ticker"]] = row
 
+        # v3 trend display: latest trend_states row on/before ref_date per ticker
+        trend_lookup = {}
+        try:
+            tr_rs = execute(
+                f"SELECT * FROM trend_states WHERE ticker IN ({placeholders}) AND date <= ? "
+                f"ORDER BY ticker, date DESC", list(tickers) + [ref_date])
+            for row in _rows_to_dicts(tr_rs):
+                trend_lookup.setdefault(row["ticker"], row)
+        except Exception:
+            pass
+
         # ── Build results from lookup dicts ─────────────────────────
         for ticker in tickers:
             row_dict = snap_lookup.get(ticker)
@@ -636,6 +647,7 @@ def holdings_analyze():
                     "ema50": row_dict.get("ema50"),
                     "ema200": row_dict.get("ema200"),
                     "ema_state": row_dict.get("ema_state"),
+                    "trend": _trend_view(trend_lookup.get(ticker)),
                     "current_signal_days": row_dict.get("current_signal_days"),
                     "current_signal_type": row_dict.get("current_signal_type"),
                     "market": row_dict.get("market"),
@@ -979,6 +991,13 @@ def ticker_analyze():
                             "current_signal_type": snap.get("current_signal_type"),
                         },
                     }
+                    try:
+                        trs = execute("SELECT * FROM trend_states WHERE ticker = ? AND date <= ? "
+                                      "ORDER BY date DESC LIMIT 1", [ticker, data_date])
+                        tl = _rows_to_dicts(trs)
+                        resp["trend"] = _trend_view(tl[0]) if tl else None
+                    except Exception:
+                        resp["trend"] = None
                     return jsonify(resp)
 
             # DB data not found or stale
@@ -1028,6 +1047,11 @@ def ticker_analyze():
                 for k, v in result.get("signal_duration", {}).items()
             },
         }
+        try:                                  # v3 trend display from the same bars
+            from lib.trend_state import trend_state
+            resp["trend"] = _trend_view(trend_state(result["df"]["Close"].squeeze()))
+        except Exception:
+            resp["trend"] = None
 
         return jsonify(resp)
     except Exception as e:

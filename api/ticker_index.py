@@ -751,7 +751,7 @@ function renderSingle(d) {
   renderCards(d);
 
   // Indicator analysis
-  renderIndicatorAnalysis(d.indicator_snapshot || {});
+  renderIndicatorAnalysis(d.indicator_snapshot || {}, d);
 
   // Strategy table
   renderStrategyTable(d);
@@ -798,6 +798,14 @@ function renderSingle(d) {
   renderStrategyExplanations();
 }
 
+const TREND_LABELS = {uptrend:'\ucd94\uc138 \uc720\uc9c0', short_break:'\ub2e8\uae30 \uc774\ud0c8', rebound:'\ubc18\ub4f1 \uc2dc\ub3c4', weak:'\ucd94\uc138 \uc57d\ud654 \u00b7 \uac80\ud1a0'};
+function trendText(t) {
+  if (!t || !t.state) return '--';
+  return (TREND_LABELS[t.state] || t.state) + (t.state_sessions != null ? ' (' + t.state_sessions + '\uc77c)' : '')
+    + ' \u00b7 120\uc77c\uc120 ' + (t.above120 ? '\uc704' : '\uc544\ub798')
+    + (t.dist120 != null ? ' ' + (t.dist120 >= 0 ? '+' : '') + (t.dist120 * 100).toFixed(1) + '%' : '')
+    + ' \u00b7 20/120 ' + (t.align === 'up' ? '\uc815\ubc30\uc5f4' : '\uc5ed\ubc30\uc5f4');
+}
 function renderCards(d) {
   const area = document.getElementById('cards-area');
   const b = d.best;
@@ -822,7 +830,7 @@ function renderCards(d) {
       <div class="metric"><span class="label">RSI(14)</span><span class="value">${fmt(snap.rsi)}</span></div>
       <div class="metric"><span class="label">ADX(14)</span><span class="value">${fmt(snap.adx)} (+DI ${fmt(snap.pdi)} / -DI ${fmt(snap.mdi)})</span></div>
       <div class="metric"><span class="label">MACD</span><span class="value">${snap.macd_direction || '--'}</span></div>
-      <div class="metric"><span class="label">EMA State</span><span class="value">${snap.ema_state || '--'}</span></div>
+      <div class="metric"><span class="label" title="\ud45c\uc2dc \uc804\uc6a9, \ub9e4\ub3c4 \uc2e0\ud638 \uc544\ub2d8">\ucd94\uc138 (120\uc77c\uc120 \u00b7 20/120)</span><span class="value">${trendText(d.trend)}</span></div>
       <div class="metric"><span class="label">OBV</span><span class="value">${snap.obv_above_ema ? 'accumulation' : 'distribution'}</span></div>
       <div class="metric"><span class="label">Williams %R</span><span class="value">${fmt(snap.williams_r)}</span></div>
       <div class="metric"><span class="label">StochRSI K/D</span><span class="value">${fmt(snap.stochrsi_k)} / ${fmt(snap.stochrsi_d)}</span></div>
@@ -842,7 +850,7 @@ function renderCards(d) {
 }
 
 // ── Indicator Snapshot Analysis ──────────────────────────────────────
-function renderIndicatorAnalysis(snap) {
+function renderIndicatorAnalysis(snap, data) {
   const el = document.getElementById('indicator-analysis');
   if (!snap || snap.rsi == null) { el.classList.add('hidden'); return; }
   el.classList.remove('hidden');
@@ -876,7 +884,11 @@ function renderIndicatorAnalysis(snap) {
     macdI = `MACD is <b>below signal line</b>. Downward momentum present.`;
   items.push({ name: 'MACD', interp: macdI });
 
-  // EMA State
+  // v3 trend (display only)
+  if (data && data.trend && data.trend.state) {
+    items.push({ name: '\ucd94\uc138', interp: trendText(data.trend) + ' \u2014 \ud45c\uc2dc \uc804\uc6a9\uc785\ub2c8\ub2e4. \uacbd\uace0 \ub4a4 \ucd94\uac00 \ud558\ub77d \ud655\ub960\uc740 \uae30\uc800\uc728\uacfc \ube44\uc2b7\ud588\uc2b5\ub2c8\ub2e4(G1 \uac80\uc99d).' });
+  }
+  // EMA State (legacy)
   const emaState = snap.ema_state || '--';
   const esL = emaState.toLowerCase();
   let emaI;

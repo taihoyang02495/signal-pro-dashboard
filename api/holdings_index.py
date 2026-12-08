@@ -475,12 +475,20 @@ function renderReport(data) {
     renderTable(results);
 }
 
+const TREND_COLORS = {uptrend:'#2e7d32', short_break:'#b38600', rebound:'#757575', weak:'#c62828'};
+function trendCell(t) {
+    if (!t || !t.state) return '<td style="color:#666;">\ub370\uc774\ud130 \ubd80\uc871</td>';
+    const col = TREND_COLORS[t.state] || '#757575';
+    const tip = '120\uc77c\uc120 ' + (t.above120 ? '\uc704' : '\uc544\ub798') + ', 20/120 ' + (t.align === 'up' ? '\uc815\ubc30\uc5f4' : '\uc5ed\ubc30\uc5f4') + ' \u00b7 \ud45c\uc2dc \uc804\uc6a9, \ub9e4\ub3c4 \uc2e0\ud638 \uc544\ub2d8';
+    return '<td title="' + tip + '"><span class="signal-badge" style="background:' + col + '22;color:' + col + ';border:1px solid ' + col + '66;">'
+        + t.label + '</span> <span style="font-size:10px;color:#888;">' + (t.state_sessions != null ? t.state_sessions + '\uc77c' : '') + (t.new ? ' \u00b7 \uc2e0\uaddc' : '') + '</span></td>';
+}
 function renderTable(results) {
     const cols = [
-        {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:'signal',l:'Signal'},
-        {k:null,l:'Change'},{k:'close',l:'Price'},{k:'score',l:'Score'},
-        {k:'cagr',l:'CAGR%'},{k:'sharpe',l:'Sharpe'},{k:'rsi',l:'RSI'},
-        {k:'adx',l:'ADX'},{k:'ema_state',l:'EMA'}
+        {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:null,l:'\ucd94\uc138'},
+        {k:null,l:'120\uc77c\uc120 \uc774\uaca9'},{k:'signal',l:'Signal (legacy)'},
+        {k:null,l:'Change (legacy)'},{k:'close',l:'Price'},{k:'rsi',l:'RSI'},
+        {k:'adx',l:'ADX'}
     ];
     document.getElementById('table-head').innerHTML = '<tr>' + cols.map(c => {
         if (!c.k) return '<th>' + c.l + '</th>';
@@ -509,15 +517,13 @@ function renderTable(results) {
         return '<tr' + rowCls + ' onclick="window.location=\'/ticker?t=' + r.ticker + '\'" style="cursor:pointer;">'
             + '<td><strong>' + r.ticker + '</strong></td>'
             + '<td style="color:#888;">' + (r.company_name||'') + '</td>'
-            + '<td><span class="signal-badge ' + sigCls + '">' + (r.signal||'\u2014') + '</span></td>'
+            + trendCell(r.trend)
+            + '<td>' + (r.trend && r.trend.dist120 != null ? (r.trend.dist120 >= 0 ? '+' : '') + (r.trend.dist120*100).toFixed(1) + '%' : '\u2014') + '</td>'
+            + '<td><span class="signal-badge ' + sigCls + '" style="opacity:.6">' + (r.signal||'\u2014') + '</span></td>'
             + changeCell
             + '<td>' + fmtPrice(r.close, r.market) + '</td>'
-            + scoreBar(r.score)
-            + '<td>' + fmtNum(r.cagr) + '%</td>'
-            + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
             + '<td>' + fmtNum(r.rsi) + '</td>'
             + '<td>' + fmtNum(r.adx) + '</td>'
-            + '<td style="color:#888;">' + (r.ema_state||'\u2014') + '</td>'
             + '</tr>';
     }).join('');
 }
