@@ -12,15 +12,16 @@ def row(t, rank, tech=None):
     return {"ticker": t, "rank": rank, "tech": tech}
 
 
-def test_inception_buy_priority_within_buffer():
-    # 30 ranked names; BUY state only at ranks 25 and 3
+def test_fill_by_rank_only_ignores_technical_state():
+    # cmp-v2.1: BUY state at ranks 25 and 3 gives no priority
     cl = [row(f"T{i}", i, "BUY (in position)" if i in (3, 25) else "SELL (no position)") for i in range(1, 41)]
     tg, tr = B.select(cl, [], n=20, buffer=30)
     names = [t["ticker"] for t in tg]
-    assert len(names) == 20
-    assert names[:2] == ["T3", "T25"]               # BUY first, in rank order
-    assert "T20" not in names and "T19" in names    # rank 20 bumped by the rank-25 BUY
+    assert names == [f"T{i}" for i in range(1, 21)]  # top 20 by rank
+    assert "T25" not in names
+    assert all(t["reason"] == B.REASON_ENTER_RANK for t in tg)
     assert all(t["side"] == "BUY" for t in tr)
+    assert B.RULE_VERSION == "cmp-v2.1"
 
 
 def test_hold_while_rank_within_buffer_and_exit_beyond():
