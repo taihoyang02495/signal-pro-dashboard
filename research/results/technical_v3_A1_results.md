@@ -12,3 +12,10 @@ Excess = annualised vs size/duration-matched random books from the same members 
 
 Gate 5 (CMP no-harm) not run. Regime splits of 46 TEST months are small samples.
 Limits: month-end data only (20d MA, weekly timing, TW limit-up untested); delisted names earn 0 the month after.
+
+## B1 (US-only candidates, 10 trials, cumulative 162) — 2026-12-08
+**Below bar: adopt nothing.** TEST window was already seen for US (not clean out-of-sample).
+TRAIN best rev1+ma10m IR 0.33 (CI-lo -1.4%); chosen (fewest indicators within 1 SE) mom12_1 no trend filter:
+TRAIN +0.9% IR 0.18 | VAL -3.0% IR -0.38 (below all 50 random books) | TEST +3.1% (CI -1.0, +10.6) IR 0.41 DSR 0.035.
+52w high, 6-1 momentum and MA distance were all ~0 or negative in TRAIN. Books hold ~115-176 names (enter top 20%, exit below median).
+Source: Mac signal-pro/tech_v3_results/summary_B1.json.
