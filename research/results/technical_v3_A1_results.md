@@ -27,3 +27,12 @@ gcross: TRAIN 0.0% | VAL -5.0% (all 8 rules negative in VAL, -3.5..-9.2%) | TEST
 Hit ratio after costs 37-47% per trade (29-37% vs equal-weight members); payoff 2.3-3.4x. No high-hit-ratio rule.
 COMMON daily (12-1 top20 + MA200): TRAIN -0.7%, VAL -5.3%, TEST +1.5%.
 Source: Mac signal-pro/tech_v3_results/C1/summary_C1.json.
+
+## D1 (monthly rotation by past-2m win rate / return, US daily Yahoo) — 2026-12-08
+**Below bar: adopt nothing.** Cumulative trials 174 (172 + 2 from an independent cross-check implementation on the Mac).
+D1_hit (TY's rule): 6.5 switches/yr; TRAIN -1.8% | VAL -8.1% | TEST -0.4% (CI -6.1, +10.2), IR -0.05, DSR 0.002.
+D1_ret: TRAIN -1.0% | VAL -9.5% (CI -18.3, -1.3: significantly worse than random) | TEST -4.1%.
+Comparators TEST: COMMON +1.5%, MIX (all 9, no switching) -2.5%.
+Why: rank of a rule over the past 2 months vs the next month correlates +0.05 (hit) / -0.06 (return); the chosen
+rule landed in the next month's top half 43% / 40% of the time (no persistence); switching adds cost.
+Source: Mac signal-pro/tech_v3_results/C1/summary_D1.json.
