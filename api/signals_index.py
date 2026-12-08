@@ -484,7 +484,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
         </select>
     </label>
     <label class="flip-toggle">
-        <input type="checkbox" id="f-flips" checked onchange="refreshData()">
+        <input type="checkbox" id="f-flips" onchange="refreshData()">
         Flips only
     </label>
 </div>
@@ -498,7 +498,9 @@ PAGE_HTML = r"""<!DOCTYPE html>
 
 <!-- TABLE VIEW -->
 <div class="view-content active" id="view-table">
-    <div class="row-count" id="table-count"></div>
+    <div class="row-count"><span id="table-count"></span>
+        <label style="margin-left:16px;font-size:12px;color:#888;cursor:pointer;" title="기존 12전략 엔진 신호: 종목 선택에 쓰지 않음 (2026-12-08)">
+        <input type="checkbox" onchange="toggleLegacy(this)"> 기존 12전략 신호 보기</label></div>
     <div id="rsi-histogram" style="height:120px;margin-bottom:12px;"></div>
     <div style="overflow-x:auto;">
         <table class="data-table" id="main-table">
@@ -1098,7 +1100,8 @@ function restoreFilterState() {
     const p = new URLSearchParams(window.location.search);
     if (p.get('market')) document.getElementById('f-market').value = p.get('market');
     if (p.get('signal')) document.getElementById('f-signal').value = p.get('signal');
-    if (p.has('flips') && p.get('flips') === '0') document.getElementById('f-flips').checked = false;
+    // v3: all tickers by default (trend view); legacy flips only when asked (?flips=1)
+    if (p.has('flips')) document.getElementById('f-flips').checked = p.get('flips') === '1';
     return p.get('date');
 }
 
@@ -1411,15 +1414,36 @@ function switchView(view) {
 }
 
 // ── TABLE VIEW ──
+// v3 (TY 2026-12-08): technical display = trend state (SMA120 position + SMA20/120
+// alignment) and 12-1 momentum percentile. The old 12-strategy signal columns are
+// hidden unless "legacy" is ticked; they no longer drive any selection.
+const TABLE_COLS = [
+    {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},
+    {k:'trend_state',l:'\ucd94\uc138'},{k:'trend_dist',l:'120\uc77c\uc120 \uc774\uaca9'},
+    {k:'trend_mom',l:'12-1 \ubaa8\uba58\ud140 %ile'},
+    {k:'signal',l:'Signal (legacy)',legacy:true},
+    {k:'flip_to',l:'Change',legacy:true},{k:'confidence',l:'Confidence',legacy:true},{k:'flags',l:'Flags',legacy:true},
+    {k:'close_price',l:'Price'},{k:'market_cap',l:'Mkt Cap'},
+    {k:'best_strategy',l:'Strategy',legacy:true},{k:'score',l:'Fit \u00b7 in-sample',legacy:true},{k:'cagr',l:'CAGR%',legacy:true},
+    {k:'sharpe',l:'Sharpe',legacy:true},{k:'current_signal_days',l:'Duration',legacy:true},
+    {k:'rsi',l:'RSI'},{k:'adx',l:'ADX'}
+];
+let showLegacy = false;
+function toggleLegacy(cb) { showLegacy = !!cb.checked; renderTable(); }
+const TREND_COLORS = {uptrend:'#2e7d32', short_break:'#b38600', rebound:'#757575', weak:'#c62828'};
+function trendCell(t) {
+    if (!t || !t.state) return '<td style="color:#666;" title="120\uac70\ub798\uc77c \ubbf8\ub9cc \ub610\ub294 \uc218\uc9d1 \uc804">\ub370\uc774\ud130 \ubd80\uc871</td>';
+    const col = TREND_COLORS[t.state] || '#757575';
+    const days = t.state_sessions != null ? t.state_sessions + '\uc77c' : '';
+    const tip = '\ubc30\uc5f4 ' + (t.align === 'up' ? '\uc815\ubc30\uc5f4' : '\uc5ed\ubc30\uc5f4') + ' (' + (t.align_sessions||'?') + '\uc77c), '
+        + '120\uc77c\uc120 ' + (t.above120 ? '\uc704' : '\uc544\ub798')
+        + (t.gap20_120 != null ? ', 20/120 \uac04\uaca9 ' + (t.gap20_120*100).toFixed(1) + '%' : '')
+        + ' \u00b7 \ud45c\uc2dc \uc804\uc6a9, \ub9e4\ub3c4 \uc2e0\ud638 \uc544\ub2d8';
+    return '<td title="' + tip + '"><span class="signal-badge" style="background:' + col + '22;color:' + col + ';border:1px solid ' + col + '66;">'
+        + t.label + '</span> <span style="font-size:10px;color:#888;">' + days + (t.new ? ' \u00b7 \uc2e0\uaddc' : '') + '</span></td>';
+}
 function renderTableHead() {
-    const cols = [
-        {k:'ticker',l:'Ticker'},{k:'company_name',l:'Company'},{k:'signal',l:'Signal'},
-        {k:'flip_to',l:'Change'},{k:'confidence',l:'Confidence'},{k:'flags',l:'Flags'},
-        {k:'close_price',l:'Price'},{k:'market_cap',l:'Mkt Cap'},
-        {k:'best_strategy',l:'Strategy'},{k:'score',l:'Fit · in-sample'},{k:'cagr',l:'CAGR%'},
-        {k:'sharpe',l:'Sharpe'},{k:'current_signal_days',l:'Duration'},
-        {k:'rsi',l:'RSI'},{k:'adx',l:'ADX'},{k:'ema_state',l:'EMA'}
-    ];
+    const cols = TABLE_COLS.filter(c => showLegacy || !c.legacy);
     const thead = document.getElementById('table-head');
     thead.innerHTML = '<tr>' + cols.map(c => {
         const cls = sortCol === c.k ? (sortAsc ? 'sort-asc' : 'sort-desc') : '';
@@ -1433,7 +1457,11 @@ function renderTable() {
     const rowMkt = (r) => r.market || (r.ticker.endsWith('.KS') || r.ticker.endsWith('.KQ') ? 'KR' : (r.ticker.endsWith('.TW') ? 'TW' : 'US'));
     const rowConf = (r) => (r.signal||'').startsWith('BUY') ? compositeConf(r, rowMkt(r)).v : null;
     const rowWhip = (r) => { const s = reversedSet[rowMkt(r)]; return (s && s.has(r.ticker)) ? 1 : 0; };
-    const sortVal = (r) => sortCol === 'confidence' ? rowConf(r) : sortCol === 'flags' ? rowWhip(r) : r[sortCol];
+    const TREND_ORDER = {uptrend:3, short_break:2, rebound:1, weak:0};
+    const sortVal = (r) => sortCol === 'confidence' ? rowConf(r) : sortCol === 'flags' ? rowWhip(r)
+        : sortCol === 'trend_state' ? (r.trend ? TREND_ORDER[r.trend.state] : null)
+        : sortCol === 'trend_dist' ? (r.trend ? r.trend.dist120 : null)
+        : sortCol === 'trend_mom' ? (r.trend ? r.trend.mom_pct : null) : r[sortCol];
     const sorted = [...allData].sort((a, b) => {
         let va = sortVal(a), vb = sortVal(b);
         if (va === null || va === undefined) va = sortAsc ? Infinity : -Infinity;
@@ -1504,23 +1532,27 @@ function renderTable() {
         // Flags column: whipsaw badge if this ticker recently reversed.
         const whip = reversedSet[mkt] && reversedSet[mkt].has(r.ticker);
         const flagsCell = whip ? '<td><span class="flag-badge">whipsaw</span></td>' : '<td style="color:#555;">\u2014</td>';
+        const t = r.trend;
+        const L = (html) => showLegacy ? html : '';
         return '<tr onclick="window.open(\'/ticker?ticker=' + encodeURIComponent(r.ticker) + '&market=' + mkt + '&source=db\', \'_blank\')" style="cursor:pointer;">'
             + '<td><strong>' + r.ticker + '</strong></td>'
             + '<td style="color:#888;">' + cn + '</td>'
-            + sigCell
-            + changeCell
-            + confCell
-            + flagsCell
+            + trendCell(t)
+            + '<td>' + (t && t.dist120 != null ? (t.dist120 >= 0 ? '+' : '') + (t.dist120*100).toFixed(1) + '%' : '\u2014') + '</td>'
+            + '<td>' + (t && t.mom_pct != null ? Math.round(t.mom_pct) : '\u2014') + '</td>'
+            + L(sigCell)
+            + L(changeCell)
+            + L(confCell)
+            + L(flagsCell)
             + '<td>' + fmtPrice(r.close_price, r.market) + '</td>'
             + '<td style="text-align:right;">' + fmtMcap(r.market_cap, r.market) + '</td>'
-            + '<td style="color:#888;">' + ((r.best_strategy||'').replace(/^S\d+\s*/,'')) + '</td>'
-            + scoreBar(r.score)
-            + '<td>' + fmtNum(r.cagr) + '%</td>'
-            + '<td>' + fmtNum(r.sharpe, 2) + '</td>'
-            + '<td>' + (r.current_signal_days != null ? r.current_signal_days + 'd' : '\u2014') + '</td>'
+            + L('<td style="color:#888;">' + ((r.best_strategy||'').replace(/^S\d+\s*/,'')) + '</td>')
+            + L(scoreBar(r.score))
+            + L('<td>' + fmtNum(r.cagr) + '%</td>')
+            + L('<td>' + fmtNum(r.sharpe, 2) + '</td>')
+            + L('<td>' + (r.current_signal_days != null ? r.current_signal_days + 'd' : '\u2014') + '</td>')
             + '<td>' + fmtNum(r.rsi) + '</td>'
             + '<td>' + fmtNum(r.adx) + '</td>'
-            + '<td style="color:#888;">' + (r.ema_state||'\u2014') + '</td>'
             + '</tr>';
     }).join('');
 

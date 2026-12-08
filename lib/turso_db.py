@@ -604,6 +604,18 @@ def init_db():
                 board TEXT NOT NULL, n_rows INTEGER, status TEXT, note TEXT,
                 created_at TEXT NOT NULL, UNIQUE(date, family, board))
         """, None),
+        # ── trend_states: v3 technical display (lib/trend_state.py; display only) ──
+        ("""
+            CREATE TABLE IF NOT EXISTS trend_states (
+                date TEXT NOT NULL, ticker TEXT NOT NULL, market TEXT NOT NULL,
+                close REAL, sma20 REAL, sma50 REAL, sma120 REAL, sma200 REAL,
+                above120 INTEGER, align TEXT, state TEXT, state_since TEXT,
+                align_since TEXT, above120_since TEXT, dist120 REAL, gap20_120 REAL,
+                mom12_1 REAL, above200 INTEGER, align50_200 TEXT, collected_at TEXT,
+                state_sessions INTEGER, align_sessions INTEGER,
+                PRIMARY KEY (date, ticker))
+        """, None),
+        ("CREATE INDEX IF NOT EXISTS idx_trend_market_date ON trend_states(market, date)", None),
         # ── Indexes ──
         ("CREATE INDEX IF NOT EXISTS idx_kr_ohlcv_tk ON kr_ohlcv(ticker, date)", None),
         ("CREATE INDEX IF NOT EXISTS idx_kr_flows_tk ON kr_flows(ticker, date)", None),
@@ -1039,6 +1051,26 @@ def build_snapshot_multi(data_list):
         values = ",".join([_SNAP_ONE] * len(chunk))
         sql = f"INSERT OR REPLACE INTO daily_snapshots ({_SNAP_COLS}) VALUES {values}"
         stmts.append((sql, all_args))
+    return stmts
+
+
+TREND_COLS = ("date", "ticker", "market", "close", "sma20", "sma50", "sma120", "sma200",
+              "above120", "align", "state", "state_since", "align_since", "above120_since",
+              "dist120", "gap20_120", "mom12_1", "above200", "align50_200", "collected_at",
+              "state_sessions", "align_sessions")
+
+
+def build_trend_multi(rows):
+    """Multi-row INSERT OR REPLACE for trend_states (22 cols x 40 = 880 params < 999)."""
+    stmts, B = [], 40
+    one = "(" + ",".join("?" * len(TREND_COLS)) + ")"
+    for i in range(0, len(rows), B):
+        chunk = rows[i:i + B]
+        args = []
+        for r in chunk:
+            args.extend(_sanitize(r.get(c, _now_iso() if c == "collected_at" else None)) for c in TREND_COLS)
+        stmts.append((f"INSERT OR REPLACE INTO trend_states ({', '.join(TREND_COLS)}) VALUES "
+                      + ",".join([one] * len(chunk)), args))
     return stmts
 
 
@@ -2064,6 +2096,31 @@ def query_flips_enriched(market="ALL", start_date=None, end_date=None):
     if not rs.rows:
         return []
     return [dict(zip(rs.columns, row)) for row in rs.rows]
+
+
+def query_trend_states(ref_date=None, market="ALL"):
+    """{ticker: trend row} for the latest trend_states date <= ref_date per market, with
+    mom_pct = percentile of mom12_1 across that market's rows on that date (0-100).
+    Display only (lib/trend_state.py)."""
+    ref_date = ref_date or date.today().strftime("%Y-%m-%d")
+    mk = ["US", "KR", "TW"] if not market or market.upper() == "ALL" else [market.upper()]
+    stmts = [("SELECT * FROM trend_states WHERE market = ? AND date = "
+              "(SELECT MAX(date) FROM trend_states WHERE market = ? AND date <= ?)", [m, m, ref_date]) for m in mk]
+    out = {}
+    for res in execute_batch(stmts):
+        rows = _rows_to_dicts(res)
+        moms = sorted(r["mom12_1"] for r in rows if r.get("mom12_1") is not None)
+        n = len(moms)
+        for r in rows:
+            v = r.get("mom12_1")
+            if v is None or n < 2:
+                r["mom_pct"] = None
+            else:
+                below = sum(1 for x in moms if x < v)
+                eq = sum(1 for x in moms if x == v)
+                r["mom_pct"] = round(100.0 * (below + 0.5 * (eq - 1)) / (n - 1), 1)
+            out[r["ticker"]] = r
+    return out
 
 
 def query_snapshots_with_flips(ref_date=None, market="ALL", lookback_biz_days=10):

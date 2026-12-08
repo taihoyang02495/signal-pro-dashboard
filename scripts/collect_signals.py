@@ -44,7 +44,7 @@ from lib.turso_db import (
     init_db, execute, execute_batch,
     build_snapshot_stmt, build_inflection_stmt,
     build_strategy_stmts, build_trade_stmts,
-    build_snapshot_multi, build_inflection_multi,
+    build_snapshot_multi, build_inflection_multi, build_trend_multi,
     insert_collection_run, update_collection_run,
     purge_old_records,
     acquire_collection_lock, release_collection_lock,
@@ -56,6 +56,7 @@ from lib.turso_db import (
     cleanup_stale_snapshots,
 )
 from lib.signal_pro import ENGINE_VERSION, process_ticker
+from lib.trend_state import trend_state
 from lib.alerts import raise_alert, resolve_alert
 from lib.collect_report import report_run
 from lib.batch_signal import (
@@ -215,6 +216,17 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
         # Use pre-fetched market cap (from Phase 1)
         snapshot["market_cap"] = market_cap
 
+        # v3 trend display (SMA120 position + SMA20/120 alignment); display only.
+        # Never fails the ticker: the 12-strategy snapshot is still written.
+        try:
+            px = result.get("df")
+            tr = trend_state(px["Close"].squeeze()) if px is not None else None
+            if tr and tr["date"] == row_date:
+                tr["ticker"] = ticker
+                snapshot["_trend"] = tr
+        except Exception:
+            pass
+
         # ── All 12 strategy results (plain dicts) ───────────────────────
         strategy_rows = []
         for rank_idx, r in enumerate(result.get("results", [])):
@@ -320,6 +332,15 @@ def _build_multi_row_stmts(snapshot_datas, inflection_datas, strategy_items):
     # Inflections: batch 70 per statement (13 cols × 70 = 910 params < 999)
     if inflection_datas:
         stmts.extend(build_inflection_multi(inflection_datas))
+
+    # Trend states (v3 display): one row per ticker that has 120+ sessions
+    trends = []
+    for snap in snapshot_datas:
+        tr = snap.get("_trend")
+        if tr:
+            trends.append({**tr, "market": snap.get("market"), "collected_at": snap.get("collected_at")})
+    if trends:
+        stmts.extend(build_trend_multi(trends))
 
     return stmts
 
