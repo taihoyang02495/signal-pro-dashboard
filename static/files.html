@@ -70,6 +70,25 @@
   .versions td { background: var(--bg); font-size: 13px; }
   .empty { text-align: center; color: var(--fg2); padding: 30px 0; }
 
+  .notes { display: grid; grid-template-columns: 260px 1fr; gap: 14px; }
+  .notes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .notes-head h2 { font-size: 15px; font-weight: 600; white-space: nowrap; }
+  .nlist { border: 1px solid var(--border); border-radius: 6px; max-height: 420px; overflow-y: auto; }
+  .nlist input { width: calc(100% - 12px); margin: 6px; }
+  .nitem { padding: 8px 10px; border-top: 1px solid var(--border); cursor: pointer; }
+  .nitem:hover { background: var(--bg3); }
+  .nitem.on { background: rgba(88,166,255,.10); box-shadow: inset 3px 0 var(--accent); }
+  .nitem .t { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nitem .p { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ned { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .ned input { width: 100%; font-weight: 500; }
+  .ned textarea { width: 100%; min-height: 320px; resize: vertical; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 10px; font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  .ned textarea:focus { outline: none; border-color: var(--accent); }
+  .nbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .nbar .st { flex: 1; font-size: 12px; color: var(--fg2); }
+  .nbar .st.dirty { color: var(--warn); }
+
   dialog { background: var(--bg2); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 18px; width: min(420px, 92vw); margin: auto; }
   dialog::backdrop { background: rgba(0,0,0,.6); }
   dialog .row { margin-bottom: 12px; } dialog input { width: 100%; }
@@ -77,6 +96,8 @@
 
   @media (max-width: 720px) {
     .meta { grid-template-columns: 1fr; }
+    .notes { grid-template-columns: 1fr; }
+    .nlist { max-height: 220px; }
     thead { display: none; }
     table, tbody, tr, td { display: block; width: 100%; }
     tr.file { border-bottom: 1px solid var(--border); padding: 8px 0; }
@@ -108,6 +129,31 @@
   </section>
 
   <main id="app" class="hidden">
+    <section class="card" id="notesCard">
+      <div class="notes-head">
+        <h2>메모</h2>
+        <span class="muted">텍스트를 쓰고 저장 · 만료 없음 (파일과 달리 30일 후 지워지지 않습니다)</span>
+        <span class="spacer" style="flex:1"></span>
+        <button id="nNew">새 메모</button>
+      </div>
+      <div class="notes">
+        <div class="nlist" id="nList">
+          <input id="nSearch" placeholder="메모 검색">
+          <div id="nItems"></div>
+        </div>
+        <div class="ned">
+          <input id="nTitle" placeholder="제목 (비우면 첫 줄이 제목이 됩니다)" maxlength="120">
+          <textarea id="nBody" placeholder="여기에 쓰세요. Ctrl+S (Mac은 ⌘S)로 저장합니다."></textarea>
+          <div class="nbar">
+            <span class="st" id="nStatus"></span>
+            <button id="nDelete" class="danger hidden">삭제</button>
+            <button id="nSave" class="primary">저장</button>
+          </div>
+          <div class="err" id="nErr"></div>
+        </div>
+      </div>
+    </section>
+
     <section class="card">
       <div class="drop" id="drop" tabindex="0">
         <strong>파일을 여기로 끌어다 놓거나 클릭해서 선택</strong><br>
@@ -188,7 +234,7 @@ $("loginForm").addEventListener("submit", async (e) => {
     await api("login", { password: $("password").value });
     $("password").value = "";
     if (goNext()) return;
-    showApp(); await refresh();
+    showApp(); await Promise.all([refresh(), nRefresh()]);
   } catch (err) { $("loginErr").textContent = err.message; }
 });
 $("logout").addEventListener("click", async () => { await api("logout", {}).catch(() => {}); showLogin(); });
@@ -416,6 +462,88 @@ async function sendOne(file, folder, tags) {
   }
 }
 
+// ---------------------------------------------------------------- notes
+// Text notes are rows in Turso (lib/notes.js), not files: no upload, no expiry. The editor keeps the note's
+// updatedAt and sends it back on save, so a save over a newer version from another device is refused (409).
+const notes = { list: [], cur: null, dirty: false };
+const ntime = (ms) => new Date(ms).toLocaleString("ko-KR", { year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+function nSetDirty(d) {
+  notes.dirty = d;
+  const st = $("nStatus");
+  if (d) { st.textContent = "저장 안 됨"; st.className = "st dirty"; }
+  else { st.textContent = notes.cur ? `저장됨 · ${ntime(notes.cur.updatedAt)}` : ""; st.className = "st"; }
+}
+
+function nRender() {
+  const q = $("nSearch").value.trim().toLowerCase();
+  const rows = notes.list.filter((n) => !q || n.title.toLowerCase().includes(q) || n.body.toLowerCase().includes(q));
+  $("nItems").innerHTML = rows.length ? rows.map((n) => {
+    const first = n.body.split("\n").find((l) => l.trim() && l.trim() !== n.title) || "";
+    return `<div class="nitem${notes.cur?.id === n.id ? " on" : ""}" data-id="${esc(n.id)}">
+      <div class="t">${esc(n.title)}</div><div class="p">${esc(ntime(n.updatedAt))} · ${esc(first.slice(0, 80))}</div></div>`;
+  }).join("") : `<div class="empty">${notes.list.length ? "검색 결과가 없습니다." : "아직 저장한 메모가 없습니다."}</div>`;
+  $("nDelete").classList.toggle("hidden", !notes.cur);
+}
+
+function nOpen(n) {
+  notes.cur = n;
+  $("nTitle").value = n ? n.title : "";
+  $("nBody").value = n ? n.body : "";
+  $("nErr").textContent = "";
+  nSetDirty(false); nRender();
+}
+
+function nLeaveOk() {
+  return !notes.dirty || confirm("저장하지 않은 내용이 있습니다. 버리고 넘어갈까요?");
+}
+
+async function nRefresh() {
+  try {
+    notes.list = (await api("notes")).notes;
+    if (notes.cur && !notes.dirty) {
+      const fresh = notes.list.find((n) => n.id === notes.cur.id);
+      if (fresh) nOpen(fresh); else nOpen(null);
+    } else nRender();
+  } catch (err) { $("nErr").textContent = err.message; }
+}
+
+async function nSave() {
+  const b = $("nSave");
+  if (b.disabled) return;
+  b.disabled = true; $("nErr").textContent = "";
+  try {
+    const body = { title: $("nTitle").value, body: $("nBody").value };
+    if (notes.cur) Object.assign(body, { id: notes.cur.id, baseUpdatedAt: notes.cur.updatedAt });
+    const { note } = await api("notesave", body);
+    notes.list = [note, ...notes.list.filter((n) => n.id !== note.id)];
+    nOpen(note);
+  } catch (err) { $("nErr").textContent = err.message; }
+  b.disabled = false;
+}
+
+$("nSave").addEventListener("click", nSave);
+$("nNew").addEventListener("click", () => { if (nLeaveOk()) { nOpen(null); $("nBody").focus(); } });
+$("nDelete").addEventListener("click", async () => {
+  if (!notes.cur || !confirm(`메모 "${notes.cur.title}"을(를) 삭제할까요? 되돌릴 수 없습니다.`)) return;
+  try {
+    await api("notedelete", { id: notes.cur.id });
+    notes.list = notes.list.filter((n) => n.id !== notes.cur.id);
+    nOpen(null);
+  } catch (err) { $("nErr").textContent = err.message; }
+});
+$("nItems").addEventListener("click", (e) => {
+  const it = e.target.closest(".nitem");
+  if (!it || it.dataset.id === notes.cur?.id || !nLeaveOk()) return;
+  nOpen(notes.list.find((n) => n.id === it.dataset.id) || null);
+});
+$("nSearch").addEventListener("input", nRender);
+["nTitle", "nBody"].forEach((id) => $(id).addEventListener("input", () => nSetDirty(true)));
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && !$("app").classList.contains("hidden")) { e.preventDefault(); nSave(); }
+});
+window.addEventListener("beforeunload", (e) => { if (notes.dirty) { e.preventDefault(); e.returnValue = ""; } });
+
 // ---------------------------------------------------------------- start
 // The whole site shares this login (lib/site_auth.py): a locked page sends you here with ?next=/page.
 function goNext() {
@@ -427,7 +555,7 @@ function goNext() {
   try {
     const s = await (await fetch("/api/files/session", { credentials: "same-origin" })).json();
     if (!s.configured) { showLogin(); $("loginErr").textContent = "아직 비밀번호가 설정되지 않았습니다."; return; }
-    if (s.authed) { if (goNext()) return; showApp(); await refresh(); } else showLogin();
+    if (s.authed) { if (goNext()) return; showApp(); await Promise.all([refresh(), nRefresh()]); } else showLogin();
   } catch { showLogin(); $("loginErr").textContent = "서버에 연결하지 못했습니다."; }
 })();
 </script>

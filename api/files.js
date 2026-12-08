@@ -20,6 +20,7 @@ import {
   checkSession, cleanFolder, cleanName, cleanTags, expiryFrom, extendedExpiry, groupKey, makeSession, newPathname,
   readCookie, sessionCookie, verifyPassword,
 } from "../lib/vault.js";
+import { NOTES_SCHEMA, NoteError, deleteNote, listNotes, saveNote } from "../lib/notes.js";
 
 const MIN = 60 * 1000;
 const PART_CHUNK = 3 * 1024 * 1024;   // raw bytes per proxied chunk; base64 of this stays < 4.5 MB (the function body cap)
@@ -39,6 +40,7 @@ function db() {
       "CREATE INDEX IF NOT EXISTS vault_files_gkey ON vault_files(gkey)",
       `CREATE TABLE IF NOT EXISTS vault_login (
          ip TEXT PRIMARY KEY, fails INTEGER NOT NULL, first_at INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0)`,
+      ...NOTES_SCHEMA,
     ], "write").catch((e) => { _schema = null; throw e; });
   }
   return _schema.then(() => _db);
@@ -305,6 +307,22 @@ async function cleanup(req, res) {
   send(res, 200, { ok: true, expired, orphans: stale.length });
 }
 
+// ---------------------------------------------------------------- text notes (lib/notes.js)
+async function notes(req, res) {
+  send(res, 200, { notes: await listNotes(await db()) });
+}
+
+async function noteSave(req, res) {
+  const b = req.body || {};
+  const note = await saveNote(await db(), { id: b.id, title: b.title, body: b.body, baseUpdatedAt: b.baseUpdatedAt });
+  send(res, 200, { ok: true, note });
+}
+
+async function noteDelete(req, res) {
+  await deleteNote(await db(), req.body?.id);
+  send(res, 200, { ok: true });
+}
+
 // ---------------------------------------------------------------- routing
 const ROUTES = {
   "GET session": async (req, res) => send(res, 200, { authed: authed(req), configured: Boolean(process.env.FILES_PASSWORD_HASH) }),
@@ -321,6 +339,9 @@ const ROUTES = {
   "POST extend": extend,
   "POST delete": remove,
   "GET cleanup": cleanup,
+  "GET notes": notes,
+  "POST notesave": noteSave,
+  "POST notedelete": noteDelete,
 };
 const OPEN = new Set(["GET session", "POST login", "POST logout", "POST upload", "GET cleanup"]);  // upload checks the cookie itself
 
@@ -335,8 +356,8 @@ export default async function handler(req, res) {
     if (!OPEN.has(key) && !authed(req)) throw new HttpError(401, "로그인이 필요합니다.");
     await fn(req, res);
   } catch (e) {
-    const status = e instanceof HttpError ? e.status : (key === "POST upload" ? 400 : 500);
+    const status = e instanceof HttpError || e instanceof NoteError ? e.status : (key === "POST upload" ? 400 : 500);
     if (status >= 500) console.error(`[files] ${key}`, e);
-    send(res, status, { error: e instanceof HttpError || key === "POST upload" ? e.message : "서버 오류가 발생했습니다." });
+    send(res, status, { error: e instanceof HttpError || e instanceof NoteError || key === "POST upload" ? e.message : "서버 오류가 발생했습니다." });
   }
 }
