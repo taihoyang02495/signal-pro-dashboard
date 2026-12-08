@@ -44,7 +44,7 @@ def test_flask_guard_redirects_pages_and_401s_api():
     api.add_url_rule("/api/x", "x", lambda: "ok")
     api.add_url_rule("/api/health", "h", lambda: "ok")
     r = page.test_client().get("/portfolio?m=KR")
-    assert r.status_code == 302 and r.headers["Location"].startswith("/files?next=/portfolio")
+    assert r.status_code == 302 and r.headers["Location"].startswith("/pages?next=/portfolio")
     assert api.test_client().get("/api/x").status_code == 401
     assert api.test_client().get("/api/health").status_code == 200
     # a valid cookie opens it (expiry far in the future relative to now is needed: build one)
