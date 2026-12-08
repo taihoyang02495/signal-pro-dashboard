@@ -36,3 +36,12 @@ Comparators TEST: COMMON +1.5%, MIX (all 9, no switching) -2.5%.
 Why: rank of a rule over the past 2 months vs the next month correlates +0.05 (hit) / -0.06 (return); the chosen
 rule landed in the next month's top half 43% / 40% of the time (no persistence); switching adds cost.
 Source: Mac signal-pro/tech_v3_results/C1/summary_D1.json.
+
+## E1 (COMMON on/off by macro regime, US daily Yahoo) — 2026-12-08
+**Below bar: adopt nothing.** Cumulative trials 177.
+TRAIN regime means (COMMON ex): PMI Expansion -1.8%, Slowdown +2.0%, Contraction -2.3% (Recovery absent -> off);
+rate rising +2.2%, flat -0.3%, falling -16.7%.
+TEST excess (CI): always-on +1.5% (-3.8, +12.1); E1_lit (Expansion only) -0.6% (-4.5, +6.6), on 17%;
+E1_pmi (Slowdown only) -1.3% (-2.1, 0.0), on 2%; E1_rate (rising only) -2.9% (-4.2, +2.0), on 21%. DSR <= 0.001.
+Regime/technical relation flips sign between periods (rate falling: TRAIN worst, TEST best).
+Current regime (week of 2026-11-27): PMI Expansion, rate rising.
