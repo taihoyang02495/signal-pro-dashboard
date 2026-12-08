@@ -15,8 +15,13 @@ main() {
   step collect "$PYTHON" scripts/collect_signals.py --market "$M" --n "$N" --skip-trades
   step handoff bash scripts/handoff_push.sh "$M"
   step shadow_emit "$PYTHON" scripts/shadow_emit.py --market "$M"
-  step xsection "$PYTHON" scripts/xsection_score.py --market "$M"
-  if [ "$M" = KR ] && [ -n "${KRX_ID:-}" ]; then
+  # Mirror the checkout's own workflow: steps a later PR drops from
+  # collect-<m>.yml (e.g. #93 drops xsection and kr_altdata) drop here too.
+  WF=".github/workflows/collect-$(echo "$M" | tr '[:upper:]' '[:lower:]').yml"
+  if grep -q "xsection_score.py" "$WF"; then
+    step xsection "$PYTHON" scripts/xsection_score.py --market "$M"
+  fi
+  if [ "$M" = KR ] && [ -n "${KRX_ID:-}" ] && grep -q "kr_altdata_daily.py" "$WF"; then
     step kr_altdata "$PYTHON" scripts/kr_altdata_daily.py
   fi
   step fill_gaps "$PYTHON" scripts/fill_gaps.py --market "$M" --recent 3
