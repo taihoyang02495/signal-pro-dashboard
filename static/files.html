@@ -548,7 +548,7 @@ window.addEventListener("beforeunload", (e) => { if (notes.dirty) { e.preventDef
 // The whole site shares this login (lib/site_auth.py): a locked page sends you here with ?next=/page.
 function goNext() {
   const n = new URLSearchParams(location.search).get("next") || "";
-  if (/^\/(?![\/\\])/.test(n) && !n.startsWith("/files")) { location.replace(n); return true; }
+  if (/^\/(?![\/\\])/.test(n) && !n.startsWith("/pages")) { location.replace(n); return true; }
   return false;
 }
 (async () => {

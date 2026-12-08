@@ -1,11 +1,11 @@
 """Site-wide password lock (TY 2026-12-06: "암호로 잠거라").
 
-Reuses the /files vault login: one password (Vercel env FILES_PASSWORD_HASH), one
+Reuses the /pages (formerly /files) vault login: one password (Vercel env FILES_PASSWORD_HASH), one
 session cookie (vault_session, set by POST /api/files/login, 30 days). This module
-verifies that cookie exactly as lib/vault.js checkSession does, so a login on /files
+verifies that cookie exactly as lib/vault.js checkSession does, so a login on /pages
 opens every page, and logging out or changing the password closes them all.
 
-Pages without a valid cookie redirect to /files?next=<path>; API calls get 401.
+Pages without a valid cookie redirect to /pages?next=<path>; API calls get 401.
 Exempt: machine endpoints with their own secret (cron dispatch, collect) and the
 health/summary reads the watchdog workflow makes without a browser.
 Fails closed: if FILES_PASSWORD_HASH is not set, nothing but the exempt paths opens.
@@ -75,5 +75,5 @@ def install(app, page: bool = False) -> None:
             return None
         if page:
             nxt = request.full_path.rstrip("?") if request.query_string else path
-            return redirect("/files?next=" + quote(nxt, safe="/?=&"), code=302)
-        return jsonify({"error": "로그인이 필요합니다 (/files)."}), 401
+            return redirect("/pages?next=" + quote(nxt, safe="/?=&"), code=302)
+        return jsonify({"error": "로그인이 필요합니다 (/pages)."}), 401

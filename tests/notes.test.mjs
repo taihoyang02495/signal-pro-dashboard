@@ -1,4 +1,4 @@
-// node --test tests/notes.test.mjs — text notes on /files (lib/notes.js), against a local SQLite database
+// node --test tests/notes.test.mjs — text notes on /pages (lib/notes.js), against a local SQLite database
 // that answers like @libsql/client ({ rows, rowsAffected }).
 import assert from "node:assert/strict";
 import test from "node:test";
