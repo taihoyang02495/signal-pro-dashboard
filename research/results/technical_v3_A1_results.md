@@ -19,3 +19,11 @@ TRAIN best rev1+ma10m IR 0.33 (CI-lo -1.4%); chosen (fewest indicators within 1 
 TRAIN +0.9% IR 0.18 | VAL -3.0% IR -0.38 (below all 50 random books) | TEST +3.1% (CI -1.0, +10.6) IR 0.41 DSR 0.035.
 52w high, 6-1 momentum and MA distance were all ~0 or negative in TRAIN. Books hold ~115-176 names (enter top 20%, exit below median).
 Source: Mac signal-pro/tech_v3_results/summary_B1.json.
+
+## C1 (US daily Yahoo, 8 rules, cumulative 170) — 2026-12-08
+**Below bar: adopt nothing.** Coverage 648 validated of 903 ever-members (avg 423 of 502 in panel; survivorship-biased).
+TRAIN excess vs random -0.6..+1.2%/yr for all 8 (best pullback IR 0.24); chosen gcross (2 indicators within 1 SE).
+gcross: TRAIN 0.0% | VAL -5.0% (all 8 rules negative in VAL, -3.5..-9.2%) | TEST -1.9% (CI -5.8, +2.3), IR -0.37, below all 50 random books.
+Hit ratio after costs 37-47% per trade (29-37% vs equal-weight members); payoff 2.3-3.4x. No high-hit-ratio rule.
+COMMON daily (12-1 top20 + MA200): TRAIN -0.7%, VAL -5.3%, TEST +1.5%.
+Source: Mac signal-pro/tech_v3_results/C1/summary_C1.json.
