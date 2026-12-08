@@ -219,7 +219,10 @@ def build_market(m: str, decs: list[dict], today: str | None = None, trend: dict
             "pending": res.pending, "last_session": last, "benchmark": B.BENCHMARK_NAME[m]}
 
 
-def publish(m: str, out: dict, ex, batch) -> None:
+def publish(m: str, out: dict, ex, batch, src: str | None = None) -> None:
+    """m = key the rows are published under (US or, for the monthly shadow, US_M);
+    src = the market inside the decision files (defaults to m)."""
+    src = src or m
     stmts = [("DELETE FROM cmp_nav WHERE market=?", [m]), ("DELETE FROM cmp_fills WHERE market=?", [m]),
              ("DELETE FROM cmp_positions WHERE market=?", [m])]
     for r in out["nav"]:
@@ -234,7 +237,7 @@ def publish(m: str, out: dict, ex, batch) -> None:
                       [m, p["ticker"], _clean(p["weight"]), p["units"], p["entry_date"], _clean(p["entry_px_raw"]),
                        _clean(p["last_close_raw"]), _clean(p["ret_since_entry"])]))
     for d in out["checklists"]:
-        mm = d["markets"][m]
+        mm = d["markets"][src]
         stmts.append(("INSERT INTO cmp_checklist VALUES (?,?,?,?,?,?,?) ON CONFLICT(market, decision_id) DO UPDATE "
                       "SET payload=excluded.payload, kind=excluded.kind",
                       [m, d["id"], d.get("kind"), d.get("scores_asof"), mm.get("tech_asof"), mm.get("effective_session"),
@@ -326,7 +329,7 @@ def main() -> None:
               "bench", round(out["nav"][-1]["bench"], 3), "positions", len(out["positions"]),
               "fills", len(out["fills"]), "notes", len(out["notes"]))
         if not a.dry_run:
-            publish(m + "_M" if shadow else m, out, execute, execute_batch)
+            publish(m + "_M" if shadow else m, out, execute, execute_batch, src=m)
     if not a.market and not shadow:
         rows = combined_usd(outs)
         if rows:

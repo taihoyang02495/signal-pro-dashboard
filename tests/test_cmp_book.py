@@ -112,6 +112,11 @@ def test_runner_replays_inception_decision_offline():
     assert abs(sum(p["weight"] for p in out["positions"]) + out["nav"][-1]["cash"] / out["nav"][-1]["nav"] - 1) < 1e-9
     assert out["nav"][0]["nav"] == 100.0 and len(out["nav"]) == 4
     assert all(f["side"] == "BUY" for f in out["fills"])
+    # the monthly shadow publishes under KR_M but reads the decision files' KR entry
+    sent = []
+    R.publish("KR_M", out, None, sent.extend, src="KR")
+    assert sent and all("KR" not in (a or [None])[0:1] for _, a in sent if a)
+    assert {a[0] for _, a in sent if a} == {"KR_M"}
 
 
 def test_per_name_cost_and_carried_names():
