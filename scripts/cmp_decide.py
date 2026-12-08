@@ -14,7 +14,9 @@ decision starts from the backfill's holdings, and those names are marked "carrie
 Reads the checklist files made by research/harness/fs_live.py, the Signal Pro
 technical state of each name ({"US": {"asof": d, "states": {ticker: state}}, ...};
 in CI this comes from daily_snapshots), and the holdings implied by the last
-decision under portfolio/decisions/. Applies lib/cmp_book.select and writes
+decision under portfolio/decisions/. The technical state is recorded in the
+checklist for display only: from cmp-v2.1 (2026-12-08) select() fills by rank
+alone. Applies lib/cmp_book.select and writes
 portfolio/decisions/<id>.json. Commit the file BEFORE the session it fills at:
 its commit time is the record that the decision preceded the prices.
 """
@@ -140,7 +142,7 @@ def main() -> None:
         }
         print(m, "eff", out["markets"][m]["effective_session"], "targets", len(targets),
               "trades", len(trades), "carried", len(out["markets"][m]["carried"]),
-              "BUY-priority adds", sum(1 for t in targets if t["reason"] == B.REASON_ENTER_BUY))
+              "rule", B.RULE_VERSION)
     os.makedirs(DEC_DIR, exist_ok=True)
     p = os.path.join(DEC_DIR, f"{a.id}.json")
     if a.kind == "monitor":

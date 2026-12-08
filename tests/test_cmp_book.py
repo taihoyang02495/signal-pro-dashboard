@@ -12,15 +12,16 @@ def row(t, rank, tech=None):
     return {"ticker": t, "rank": rank, "tech": tech}
 
 
-def test_inception_buy_priority_within_buffer():
-    # 30 ranked names; BUY state only at ranks 25 and 3
+def test_fill_by_rank_only_ignores_technical_state():
+    # cmp-v2.1: BUY state at ranks 25 and 3 gives no priority
     cl = [row(f"T{i}", i, "BUY (in position)" if i in (3, 25) else "SELL (no position)") for i in range(1, 41)]
     tg, tr = B.select(cl, [], n=20, buffer=30)
     names = [t["ticker"] for t in tg]
-    assert len(names) == 20
-    assert names[:2] == ["T3", "T25"]               # BUY first, in rank order
-    assert "T20" not in names and "T19" in names    # rank 20 bumped by the rank-25 BUY
+    assert names == [f"T{i}" for i in range(1, 21)]  # top 20 by rank
+    assert "T25" not in names
+    assert all(t["reason"] == B.REASON_ENTER_RANK for t in tg)
     assert all(t["side"] == "BUY" for t in tr)
+    assert B.RULE_VERSION == "cmp-v2.1"
 
 
 def test_hold_while_rank_within_buffer_and_exit_beyond():
@@ -134,6 +135,28 @@ def test_carried_is_free_only_in_the_first_decision():
     r = B.run_book("US", decs, d, px, px)
     fb = [f for f in r.fills if f["ticker"] == "B"][0]
     assert fb["cost_frac"] > 0
+
+
+def test_review_warnings_from_trend_both_kinds():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cmp_runner", os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "scripts", "cmp_book.py"))
+    R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+    trend = {"A": {"align": "down", "align_since": "2026-12-01", "above120": 0, "above120_since": "2026-11-20",
+                   "state": "weak"},
+             "B": {"align": "up", "align_since": "2026-06-01", "above120": 1, "above120_since": "2026-06-01",
+                   "state": "uptrend"},
+             "C": {"align": "up", "align_since": "2026-06-01", "above120": 0, "above120_since": "2026-12-03",
+                   "state": "short_break"}}
+    w = R.review_warnings({"A", "B", "C", "NOTREND"}, trend)
+    got = {(x["ticker"], x["kind"], x["onset_date"]) for x in w}
+    assert got == {("A", "align_down", "2026-12-01"), ("A", "below120", "2026-11-20"), ("C", "below120", "2026-12-03")}
+    sess = [f"d{i:03d}" for i in range(100)]
+    ac = {"A": {d: 100.0 - (10 if d == "d030" else 0) + (5 if d == "d063" else 0) for d in sess},
+          "SPY": {d: 50.0 for d in sess}}
+    o = R.warning_outcome({"ticker": "A", "onset_date": "d000"}, ac, "SPY", sess)
+    assert abs(o["ret63"] - 0.05) < 1e-12 and abs(o["worst63"] + 0.10) < 1e-12 and o["bench63"] == 0.0
+    assert R.warning_outcome({"ticker": "A", "onset_date": "d050"}, ac, "SPY", sess) is None   # not 63 sessions yet
 
 
 if __name__ == "__main__":

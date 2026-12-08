@@ -11,9 +11,10 @@ research/harness/fs_v2.py). One rule for US, KR and TW:
              change, "static" (shadow) does not; ranked on the 3-month average;
              technical = Signal Pro state.
   hold       a held name stays while its composite rank <= BUFFER (30)
-  fill       empty slots come from the top BUFFER names not held: names whose
-             technical state is BUY first, in rank order, then the rest in rank
-             order (option C), until N (20) names are held
+  fill       empty slots come from the top BUFFER names not held, in rank order
+             only, until N (20) names are held. cmp-v2.1 (TY 2026-12-08): the
+             technical state no longer gives priority (it was option C in cmp-v2);
+             technical signals are display and review warnings only
   weights    equal, reset to 1/N at every rebalance; fills at the next session open
   costs      per side = commission+tax (half of costs.ROUND_TRIP_COST) + slippage
              + square-root market impact, estimated per name at the decision
@@ -33,7 +34,7 @@ from dataclasses import dataclass, field
 
 N_NAMES = 20
 BUFFER = 30
-RULE_VERSION = "cmp-v2"
+RULE_VERSION = "cmp-v2.1"   # v2.1: fill by rank only (no technical BUY priority)
 
 ROUND_TRIP_COST = {"US": 0.0020, "KR": 0.0040, "TW": 0.0050}   # research/harness/costs.py
 SLIPPAGE_SIDE = {"US": 0.0010, "KR": 0.0015, "TW": 0.0015}     # fs prereg, per side
@@ -44,7 +45,7 @@ FX_TICKER = {"KR": "KRW=X", "TW": "TWD=X"}                      # local units pe
 REASON_HOLD = "hold: rank <= %d" % BUFFER
 REASON_EXIT_RANK = "exit: rank > %d" % BUFFER
 REASON_EXIT_GONE = "exit: left universe / not investable"
-REASON_ENTER_BUY = "enter: top %d, technical BUY (priority)" % BUFFER
+REASON_ENTER_BUY = "enter: top %d, technical BUY (priority)" % BUFFER   # cmp-v2 decisions only
 REASON_ENTER_RANK = "enter: top %d by rank" % BUFFER
 
 
@@ -83,13 +84,11 @@ def select(checklist: list[dict], held: list[str], n: int = N_NAMES,
     keep.sort(key=lambda x: x["rank"])
     keep = keep[:n]                          # cannot exceed n unless n shrank
     pool = [r for r in ranked if r["rank"] <= buffer and r["ticker"] not in {k["ticker"] for k in keep}]
-    first = [r for r in pool if is_buy(r.get("tech"))]
-    rest = [r for r in pool if not is_buy(r.get("tech"))]
     adds = []
-    for r, why in [(r, REASON_ENTER_BUY) for r in first] + [(r, REASON_ENTER_RANK) for r in rest]:
+    for r in pool:                           # rank order only; technical state is not used
         if len(keep) + len(adds) >= n:
             break
-        adds.append({"ticker": r["ticker"], "rank": r["rank"], "reason": why})
+        adds.append({"ticker": r["ticker"], "rank": r["rank"], "reason": REASON_ENTER_RANK})
     for a in adds:
         trades.append({"ticker": a["ticker"], "side": "BUY", "reason": a["reason"]})
     return keep + adds, trades

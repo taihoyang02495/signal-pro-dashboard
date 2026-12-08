@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 
 from lib.turso_db import (
     query_snapshots, query_inflections, query_ticker_history,
-    query_summary, query_available_dates, query_snapshots_with_flips,
+    query_summary, query_available_dates, query_snapshots_with_flips, query_trend_states,
     query_snapshots_with_research,
     query_health_summary, read_progress, query_best_strategy_ranking,
     execute, _rows_to_dicts,
@@ -227,7 +227,41 @@ def signals_daily_with_flips():
             market=market,
             lookback_biz_days=flip_days,
         )
+        try:                                   # v3 trend display; never breaks the page
+            tr = query_trend_states(ref_date, market)
+            for r in rows:
+                r["trend"] = _trend_view(tr.get(r.get("ticker")))
+        except Exception:
+            pass
         return jsonify(rows)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+_TREND_KEYS = ("date", "state", "state_since", "state_sessions", "align", "align_since", "align_sessions",
+               "above120", "above120_since", "dist120", "gap20_120", "mom12_1", "mom_pct", "sma20", "sma120")
+
+
+def _trend_view(r):
+    """The display subset of a trend_states row (lib/trend_state.py), or None."""
+    if not r:
+        return None
+    from lib.trend_state import STATES, NEW_SESSIONS
+    v = {k: r.get(k) for k in _TREND_KEYS}
+    v["label"] = STATES.get(r.get("state"))
+    v["new"] = (r.get("state_sessions") or 99) < NEW_SESSIONS
+    return v
+
+
+@app.route("/api/signals/trend")
+def signals_trend():
+    """{ticker: trend} for a market (or ALL) as of ref_date. Display only: SMA120 position +
+    SMA20/120 alignment, 12-1 momentum percentile (TY 2026-12-08)."""
+    try:
+        ref_date = request.args.get("ref_date") or date.today().strftime("%Y-%m-%d")
+        market = request.args.get("market", "ALL").upper()
+        tr = query_trend_states(ref_date, market)
+        return jsonify({t: _trend_view(r) for t, r in tr.items()})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -576,6 +610,17 @@ def holdings_analyze():
             if row["ticker"] not in flip_lookup:  # first = most recent
                 flip_lookup[row["ticker"]] = row
 
+        # v3 trend display: latest trend_states row on/before ref_date per ticker
+        trend_lookup = {}
+        try:
+            tr_rs = execute(
+                f"SELECT * FROM trend_states WHERE ticker IN ({placeholders}) AND date <= ? "
+                f"ORDER BY ticker, date DESC", list(tickers) + [ref_date])
+            for row in _rows_to_dicts(tr_rs):
+                trend_lookup.setdefault(row["ticker"], row)
+        except Exception:
+            pass
+
         # ── Build results from lookup dicts ─────────────────────────
         for ticker in tickers:
             row_dict = snap_lookup.get(ticker)
@@ -602,6 +647,7 @@ def holdings_analyze():
                     "ema50": row_dict.get("ema50"),
                     "ema200": row_dict.get("ema200"),
                     "ema_state": row_dict.get("ema_state"),
+                    "trend": _trend_view(trend_lookup.get(ticker)),
                     "current_signal_days": row_dict.get("current_signal_days"),
                     "current_signal_type": row_dict.get("current_signal_type"),
                     "market": row_dict.get("market"),
@@ -945,6 +991,13 @@ def ticker_analyze():
                             "current_signal_type": snap.get("current_signal_type"),
                         },
                     }
+                    try:
+                        trs = execute("SELECT * FROM trend_states WHERE ticker = ? AND date <= ? "
+                                      "ORDER BY date DESC LIMIT 1", [ticker, data_date])
+                        tl = _rows_to_dicts(trs)
+                        resp["trend"] = _trend_view(tl[0]) if tl else None
+                    except Exception:
+                        resp["trend"] = None
                     return jsonify(resp)
 
             # DB data not found or stale
@@ -994,6 +1047,11 @@ def ticker_analyze():
                 for k, v in result.get("signal_duration", {}).items()
             },
         }
+        try:                                  # v3 trend display from the same bars
+            from lib.trend_state import trend_state
+            resp["trend"] = _trend_view(trend_state(result["df"]["Close"].squeeze()))
+        except Exception:
+            resp["trend"] = None
 
         return jsonify(resp)
     except Exception as e:

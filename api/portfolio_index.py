@@ -72,7 +72,7 @@ svg text { fill:var(--fg2); font-size:10px; }
   <a href="/ticker" class="nav-link">Single Ticker</a>
 </div>
 <div class="toolbar">
-  <h1>MODEL PORTFOLIO <span class="meta">checklist · 20 names · cmp-v2</span></h1>
+  <h1>MODEL PORTFOLIO <span class="meta">checklist · 20 names · cmp-v2.1</span></h1>
   <div class="tabs" id="tabs"></div>
   <div class="meta" id="asof"></div>
 </div>
@@ -88,6 +88,13 @@ const num = (x,d=2) => (x==null||isNaN(x)) ? "—" : Number(x).toFixed(d);
 const cls = x => (x==null||isNaN(x)) ? "dim" : (x>=0 ? "pos":"neg");
 const px = x => (x==null||isNaN(x)) ? "—" : (x>=1000 ? Math.round(x).toLocaleString() : Number(x).toFixed(2));
 const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const TRC={uptrend:'var(--pos)',short_break:'#d29922',rebound:'var(--bench)',weak:'var(--neg)'};
+const TRL={uptrend:'추세 유지',short_break:'단기 이탈',rebound:'반등 시도',weak:'추세 약화·검토'};
+function trend(t){ if(!t||!t.state) return '<span class="tag na">데이터 부족</span>';
+  const c=TRC[t.state]||'var(--bench)', n=t.state_sessions;
+  const tip=`120일선 ${t.above120?'위':'아래'}${t.dist120!=null?' ('+(t.dist120*100).toFixed(1)+'%)':''} · 20/120 ${t.align==='up'?'정배열':'역배열'} · 표시 전용`;
+  return `<span class="tag" title="${tip}" style="background:transparent;border:1px solid ${c};color:${c}">${TRL[t.state]}</span> <span class="dim" style="font-size:10px">${n!=null?n+'일':''}${n!=null&&n<5?' · 신규':''}</span>`; }
+const WKL={align_down:'20/120 역배열',below120:'120일선 하회'};
 function tech(t){ if(!t) return '<span class="tag na">n/a</span>'; const s=t.toLowerCase();
   return (s.startsWith("buy")||(s.includes("in position")&&!s.includes("no position"))) ? '<span class="tag buy">BUY</span>' : '<span class="tag sell">SELL</span>'; }
 function zcell(z){ if(z==null||isNaN(z)) return '<td class="dim">—</td>'; const a=Math.min(Math.abs(z)/2,1);
@@ -125,7 +132,7 @@ async function load(){
   const main=document.getElementById("main"); main.innerHTML='<div class="meta">Loading…</div>';
   let d; try { d = await fetch("/api/portfolio/data?market="+MKT).then(r=>r.json()); } catch(e){ main.innerHTML='<div class="err">'+e+'</div><div id="bf"></div>'; loadBF(); return; }
   if(d.error){ main.innerHTML='<div class="err">'+esc(d.error)+'</div><div id="bf"></div>'; loadBF(); return; }
-  const note='<div class="note">검증되지 않은 체크리스트 포트폴리오입니다(cmp-v2: 리비전 1/3 + 레짐 가중 5개 스타일 2/3, 3개월 평균 점수). 사전등록 기준(DSR)을 통과하지 못했고, 성과는 비용 차감 후·현지통화 기준(ALL은 USD)이며 시가 체결로 기록됩니다. 결정은 portfolio/decisions/ 파일로 체결 전에 커밋됩니다.</div>';
+  const note='<div class="note">검증되지 않은 체크리스트 포트폴리오입니다(cmp-v2.1: 리비전 1/3 + 레짐 가중 5개 스타일 2/3, 3개월 평균 점수, 빈자리는 순위대로만 채움. 기술 추세는 표시와 검토 경고 전용). 사전등록 기준(DSR)을 통과하지 못했고, 성과는 비용 차감 후·현지통화 기준(ALL은 USD)이며 시가 체결로 기록됩니다. 결정은 portfolio/decisions/ 파일로 체결 전에 커밋됩니다.</div>';
   if(MKT==="ALL"){
     const rows=Object.entries(d.markets||{}).map(([m,v])=>{const s=v.stats||{}; return `<tr><td class="l"><a href="?m=${m}" style="color:var(--accent)">${m}</a></td><td class="l dim">${esc(v.benchmark||"")}</td><td class="${cls(s.cum)}">${pct(s.cum,2)}</td><td>${pct(s.bench_cum,2)}</td><td class="${cls(s.excess_cum)}">${pct(s.excess_cum,2)}</td><td>${pct(s.te)}</td><td>${num(s.ir)}</td><td>${pct(s.mdd)}</td><td class="dim">${esc(v.last_session||"")}</td></tr>`}).join("");
     main.innerHTML = note + kpis((d.meta||{}).stats) + `<div class="card"><h2>USD 합산 <small>시장당 USD 100mn 동일 배분, 일간 환율 환산 (Yahoo KRW=X, TWD=X)</small></h2>${chart(d.nav)}</div>
@@ -135,30 +142,34 @@ async function load(){
   const m=d.meta||{}, s=m.stats||{}, cl=d.checklist||{};
   document.getElementById("asof").innerHTML = `점수 기준 ${esc(cl.asof||"—")} · 테크니컬 ${esc(cl.tech_asof||"—")} · 최근 세션 ${esc(m.last_session||"—")} · 갱신 ${esc(m.updated_at||"—")} UTC`;
   const extra=[["보유 종목",String((d.positions||[]).length),""],["누적 회전율",pct(m.turnover_total,0),""]];
-  const al=(m.alerts||[]).map(a=>`<tr><td class="l">${esc(a.ticker)}</td><td class="l">${a.kind==="exit-near"?'<span class="tag warn">편출 임박</span>':'<span class="tag sell">검토</span>'}</td><td class="l dim">${esc(a.detail)}</td></tr>`).join("") || '<tr><td class="l dim" colspan="3">경고 없음</td></tr>';
+  const al=(m.alerts||[]).map(a=>`<tr><td class="l">${esc(a.ticker)}</td><td class="l">${a.kind==="exit-near"?'<span class="tag warn">편출 임박</span>':'<span class="tag sell">검토</span>'}</td><td class="l dim">${esc(a.detail)}${a.since?' · '+esc(a.since)+'부터':''}</td></tr>`).join("") || '<tr><td class="l dim" colspan="3">경고 없음</td></tr>';
+  const wl=(d.warnings||[]).map(w=>`<tr><td class="l">${esc(w.onset_date)}</td><td class="l">${esc(w.ticker)}</td><td class="l">${esc(WKL[w.kind]||w.kind)}</td><td class="${cls(w.ret63)}">${pct(w.ret63)}</td><td class="neg">${pct(w.worst63)}</td><td>${pct(w.bench63)}</td><td class="l dim">${esc(w.followed||"")}</td></tr>`).join("")
+    || '<tr><td class="l dim" colspan="7">아직 기록 없음</td></tr>';
   const ex=m.exposure||{}; const expo=[...FACT,"F","S"].map(f=>{const v=ex[f]; const w=Math.min(Math.abs(v||0)/1.5,1)*80;
     return `<tr><td class="l">${FLAB[f]}</td><td>${num(v)}</td><td class="l"><span class="bar"><i style="left:${v>=0?80:80-w}px;width:${w}px;background:${v>=0?'var(--pos)':'var(--neg)'}"></i></span></td></tr>`}).join("");
   const sec=(m.sectors||[]).filter(x=>x.port>0||x.universe_ew>0.02).sort((a,b)=>b.port-a.port).map(x=>`<tr><td class="l">${esc(x.sector)}</td><td>${pct(x.port,0)}</td><td class="dim">${pct(x.universe_ew,0)}</td><td class="${cls(x.port-x.universe_ew)}">${pct(x.port-x.universe_ew,0)}</td></tr>`).join("");
   const pos=(d.positions||[]).map(p=>{const r=p.score||{}; return `<tr><td class="l">${esc(p.ticker)}</td><td class="l">${esc((r.name||"").slice(0,26))}</td><td class="l dim">${esc(r.sector||"")}</td>
     <td data-v="${p.weight}">${pct(p.weight)}</td><td class="dim">${esc(p.entry_date||"")}</td><td>${px(p.entry_px_raw)}</td><td>${px(p.last_close_raw)}</td><td data-v="${p.ret_since_entry}" class="${cls(p.ret_since_entry)}">${pct(p.ret_since_entry)}</td>
-    <td data-v="${r.rank??999}">${r.rank??"—"}</td><td>${num(r.F_pct,0)}</td><td>${num(r.S_pct,0)}</td><td>${tech(r.tech)}</td>${FACT.map(f=>zcell(r[f])).join("")}</tr>`}).join("")
+    <td data-v="${r.rank??999}">${r.rank??"—"}</td><td>${num(r.F_pct,0)}</td><td>${num(r.S_pct,0)}</td><td>${trend(p.trend)}</td>${FACT.map(f=>zcell(r[f])).join("")}</tr>`}).join("")
     || '<tr><td class="l dim" colspan="20">아직 체결 전입니다.</td></tr>';
   const held=new Set((d.positions||[]).map(p=>p.ticker));
   const top=(cl.top||[]).map(r=>`<tr class="${held.has(r.ticker)?'held':''}"><td data-v="${r.rank}">${r.rank}</td><td class="l">${esc(r.ticker)}</td><td class="l">${esc((r.name||"").slice(0,26))}</td><td class="l dim">${esc(r.sector||"")}</td>
-    <td>${num(r.score)}</td><td>${num(r.F_pct,0)}</td><td>${num(r.S_pct,0)}</td><td>${tech(r.tech)}</td>${FACT.map(f=>zcell(r[f])).join("")}<td class="l">${held.has(r.ticker)?'보유':(r.rank<=20?'<span class="dim">후보</span>':'')}</td></tr>`).join("");
+    <td>${num(r.score)}</td><td>${num(r.F_pct,0)}</td><td>${num(r.S_pct,0)}</td><td>${trend(r.trend)}</td>${FACT.map(f=>zcell(r[f])).join("")}<td class="l">${held.has(r.ticker)?'보유':(r.rank<=20?'<span class="dim">후보</span>':'')}</td></tr>`).join("");
   const fills=(d.fills||[]).map(f=>`<tr><td class="l">${esc(f.date)}</td><td class="l"><span class="tag ${f.side==="BUY"||f.side==="ADD"?'buy':'sell'}">${esc(f.side)}</span></td><td class="l">${esc(f.ticker)}</td><td class="l">${esc((f.name||"").slice(0,24))}</td><td>${px(f.px_raw)}</td><td>${pct(f.value_frac)}</td><td class="dim">${(f.cost_frac*1e4).toFixed(1)}bp</td><td class="l dim">${esc(f.reason)}</td><td class="l dim">${esc(f.decision_id)}</td></tr>`).join("")
     || '<tr><td class="l dim" colspan="9">체결 기록 없음</td></tr>';
   const decs=(d.decisions||[]).map(x=>`<tr><td class="l">${esc(x.decision_id)}</td><td class="l">${esc(x.kind)}</td><td>${esc(x.asof)}</td><td>${esc(x.tech_asof||"")}</td><td>${esc(x.effective_session||"")}</td></tr>`).join("");
   main.innerHTML = note + '<div id="bf"></div><div class="card"><h2>실전 (2026-12-07 체결부터)</h2></div>' + kpis(s, extra) +
    `<div class="grid2"><div class="card"><h2>NAV vs 벤치마크 <small>${esc(m.benchmark||"")} · 시작 = 100 (첫 세션 시가)</small></h2>${chart(d.nav)}</div>
-    <div><div class="card"><h2>경고 <small>순위 25위 밖 = 편출 임박 · SELL = 검토</small></h2><table><tbody>${al}</tbody></table></div>
+    <div><div class="card"><h2>경고 <small>순위 25위 밖 = 편출 임박 · 120일선 하회 또는 20/120 역배열 = 검토 (매도 신호 아님)</small></h2><table><tbody>${al}</tbody></table>
+      <div class="note" style="margin-top:6px">검토 경고는 앞으로의 하락을 예측하지 못했습니다. 2010-26 검증(미국)에서 경고 직후 63거래일 안에 10% 넘게 더 빠진 비율은 32~33%로, 아무 날이나 고른 경우(31%)와 같았습니다. 경고 때 팔면 낙폭은 줄었지만 연수익이 크게 줄었습니다(미국 2023-26: 연 2.7~6.8%, 동일가중 14.6%).</div></div>
     <div class="card"><h2>팩터 노출 <small>보유 평균 z − 유니버스(0)</small></h2><table><tbody>${expo}</tbody></table></div></div></div>
-   <div class="card"><h2>보유 종목 <small>가격은 현지통화 원가격, 수익률은 배당 포함</small></h2><table id="tp"><thead><tr><th class="l">티커</th><th class="l">종목</th><th class="l">섹터</th><th>비중</th><th>편입일</th><th>편입가</th><th>현재가</th><th>수익률</th><th>순위</th><th>F%</th><th>S%</th><th>테크</th>${FACT.map(f=>`<th>${FLAB[f]}</th>`).join("")}</tr></thead><tbody>${pos}</tbody></table></div>
-   <div class="grid2"><div class="card"><h2>체크리스트 상위 40 <small>${esc(cl.decision_id||"")} (${esc(cl.kind||"")}) · 보유 = 파란 행</small></h2><table id="tc"><thead><tr><th>순위</th><th class="l">티커</th><th class="l">종목</th><th class="l">섹터</th><th>종합</th><th>F%</th><th>S%</th><th>테크</th>${FACT.map(f=>`<th>${FLAB[f]}</th>`).join("")}<th class="l"></th></tr></thead><tbody>${top}</tbody></table></div>
+   <div class="card"><h2>보유 종목 <small>가격은 현지통화 원가격, 수익률은 배당 포함</small></h2><table id="tp"><thead><tr><th class="l">티커</th><th class="l">종목</th><th class="l">섹터</th><th>비중</th><th>편입일</th><th>편입가</th><th>현재가</th><th>수익률</th><th>순위</th><th>F%</th><th>S%</th><th>추세</th>${FACT.map(f=>`<th>${FLAB[f]}</th>`).join("")}</tr></thead><tbody>${pos}</tbody></table></div>
+   <div class="grid2"><div class="card"><h2>체크리스트 상위 40 <small>${esc(cl.decision_id||"")} (${esc(cl.kind||"")}) · 보유 = 파란 행</small></h2><table id="tc"><thead><tr><th>순위</th><th class="l">티커</th><th class="l">종목</th><th class="l">섹터</th><th>종합</th><th>F%</th><th>S%</th><th>추세</th>${FACT.map(f=>`<th>${FLAB[f]}</th>`).join("")}<th class="l"></th></tr></thead><tbody>${top}</tbody></table></div>
     <div class="card"><h2>섹터 비중 <small>포트 vs 유니버스 동일가중</small></h2><table><thead><tr><th class="l">섹터</th><th>포트</th><th>유니버스</th><th>차이</th></tr></thead><tbody>${sec}</tbody></table></div></div>
    <div class="card"><h2>편입·편출 기록</h2><table id="tf"><thead><tr><th class="l">체결일</th><th class="l">구분</th><th class="l">티커</th><th class="l">종목</th><th>체결가(시가)</th><th>비중</th><th>비용(NAV)</th><th class="l">사유</th><th class="l">결정</th></tr></thead><tbody>${fills}</tbody></table></div>
+   <div class="card"><h2>검토 경고 기록 <small>보유 종목 · 63거래일 뒤 결과는 그때 채워짐 · 벤치마크 = ${esc(m.benchmark||"")}</small></h2><table id="tw"><thead><tr><th class="l">경고일</th><th class="l">티커</th><th class="l">종류</th><th>63일 수익률</th><th>63일 최대 하락</th><th>벤치마크 63일</th><th class="l">따름/무시</th></tr></thead><tbody>${wl}</tbody></table></div>
    <div class="card"><h2>결정 기록 <small>portfolio/decisions/*.json</small></h2><table><thead><tr><th class="l">결정</th><th class="l">종류</th><th>점수 기준</th><th>테크 기준</th><th>체결 세션</th></tr></thead><tbody>${decs}</tbody></table></div>`;
-  ["tp","tc","tf"].forEach(sortable);
+  ["tp","tc","tf","tw"].forEach(sortable);
   loadBF();
 }
 
