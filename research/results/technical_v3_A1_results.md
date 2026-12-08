@@ -45,3 +45,11 @@ TEST excess (CI): always-on +1.5% (-3.8, +12.1); E1_lit (Expansion only) -0.6% (
 E1_pmi (Slowdown only) -1.3% (-2.1, 0.0), on 2%; E1_rate (rising only) -2.9% (-4.2, +2.0), on 21%. DSR <= 0.001.
 Regime/technical relation flips sign between periods (rate falling: TRAIN worst, TEST best).
 Current regime (week of 2026-11-27): PMI Expansion, rate rising.
+
+## F1 (US momentum-indicator search, 9 indicators, Yahoo) — 2026-12-08
+**Below bar: adopt nothing.** Cumulative trials 186; owner-requested search after five below-bar runs (post_test).
+TRAIN excess: roc63 +0.5%, accel +0.3%, resid_mom 0.0%, voladj_mom 0.0%, tsi -1.1%, rsi14 -1.9%, adx14 -2.0%,
+stoch14 -2.5%, macd_hist -3.1% (short oscillators: high turnover, costs). VAL: only macd_hist positive (+1.6%).
+Chosen roc63: TRAIN +0.5% | VAL -2.7% | TEST -2.0% (CI -7.2, +4.1), below 96% of random books.
+Absolute hit ratio up to 61% (voladj / resid) but excess 0%: wins follow the market; trades beating equal-weight
+members 32-45% for all nine.
