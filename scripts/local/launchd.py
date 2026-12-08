@@ -38,6 +38,8 @@ JOBS = {
     "kr": (["run_market.sh", "KR"], [(MON_FRI, 8, 20), (MON_FRI, 10, 50), (MON_FRI, 13, 20)]),
     # cmp-book.yml: 09:23 and 23:47 UTC; one more after the late US bars.
     "cmp": (["run_cmp.sh"], [(MON_FRI, 9, 53), (MON_FRI, 13, 53), (TUE_SAT, 1, 7), (TUE_SAT, 4, 37)]),
+    # Hourly book backup at :20 UTC-minute (replaces com.signalpro.model-portfolio).
+    "book": (["run_book.sh"], [(list(range(7)), h, 20) for h in range(24)]),
     # freshness-check.yml: every 6 h.
     "freshness": (["run_freshness.sh"], [(list(range(7)), h, 17) for h in (0, 6, 12, 18)]),
 }
