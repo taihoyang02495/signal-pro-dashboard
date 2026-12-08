@@ -107,16 +107,16 @@ def test_silence_is_the_alert():
     _setup()
     # a fixed Thursday midday: the last US run due was Wednesday 21:00 UTC
     now = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
-    _beat("xsection", "US", now - timedelta(hours=40), rows=0)      # Tuesday 20:00
+    _beat("flip_book", "US", now - timedelta(hours=40), rows=0)     # Tuesday 20:00
     _beat("collect", "US", now - timedelta(hours=14), rows=249)     # Wednesday's run
 
     # Keyed by (step, market): "collect" is also expected in KR and TW, which
     # this fixture never heartbeats, so they are legitimately reported missing.
     stale = {(s["step"], s["market"]): s for s in A.stale_steps(now)}
-    assert ("xsection", "US") in stale, "a step that missed Wednesday's run must be stale"
-    assert stale[("xsection", "US")]["missing"] is False, "it ran once; it is stale, not missing"
+    assert ("flip_book", "US") in stale, "a step that missed Wednesday's run must be stale"
+    assert stale[("flip_book", "US")]["missing"] is False, "it ran once; it is stale, not missing"
     assert ("collect", "US") not in stale, "a step that just ran must not be stale"
-    assert stale[("xsection", "US")]["rows"] == 0, \
+    assert stale[("flip_book", "US")]["rows"] == 0, \
         "the alert must carry that it wrote nothing, which is the daily_bars fault"
     print("  ok    a step silent past its window is stale, even having written 0 rows")
 
@@ -192,8 +192,8 @@ def test_a_step_that_never_ran_is_reported():
     A.heartbeat("freshness", "-", rows=0)
 
     missing = {(s["step"], s["market"]) for s in A.stale_steps() if s["missing"]}
-    assert ("xsection", "US") in missing, "a configured step with no heartbeat must be reported"
-    assert ("kr_altdata", "KR") in missing, "same for a step that only runs in one market"
+    assert ("flip_book", "US") in missing, "a configured step with no heartbeat must be reported"
+    assert ("flip_book", "KR") in missing, "same for another configured step and market"
     assert ("collect", "US") not in missing, "a step that just ran is not missing"
     print("  ok    a configured step that has NEVER run is reported, not skipped")
 

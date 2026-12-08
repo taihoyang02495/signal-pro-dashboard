@@ -1,0 +1,116 @@
+"""
+signaldb_api.py — read side of the Signals DB change page (phase 1). Display only.
+
+  timeline(q, market, days, scope)   merged change feed (phase 1: technical transitions)
+  detail(q, ticker)                  one ticker: chart, durations, hits (BH-labelled), P&L,
+                                     recent transitions, flows, news
+
+`q(sql, args) -> list[dict]` is injected so this module is testable without Turso.
+Written by scripts/signaldb_daily.py (signaldb_stats / _flows / _news, trend_events).
+"""
+from __future__ import annotations
+
+import json
+
+from lib.trend_state import STATES
+
+MARKETS = ("US", "KR", "TW")
+DAYS = (1, 5, 20)
+
+
+def _load(s):
+    try:
+        return json.loads(s) if s else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _markets(market):
+    m = (market or "ALL").upper()
+    return MARKETS if m == "ALL" else ((m,) if m in MARKETS else ())
+
+
+def _pct_rank(x, lengths):
+    if x is None or not lengths:
+        return None
+    return round(100 * sum(1 for v in lengths if v <= x) / len(lengths))
+
+
+def timeline(q, market="ALL", days=5, scope="default"):
+    days = days if days in DAYS else 5
+    out, breadth, asof = [], {k: {"n": 0, "prev": 0} for k in STATES}, {}
+    for m in _markets(market):
+        sess = [r["date"] for r in q("SELECT DISTINCT date FROM daily_snapshots WHERE market=? "
+                                     "ORDER BY date DESC LIMIT ?", [m, max(days, 6)])]
+        if not sess:
+            continue
+        asof[m] = sess[0]
+        since = sess[min(days, len(sess)) - 1]
+        stats = {r["ticker"]: r for r in q("SELECT ticker, tag, payload FROM signaldb_stats WHERE market=?", [m])}
+        info = {t: _load(r["payload"]) or {} for t, r in stats.items()}
+        flows = {r["ticker"]: _load(r["payload"]) for r in q("SELECT ticker, payload FROM signaldb_flows WHERE market=?", [m])}
+        news = {r["ticker"]: _load(r["payload"]) for r in q("SELECT ticker, payload FROM signaldb_news WHERE market=?", [m])}
+        names = {r["ticker"]: r["company_name"] for r in q(
+            "SELECT ticker, company_name FROM daily_snapshots WHERE market=? AND date=?", [m, sess[0]])}
+        ev = q("SELECT * FROM trend_events WHERE market=? AND date>=? ORDER BY date DESC", [m, since])
+        for e in ev:
+            t = e["ticker"]
+            in_scope = t in stats
+            if scope != "all" and not in_scope:
+                continue
+            p = info.get(t, {})
+            d = ((p.get("durations") or {}).get("by_state") or {}).get(e["from_state"]) or {}
+            nw = (news.get(t) or [])[:1]
+            out.append({
+                "kind": "tech", "market": m, "date": e["date"], "ticker": t,
+                "name": p.get("name") or names.get(t), "tag": stats[t]["tag"] if in_scope else "범위 밖",
+                "held": in_scope and str(stats[t]["tag"]).startswith("CMP 보유"),
+                "from_state": e["from_state"], "to_state": e["to_state"],
+                "from_label": STATES.get(e["from_state"]), "to_label": STATES.get(e["to_state"]),
+                "why": e["why"], "prev_sessions": e["prev_sessions"], "source": e["source"],
+                "prev_median": d.get("km_median"), "prev_pct": _pct_rank(e["prev_sessions"], d.get("lengths")),
+                "flows": flows.get(t), "news": nw,
+            })
+        # breadth over the default scope: state counts now vs `days` sessions ago
+        if stats:
+            ph = ",".join("?" * len(stats))
+            for col, dt in (("n", sess[0]), ("prev", since)):
+                for r in q(f"SELECT state FROM trend_states WHERE market=? AND date=? AND ticker IN ({ph})",
+                           [m, dt, *stats]):
+                    if r["state"] in breadth:
+                        breadth[r["state"]][col] += 1
+    out.sort(key=lambda r: (r["date"], r["held"]), reverse=True)
+    return {"rows": out, "asof": asof, "days": days, "scope": scope,
+            "breadth": {k: dict(v, label=STATES[k]) for k, v in breadth.items()},
+            "fund_style": "2단계 (12/12 첫 주간 체크리스트 이후)"}
+
+
+def detail(q, ticker):
+    st = q("SELECT market, tag, asof, payload FROM signaldb_stats WHERE ticker=?", [ticker])
+    tr = q("SELECT * FROM trend_states WHERE ticker=? ORDER BY date DESC LIMIT 1", [ticker])
+    if not st and not tr:
+        return None
+    market = (st[0]["market"] if st else tr[0]["market"])
+    p = _load(st[0]["payload"]) if st else None
+    if p:
+        cells = p.get("hits") or {}
+        for k, h in cells.items():
+            if not h.get("n"):
+                h["verdict"] = "표본 없음"
+            elif h.get("bh_reject"):
+                h["verdict"] = "기준률보다 높음" if (h["rate"] or 0) > (h["base"] or 0) else "기준률보다 낮음"
+            else:
+                h["verdict"] = "기준률과 구분 불가"
+    fl = q("SELECT payload FROM signaldb_flows WHERE ticker=?", [ticker])
+    nw = q("SELECT payload FROM signaldb_news WHERE ticker=?", [ticker])
+    ev = q("SELECT * FROM trend_events WHERE ticker=? ORDER BY date DESC LIMIT 12", [ticker])
+    for e in ev:
+        e["from_label"], e["to_label"] = STATES.get(e["from_state"]), STATES.get(e["to_state"])
+    trend = tr[0] if tr else None
+    if trend:
+        trend["label"] = STATES.get(trend.get("state"))
+    return {"ticker": ticker, "market": market, "tag": st[0]["tag"] if st else "범위 밖 (통계 없음)",
+            "name": (p or {}).get("name"), "stats": p, "trend": trend, "events": ev,
+            "flows": _load(fl[0]["payload"]) if fl else None, "news": _load(nw[0]["payload"]) if nw else [],
+            "fund_style": "2단계 (12/12 첫 주간 체크리스트 이후)",
+            "caveat": "below bar · 기술 누적 시행 216회 · DSR ≈ 0 · 상태는 예측 신호가 아닌 위치 표시 (G1)"}

@@ -170,6 +170,8 @@ jobs:
           python tests/test_cmp_v2.py
           python tests/test_cmp_weekly.py
           python tests/test_site_auth.py
+          python tests/test_signaldb.py
+          python tests/test_signaldb_api.py
           # The guard that notices a stored row about to be replaced (collect_signals
           # calls it before every write); its test existed but ran in no workflow.
           python tests/test_rewrite_guard.py
