@@ -11,6 +11,8 @@ Runs in collect-{us,kr,tw}.yml after the session is stored (failure-isolated the
   4. flows, lagged one session: KR Naver mobile API (TY's choice; robots.txt disallows),
      TW TWSE T86 (stored per day in tw_t86) -> signaldb_flows
   5. Yahoo news, 3 headlines per scope name -> signaldb_news
+  6. phase 2: fundamental/style change rows from the stored CMP checklists
+     (scripts/signaldb_fs_store.py -> fund_scores, fund_events, signaldb_fs_meta)
 
   python scripts/signaldb_daily.py --market KR [--skip-flows] [--skip-news] [--dry-run]
 """
@@ -25,11 +27,13 @@ from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "flows"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pandas as pd  # noqa: E402
 
 from lib.signaldb_inputs import kr_flow_summary, live_events, parse_news, scope, tw_flow_summary  # noqa: E402
 from lib.signaldb_stats import LIVE_START, ORDER, bh, compute  # noqa: E402
+import signaldb_fs_store as FSS  # noqa: E402
 
 BENCH = {"US": "SPY", "KR": "069500.KS", "TW": "0050.TW"}
 Q = 0.10
@@ -225,8 +229,12 @@ def main():
     t0 = time.time()
     if not a.dry_run:
         from lib.turso_db import execute_batch
-        execute_batch([(s, None) for s in DDL])
+        execute_batch([(s, None) for s in DDL + FSS.DDL])
     ref = step_live_events(m, a.dry_run) or date.today().isoformat()
+    try:
+        FSS.live_step(m, rows, batch, a.dry_run)
+    except Exception as e:  # noqa: BLE001 — phase 2 must never stop the phase 1 steps
+        print(f"fund/style failed: {e}")
     sc, names = get_scope(m)
     print(f"{m}: scope {len(sc)} names, ref session {ref}")
     if not sc:

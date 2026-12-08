@@ -1,9 +1,10 @@
 """
 signaldb_api.py — read side of the Signals DB change page (phase 1). Display only.
 
-  timeline(q, market, days, scope)   merged change feed (phase 1: technical transitions)
+  timeline(q, market, days, scope)   merged change feed: technical transitions (phase 1) and
+                                     fundamental/style/rank/regime changes (phase 2)
   detail(q, ticker)                  one ticker: chart, durations, hits (BH-labelled), P&L,
-                                     recent transitions, flows, news
+                                     recent transitions, flows, news, fund/style history
 
 `q(sql, args) -> list[dict]` is injected so this module is testable without Turso.
 Written by scripts/signaldb_daily.py (signaldb_stats / _flows / _news, trend_events).
@@ -12,7 +13,12 @@ from __future__ import annotations
 
 import json
 
+from lib.signaldb_fs import contributions
 from lib.trend_state import STATES
+
+FS_NOTE = ("펀더멘털·스타일 행: 주간 CMP 체크리스트 비교 (토요일 날짜). 기준값은 사전등록 연구 "
+           "(research/results/signaldb_fs_prereg.md); 연구 전에는 순위권·레짐 행만 표시. "
+           "점수 자체가 below bar (3층 TEST 기준 미달).")
 
 MARKETS = ("US", "KR", "TW")
 DAYS = (1, 5, 20)
@@ -79,10 +85,27 @@ def timeline(q, market="ALL", days=5, scope="default"):
                            [m, dt, *stats]):
                     if r["state"] in breadth:
                         breadth[r["state"]][col] += 1
+        # phase 2: weekly fund/style rows; window at least 5 sessions so a weekly batch stays visible
+        since_f = sess[min(max(days, 5), len(sess)) - 1]
+        for e in q("SELECT * FROM fund_events WHERE market=? AND date>=? ORDER BY date DESC", [m, since_f]):
+            t = e["ticker"]
+            in_scope = t in stats
+            if t != "_MKT" and scope != "all" and not in_scope:
+                continue
+            p = info.get(t, {})
+            out.append({
+                "kind": e["kind"], "market": m, "date": e["date"], "ticker": t,
+                "name": "시장" if t == "_MKT" else (p.get("name") or names.get(t)),
+                "tag": "레짐" if t == "_MKT" else (stats[t]["tag"] if in_scope else "범위 밖"),
+                "held": in_scope and str(stats[t]["tag"]).startswith("CMP 보유"),
+                "type": e["type"], "label": e["label"], "from_val": e["from_val"], "to_val": e["to_val"],
+                "delta": e["delta"], "direction": e["direction"], "why": e["why"], "verdict": e["verdict"],
+                "source": e["source"], "rank": e["rank"], "flows": flows.get(t), "news": (news.get(t) or [])[:1],
+            })
     out.sort(key=lambda r: (r["date"], r["held"]), reverse=True)
     return {"rows": out, "asof": asof, "days": days, "scope": scope,
             "breadth": {k: dict(v, label=STATES[k]) for k, v in breadth.items()},
-            "fund_style": "2단계 (12/12 첫 주간 체크리스트 이후)"}
+            "fund_style": FS_NOTE}
 
 
 def detail(q, ticker):
@@ -112,5 +135,20 @@ def detail(q, ticker):
     return {"ticker": ticker, "market": market, "tag": st[0]["tag"] if st else "범위 밖 (통계 없음)",
             "name": (p or {}).get("name"), "stats": p, "trend": trend, "events": ev,
             "flows": _load(fl[0]["payload"]) if fl else None, "news": _load(nw[0]["payload"]) if nw else [],
-            "fund_style": "2단계 (12/12 첫 주간 체크리스트 이후)",
+            "fund_style": fund_block(q, ticker, market),
             "caveat": "below bar · 기술 누적 시행 216회 · DSR ≈ 0 · 상태는 예측 신호가 아닌 위치 표시 (G1)"}
+
+
+def fund_block(q, ticker, market):
+    """Fund/style history for the detail panel: rank path, factor z heatmap rows,
+    contributions of the latest week, recent fund/style change rows, thresholds used."""
+    hist = q("SELECT * FROM fund_scores WHERE ticker=? ORDER BY date DESC LIMIT 260", [ticker])
+    hist = list(reversed(hist))
+    ev = q("SELECT * FROM fund_events WHERE ticker=? ORDER BY date DESC LIMIT 12", [ticker])
+    meta = q("SELECT thresholds, regime, regime_date FROM signaldb_fs_meta WHERE market=?", [market])
+    thr = _load(meta[0]["thresholds"]) if meta else None
+    regime = _load(meta[0]["regime"]) if meta else None
+    last = hist[-1] if hist else None
+    return {"history": hist, "events": ev, "thresholds": thr or {}, "regime": regime,
+            "contrib": contributions(last, (regime or {}).get("weights")) if last else [],
+            "asof": last["date"] if last else None, "note": FS_NOTE}
