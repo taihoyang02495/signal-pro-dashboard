@@ -135,3 +135,35 @@ def parse_news(items: list, limit: int = 3) -> list[dict]:
         out.append({"title": str(title)[:300], "publisher": pub, "date": (when or "")[:10], "link": link})
     out.sort(key=lambda x: x["date"] or "", reverse=True)
     return out[:limit]
+
+
+RSS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline?s={t}&region=US&lang=en-US"
+
+
+def parse_rss(xml_text: str, limit: int = 3) -> list[dict]:
+    """Yahoo Finance headline RSS -> same shape as parse_news. Fallback for when the
+    yfinance news endpoint answers with Yahoo's 'Will be right back' page (seen from GitHub
+    runners 2026-12-08: 0/50 names in every market). Malformed XML -> []."""
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    items = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        if not title:
+            continue
+        link = (it.findtext("link") or "").strip() or None
+        if link and not link.startswith(("https://", "http://")):
+            link = None
+        when = ""
+        try:
+            when = parsedate_to_datetime(it.findtext("pubDate") or "").astimezone(timezone.utc).date().isoformat()
+        except (TypeError, ValueError):
+            pass
+        items.append({"title": title[:300], "publisher": (it.findtext("source") or "Yahoo Finance").strip(),
+                      "date": when, "link": link})
+    items.sort(key=lambda x: x["date"] or "", reverse=True)
+    return items[:limit]

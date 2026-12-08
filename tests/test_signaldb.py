@@ -148,6 +148,19 @@ def test_parse_news_both_layouts():
     assert out[1]["link"] is None and out[1]["date"]
 
 
+def test_parse_rss():
+    from lib.signaldb_inputs import parse_rss
+    xml = """<?xml version="1.0"?><rss><channel>
+      <item><title>Old</title><link>https://x/1</link><pubDate>Mon, 01 Dec 2026 10:00:00 +0000</pubDate></item>
+      <item><title>New</title><link>javascript:alert(1)</link><pubDate>Tue, 08 Dec 2026 23:00:00 -0500</pubDate></item>
+      <item><title></title><link>https://x/3</link></item>
+      <item><title>No date</title><link>https://x/4</link></item></channel></rss>"""
+    got = parse_rss(xml, 3)
+    assert [g["title"] for g in got] == ["New", "Old", "No date"], got
+    assert got[0]["date"] == "2026-12-09" and got[0]["link"] is None, "UTC date; non-http link dropped"
+    assert parse_rss("<html>Will be right back", 3) == []
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
