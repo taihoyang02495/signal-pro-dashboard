@@ -87,8 +87,23 @@ def portfolio_data():
             preview = {"decision_id": cl["decision_id"], "kind": cl["kind"], "asof": cl["asof"],
                        "tech_asof": cl["tech_asof"], "top": top,
                        "held_outside_top": [by_t[t] for t in held if t in by_t and (by_t[t].get("rank") or 999) > 40]}
+        # v3 trend display (display only) for held and top-40 names, and the review-warning log
+        try:
+            from lib.turso_db import query_trend_states
+            tr = query_trend_states(None, m)
+            for p in pos:
+                p["trend"] = tr.get(p["ticker"])
+            for r in (preview or {}).get("top", []):
+                r["trend"] = tr.get(r["ticker"])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            warns = _rows("SELECT ticker, onset_date, kind, state, ret63, worst63, bench63, followed, note "
+                          "FROM cmp_warnings WHERE market=? ORDER BY onset_date DESC LIMIT 200", [m])
+        except Exception:  # noqa: BLE001  (table appears on the first cmp-book run after deploy)
+            warns = []
         return jsonify({"market": m, "nav": nav, "meta": meta, "positions": pos, "fills": fills,
-                        "decisions": decs, "checklist": preview})
+                        "decisions": decs, "checklist": preview, "warnings": warns})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": str(e)}), 500
 

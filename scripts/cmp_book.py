@@ -18,6 +18,9 @@ Tables (all cmp_*, separate from the Phase 1 flip book's mp_*):
   cmp_positions  market, ticker, weight, units, entry_date, entry_px_raw, last_close_raw, ret_since_entry
   cmp_checklist  market, decision_id, kind, asof, tech_asof, effective_session, payload (JSON)
   cmp_meta       market, key, value (JSON): stats, exposures, sectors, notes, updated_at
+  cmp_warnings   market, ticker, onset_date, kind, ...: the '검토' (review) warning log for
+                 held names (v3 trend display, lib/trend_state.py); never an order. The
+                 63-session outcome is filled in once it exists; 'followed' is TY's memo.
 """
 from __future__ import annotations
 
@@ -39,6 +42,12 @@ from lib.collect_session import closed_session, sessions_between  # noqa: E402
 DEC_DIR = os.path.join(REPO, "portfolio", "decisions")
 FACTORS = ["growth", "quality", "revision", "value", "momentum", "lowvol"]          # cmp-v2
 TRADING_KINDS = ("inception", "rebalance")
+# Review warning scope (TY 2026-12-08, card option B): a warning when EITHER the close falls
+# below SMA120 or SMA20 falls below SMA120. Expect ~6 + 1.6 onsets per name-year (G1 TEST), most
+# of them whipsaws; display and log only, never an order.
+REVIEW_KINDS = ("align_down", "below120")
+OUTCOME_SESSIONS = 63
+REVIEW_TEXT = {"align_down": "추세 약화 검토: 20/120 역배열", "below120": "추세 약화 검토: 120일선 하회"}
 
 
 def load_decisions() -> list[dict]:
@@ -80,6 +89,10 @@ def ensure_tables(ex) -> None:
           asof TEXT, tech_asof TEXT, effective_session TEXT, payload TEXT, UNIQUE(market, decision_id))""")
     ex("""CREATE TABLE IF NOT EXISTS cmp_meta (market TEXT NOT NULL, key TEXT NOT NULL, value TEXT,
           UNIQUE(market, key))""")
+    ex("""CREATE TABLE IF NOT EXISTS cmp_warnings (market TEXT NOT NULL, ticker TEXT NOT NULL,
+          onset_date TEXT NOT NULL, kind TEXT NOT NULL, state TEXT, close_adj REAL, logged_at TEXT,
+          ret63 REAL, worst63 REAL, bench63 REAL, followed TEXT, note TEXT,
+          UNIQUE(market, ticker, onset_date, kind))""")
 
 
 def _clean(x):
@@ -97,7 +110,39 @@ def _deep(v):
     return _clean(v)
 
 
-def build_market(m: str, decs: list[dict], today: str | None = None) -> dict:
+def review_warnings(held: set, trend: dict) -> list[dict]:
+    """Current review warnings for held names from trend_states rows ({ticker: row})."""
+    out = []
+    for t in sorted(held):
+        r = trend.get(t)
+        if not r:
+            continue
+        if "align_down" in REVIEW_KINDS and r.get("align") == "down":
+            out.append({"ticker": t, "kind": "align_down", "onset_date": r.get("align_since"),
+                        "state": r.get("state"), "detail": REVIEW_TEXT["align_down"]})
+        if "below120" in REVIEW_KINDS and r.get("above120") == 0:
+            out.append({"ticker": t, "kind": "below120", "onset_date": r.get("above120_since"),
+                        "state": r.get("state"), "detail": REVIEW_TEXT["below120"]})
+    return out
+
+
+def warning_outcome(w: dict, ac: dict, bench: str, sessions: list[str]) -> dict | None:
+    """63-session outcome of a warning from the onset close (adjusted): return, worst drop, benchmark return."""
+    d0 = w["onset_date"]
+    path = [d for d in sessions if d >= d0]
+    if len(path) <= OUTCOME_SESSIONS:
+        return None
+    win = path[:OUTCOME_SESSIONS + 1]
+    px = [ac.get(w["ticker"], {}).get(d) for d in win]
+    bx = [ac.get(bench, {}).get(d) for d in win]
+    if px[0] is None or px[-1] is None:
+        return None
+    lo = min(p for p in px if p is not None)
+    return {"ret63": px[-1] / px[0] - 1, "worst63": lo / px[0] - 1,
+            "bench63": (bx[-1] / bx[0] - 1) if bx[0] and bx[-1] else None}
+
+
+def build_market(m: str, decs: list[dict], today: str | None = None, trend: dict | None = None) -> dict:
     trading = [d for d in decs if d.get("kind") in TRADING_KINDS]
     if not trading:
         return {}
@@ -156,9 +201,17 @@ def build_market(m: str, decs: list[dict], today: str | None = None) -> dict:
     for r in hold_rows:
         if r.get("rank") is None or r["rank"] > 25:
             alerts.append({"ticker": r["ticker"], "kind": "exit-near", "detail": f"rank {r.get('rank')}"})
-        if r.get("tech") and not B.is_buy(r["tech"]):
-            alerts.append({"ticker": r["ticker"], "kind": "review", "detail": "technical SELL state"})
+
+    # v3: review warnings come from the trend display (SMA20/120), not the old engine's SELL state
+    warns = review_warnings(held, trend or {})
+    for w in warns:
+        alerts.append({"ticker": w["ticker"], "kind": "review", "detail": w["detail"],
+                       "since": w["onset_date"], "state": w["state"]})
+    for w in warns:
+        w["close_adj"] = ac.get(w["ticker"], {}).get(w["onset_date"])
+        w["outcome"] = warning_outcome(w, ac, bt, sess)
     return {"nav": nav, "fills": fills, "positions": pos, "checklists": decs, "stats": st, "turnover_total": to,
+            "warnings": warns, "trend": {t: (trend or {}).get(t) for t in held},
             "exposure": expo, "sectors": sec, "alerts": alerts, "notes": res.notes,
             "pending": res.pending, "last_session": last, "benchmark": B.BENCHMARK_NAME[m]}
 
@@ -189,6 +242,22 @@ def publish(m: str, out: dict, ex, batch) -> None:
             "sectors": out["sectors"], "alerts": out["alerts"], "notes": out["notes"][-50:],
             "pending": out["pending"], "last_session": out["last_session"], "benchmark": out["benchmark"],
             "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+    meta["trend"] = {t: ({k: r.get(k) for k in ("state", "state_sessions", "align", "align_since", "above120",
+                                                  "dist120", "gap20_120", "mom12_1", "date")} if r else None)
+                     for t, r in (out.get("trend") or {}).items()}
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    for w in out.get("warnings") or []:
+        if not w.get("onset_date"):
+            continue
+        stmts.append(("INSERT OR IGNORE INTO cmp_warnings (market, ticker, onset_date, kind, state, close_adj, logged_at) "
+                      "VALUES (?,?,?,?,?,?,?)", [m, w["ticker"], w["onset_date"], w["kind"], w["state"],
+                                                 _clean(w.get("close_adj")), now]))
+        o = w.get("outcome")
+        if o:
+            stmts.append(("UPDATE cmp_warnings SET ret63=?, worst63=?, bench63=? WHERE market=? AND ticker=? "
+                          "AND onset_date=? AND kind=? AND ret63 IS NULL",
+                          [_clean(o["ret63"]), _clean(o["worst63"]), _clean(o["bench63"]), m, w["ticker"],
+                           w["onset_date"], w["kind"]]))
     for k, v in meta.items():
         stmts.append(("INSERT INTO cmp_meta VALUES (?,?,?) ON CONFLICT(market, key) DO UPDATE SET value=excluded.value",
                       [m, k, json.dumps(_deep(v))]))
@@ -236,7 +305,14 @@ def main() -> None:
         ensure_tables(execute)
     outs = {}
     for m in ([a.market] if a.market else ["US", "KR", "TW"]):
-        out = build_market(m, decs)
+        trend = {}
+        if not a.dry_run:
+            try:
+                from lib.turso_db import query_trend_states
+                trend = query_trend_states(None, m)
+            except Exception as e:                   # the book must not fail on the display table
+                print(m, "trend_states unavailable:", e)
+        out = build_market(m, decs, trend=trend)
         if not out:
             continue
         outs[m] = out
