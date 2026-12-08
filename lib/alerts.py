@@ -58,10 +58,7 @@ EXPECTED = {
     # it paged itself at 12.2-13.1 h of silence on four of 23 runs. 18 h still
     # catches a day without a check (24.4 h and 28.8 h were seen 12-02/12-03).
     "freshness": (18, ("-",)),
-    # The screening handoff to INVESTMENTS (scripts/handoff_push.sh). It rode
-    # the hosted collect jobs only, so when they were blocked on 2026-09-16 it
-    # stopped for 12 days and nothing here could say so.
-    "handoff": (30, ("US", "KR", "TW")),
+    # handoff (flip digest to INVESTMENTS) retired 2026-12-08 with the old flip engine.
     # Phase 1 of flip_book_v2_prereg.md. A book that stops updating silently
     # would be discovered six months later, when the record was supposed to be
     # the evidence.
@@ -78,7 +75,7 @@ EXPECTED = {
 # flip_book is one too: it runs at the end of each collect job (and hourly on the
 # Mac backup, which beats only when it has work). Against the 30 h window it paged
 # every weekend (2026-11-29/30: KR/TW 35-60 h, US 41-71 h, all Friday's run).
-SESSION_STEPS = {"collect", "handoff", "flip_book"}
+SESSION_STEPS = {"collect", "flip_book"}
 SESSION_RUN_UTC = {"US": (21, 0), "KR": (7, 30), "TW": (7, 30)}
 SESSION_GRACE_H = 12
 SESSION_EARLY_H = 3

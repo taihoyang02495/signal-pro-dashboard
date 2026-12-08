@@ -193,7 +193,7 @@ def test_a_step_that_never_ran_is_reported():
 
     missing = {(s["step"], s["market"]) for s in A.stale_steps() if s["missing"]}
     assert ("flip_book", "US") in missing, "a configured step with no heartbeat must be reported"
-    assert ("handoff", "KR") in missing, "same for another configured step and market"
+    assert ("flip_book", "KR") in missing, "same for another configured step and market"
     assert ("collect", "US") not in missing, "a step that just ran is not missing"
     print("  ok    a configured step that has NEVER run is reported, not skipped")
 

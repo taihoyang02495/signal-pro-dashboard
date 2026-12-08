@@ -110,38 +110,6 @@ jobs:
             --skip-trades \
             ${{ inputs.force == true && '--force' || '' }}
 
-      # Enrich the session's flipped tickers, render the screening digest, push
-      # it (and the staging proposal when actionable) to the investments-handoff
-      # bridge, and beat `handoff/US`. One script, shared with the Mac stopgap
-      # (scripts/handoff_push.sh): when this job was billing-blocked on
-      # 2026-09-16 the handoff lived only here and stopped for 12 days unseen.
-      # The session is the newest STORED one, so a close Yahoo has not
-      # published yet never renders an empty digest. Never fails the run.
-      - name: Hand the screening over to INVESTMENTS (enrich, render, push)
-        if: ${{ inputs.skip_drive_upload != true }}
-        continue-on-error: true
-        env:
-          PYTHON: .venv/bin/python
-          HANDOFF_REPO: ${{ vars.HANDOFF_REPO }}
-          INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
-          HANDOFF_SKIP_ENRICH: ${{ inputs.skip_enrichment == true && '1' || '0' }}
-          REF_DATE_INPUT: ${{ inputs.ref_date }}
-        run: bash scripts/handoff_push.sh US "${REF_DATE_INPUT:-}"
-
-      # v2 shadow emission (signal-pro-program narrowed Phase 3, 2026-06-12):
-      # classifies the trailing window's flips under the v2 emission rules
-      # (B3-KR persistence N=2, B4 rs_20d metadata) into shadow_inflections
-      # for the >=6-week shadow A/B before any Gate-3 cutover. Failure-
-      # isolated: continue-on-error + runs after collection and the bridge
-      # step, so it can never affect the v1 digest. See
-      # INVESTMENTS/specs/signal-pro-program/ for the program record.
-      - name: v2 shadow emission pass
-        continue-on-error: true
-        run: |
-          .venv/bin/python scripts/shadow_emit.py --market US
-
       # Heal: insert — never replace — the rows the last three sessions are
       # missing: a close Yahoo published after the collect step, a run that
       # never fired, a session a bug deleted. Point-in-time (each session on its

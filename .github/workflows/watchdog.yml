@@ -64,18 +64,6 @@ jobs:
       - name: Install exchange_calendars
         run: pip install --quiet exchange_calendars
 
-      - name: Clone bridge repo (read-only check)
-        env:
-          INVESTMENTS_HANDOFF_DEPLOY_KEY: ${{ secrets.INVESTMENTS_HANDOFF_DEPLOY_KEY }}
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$INVESTMENTS_HANDOFF_DEPLOY_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
-          GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" \
-            git clone --depth=1 ${{ vars.HANDOFF_REPO }} /tmp/handoff
-
       - name: Check expected digests + collector data, re-dispatch laggards
         env:
           GH_TOKEN: ${{ github.token }}
@@ -162,7 +150,8 @@ jobs:
               ):
                   d -= dt.timedelta(days=1)
               path = f"/tmp/handoff/screening/{pattern.format(d=d.isoformat())}"
-              digest = 'OK' if os.path.exists(path) else 'MISSING'
+              # The flip digest handoff was retired 2026-12-08; only the data check remains.
+              digest = 'OK'
               latest = latest_data.get(m)  # authoritative MAX(snapshot date)
               # Fresh only when the dashboard's latest snapshot date is at least
               # the expected session. Behind → STALE → re-dispatch. None →
