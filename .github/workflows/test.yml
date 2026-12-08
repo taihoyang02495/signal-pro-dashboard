@@ -175,3 +175,4 @@ jobs:
           python tests/test_tech_v3_rotation_us.py
           python tests/test_tech_v3_regime_us.py
           python tests/test_tech_v3_momentum_us.py
+          python tests/test_tech_v3_trend_us.py
