@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pandas as pd  # noqa: E402
 
-from lib.signaldb_inputs import kr_flow_summary, live_events, parse_news, scope, tw_flow_summary  # noqa: E402
+from lib.signaldb_inputs import RSS_URL, kr_flow_summary, live_events, parse_news, parse_rss, scope, tw_flow_summary  # noqa: E402
 from lib.signaldb_stats import LIVE_START, ORDER, bh, compute  # noqa: E402
 import signaldb_fs_store as FSS  # noqa: E402
 
@@ -206,16 +206,29 @@ def step_flows_tw(sc, ref, close, dry):
 def step_news(m, sc, dry):
     import yfinance as yf
     stmts = []
+    import requests
+    via_rss = 0
     for t in sc:
+        err = None
         try:
             items = parse_news(yf.Ticker(t).news, 3)
-        except Exception as e:  # noqa: BLE001
-            print(f"  news {t}: {e}")
+        except Exception as e:  # noqa: BLE001 — Yahoo's "Will be right back" page; try the RSS feed
+            items = []
+            err = e
+        if not items:
+            try:
+                r = requests.get(RSS_URL.format(t=t), timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+                items = parse_rss(r.text, 3) if r.ok else []
+                via_rss += bool(items)
+            except Exception as e:  # noqa: BLE001
+                err = e
+        if not items:
+            print(f"  news {t}: {err or 'no headlines'}")
             continue
         stmts.append(("INSERT OR REPLACE INTO signaldb_news VALUES (?,?,?,?)",
                       [m, t, json.dumps(items, ensure_ascii=False), now()]))
     batch(stmts, dry)
-    print(f"news: {len(stmts)}/{len(sc)}")
+    print(f"news: {len(stmts)}/{len(sc)} ({via_rss} via RSS)")
 
 
 def main():
