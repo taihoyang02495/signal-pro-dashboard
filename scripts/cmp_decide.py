@@ -44,9 +44,12 @@ FACTORS = ["growth", "quality", "revision", "value", "momentum", "lowvol"]      
 TRADING_KINDS = ("inception", "rebalance")
 
 
-def last_decision(before_id: str) -> dict | None:
-    """The last decision that traded (a weekly 'monitor' file only displays scores)."""
-    files = sorted(f for f in glob.glob(os.path.join(DEC_DIR, "*.json")) if os.path.basename(f)[:-5] < before_id)
+SHADOW_DIR = os.path.join(REPO, "portfolio", "shadow_monthly")
+
+
+def last_decision(before_id: str, dec_dir: str = DEC_DIR) -> dict | None:
+    """The last decision that traded (a 'monitor' file only displays scores)."""
+    files = sorted(f for f in glob.glob(os.path.join(dec_dir, "*.json")) if os.path.basename(f)[:-5] < before_id)
     for f in reversed(files):
         d = json.load(open(f))
         if d.get("kind") in TRADING_KINDS:
@@ -98,17 +101,25 @@ def main() -> None:
     ap.add_argument("--tech", help="JSON file of states; omit to read the latest snapshots from Turso")
     ap.add_argument("--decided-at", default=None)
     ap.add_argument("--kind", default="rebalance", choices=["inception", "rebalance", "monitor"])
+    ap.add_argument("--book", default="live", choices=["live", "shadow"],
+                    help="live = weekly book (portfolio/decisions); shadow = monthly book (portfolio/shadow_monthly)")
     a = ap.parse_args()
+    dec_dir = DEC_DIR if a.book == "live" else SHADOW_DIR
     decided = pd.Timestamp(a.decided_at or datetime.now(timezone.utc).isoformat())
     decided = decided.tz_localize("UTC") if decided.tzinfo is None else decided.tz_convert("UTC")
     tech = json.load(open(a.tech)) if a.tech else tech_from_db(decided)
-    prev = last_decision(a.id)
+    prev = last_decision(a.id, dec_dir)
     out = {"id": a.id, "kind": a.kind, "rule_version": B.RULE_VERSION, "decided_at": decided.isoformat(),
            "scores_asof": a.asof, "n": B.N_NAMES, "buffer": B.BUFFER, "markets": {}}
     out["variant"] = a.variant
     for m in ["US", "KR", "TW"]:
         bf = json.load(open(os.path.join(a.backfill_dir, f"backfill_{a.variant}_{m}.json")))
         last = bf["months"][-1]
+        if m == "US":
+            out["cadence"] = bf.get("cadence", "monthly")
+            if bf.get("below_bar"):
+                out["below_bar"] = ("below bar: weekly trading failed the pre-registered no-harm test "
+                                    "(research/results/cmp_weekly_result.md); owner decision 2026-12-08")
         if last["date"] != a.asof:
             raise SystemExit(f"{m}: backfill ends {last['date']}, not {a.asof}")
         rows = last["checklist"]
@@ -143,8 +154,8 @@ def main() -> None:
         print(m, "eff", out["markets"][m]["effective_session"], "targets", len(targets),
               "trades", len(trades), "carried", len(out["markets"][m]["carried"]),
               "rule", B.RULE_VERSION)
-    os.makedirs(DEC_DIR, exist_ok=True)
-    p = os.path.join(DEC_DIR, f"{a.id}.json")
+    os.makedirs(dec_dir, exist_ok=True)
+    p = os.path.join(dec_dir, f"{a.id}.json")
     if a.kind == "monitor":
         # monitor: what the rule WOULD do; the book ignores it, the page shows it as a preview
         for m in out["markets"].values():

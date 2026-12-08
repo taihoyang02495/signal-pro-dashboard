@@ -15,7 +15,7 @@ on:
     - cron: '47 23 * * 1-5'
   push:
     branches: [main]
-    paths: ['portfolio/decisions/**']
+    paths: ['portfolio/decisions/**', 'portfolio/shadow_monthly/**']
   workflow_dispatch:
 
 concurrency:
@@ -48,5 +48,10 @@ jobs:
             python -m venv .venv
             .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
           fi
-      - name: Replay and publish
+      - name: Replay and publish (live, weekly)
         run: .venv/bin/python scripts/cmp_book.py
+      # Monthly shadow book (TY 2026-12-08: weekly trading is below the pre-registered bar,
+      # so the monthly book is tracked beside it). Published as markets US_M / KR_M / TW_M.
+      - name: Replay and publish (shadow, monthly)
+        if: always()
+        run: .venv/bin/python scripts/cmp_book.py --book shadow
