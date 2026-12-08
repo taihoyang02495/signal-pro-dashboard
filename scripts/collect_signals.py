@@ -749,6 +749,18 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
         log.info(f"[{market}] Retry results: {recovered} recovered, "
                  f"{len(failed_list) - recovered} still failed")
 
+    # Point-in-time flip record (lib/pit_flips.py): what this run published for
+    # the session, stamped now. Insert-only; a later re-derivation cannot change
+    # it. Never fails the run.
+    if all_snapshots or failed_list:
+        try:
+            from lib import pit_flips
+            n_pit = pit_flips.record(market, [target_session],
+                                     time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "collect")
+            log.info(f"[{market}] published_flips: {n_pit} flip(s) offered for {target_session}")
+        except Exception as _e:
+            log.warning(f"[{market}] published_flips failed: {_e}")
+
     # Phase 5: Cleanup stale tickers from previous runs with different top-N
     # Only the session this run actually wrote, and only against the FULL
     # top-N (`universe`). It used to take MAX(date) and the skip-gated

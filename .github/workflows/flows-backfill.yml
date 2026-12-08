@@ -1,11 +1,9 @@
 name: Flows backfill (KR Naver, TW T86)
 # Research data pull for the technical-signal redesign. Writes artifacts only:
 # no repo, DB or Vercel writes. Runs when research/flows/RUN changes on a
-# claude/* branch, or by hand. Budget: TW 3 x ~60 min, KR 4 x <=150 min.
+# Manual dispatch only (the push trigger fired again on every new branch built
+# on top of this one). Budget: TW 3 x ~60 min, KR 4 x <=150 min.
 on:
-  push:
-    branches: ['claude/**']
-    paths: [research/flows/RUN]
   workflow_dispatch:
     inputs:
       which: {description: 'tw, kr or both', type: string, default: both}
@@ -16,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   tw:
-    if: github.event_name == 'push' || inputs.which != 'kr'
+    if: inputs.which != 'kr'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -40,7 +38,7 @@ jobs:
         if: always()
         with: {name: 'tw-flows-${{ matrix.part.id }}', path: out/, retention-days: 30}
   kr:
-    if: github.event_name == 'push' || inputs.which != 'tw'
+    if: inputs.which != 'tw'
     runs-on: ubuntu-latest
     timeout-minutes: 170
     strategy:
