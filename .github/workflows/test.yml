@@ -166,6 +166,7 @@ jobs:
           python tests/test_cmp_book.py
           python tests/test_trend_state.py
           python tests/test_cmp_v2.py
+          python tests/test_cmp_weekly.py
           python tests/test_site_auth.py
           # The guard that notices a stored row about to be replaced (collect_signals
           # calls it before every write); its test existed but ran in no workflow.

@@ -50,8 +50,11 @@ OUTCOME_SESSIONS = 63
 REVIEW_TEXT = {"align_down": "추세 약화 검토: 20/120 역배열", "below120": "추세 약화 검토: 120일선 하회"}
 
 
-def load_decisions() -> list[dict]:
-    return [json.load(open(f)) for f in sorted(glob.glob(os.path.join(DEC_DIR, "*.json")))]
+SHADOW_DIR = os.path.join(REPO, "portfolio", "shadow_monthly")
+
+
+def load_decisions(dec_dir: str = DEC_DIR) -> list[dict]:
+    return [json.load(open(f)) for f in sorted(glob.glob(os.path.join(dec_dir, "*.json")))]
 
 
 def prices(tickers: list[str], start: str) -> tuple[dict, dict, dict, dict]:
@@ -295,8 +298,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", choices=["US", "KR", "TW"])
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--book", default="live", choices=["live", "shadow"],
+                    help="shadow = the monthly book (portfolio/shadow_monthly), published as market 'US_M' etc.")
     a = ap.parse_args()
-    decs = load_decisions()
+    shadow = a.book == "shadow"
+    decs = load_decisions(SHADOW_DIR if shadow else DEC_DIR)
     if not decs:
         print("no decisions")
         return
@@ -320,8 +326,8 @@ def main() -> None:
               "bench", round(out["nav"][-1]["bench"], 3), "positions", len(out["positions"]),
               "fills", len(out["fills"]), "notes", len(out["notes"]))
         if not a.dry_run:
-            publish(m, out, execute, execute_batch)
-    if not a.market:
+            publish(m + "_M" if shadow else m, out, execute, execute_batch)
+    if not a.market and not shadow:
         rows = combined_usd(outs)
         if rows:
             st = B.stats([r["nav"] for r in rows], [r["bench"] for r in rows]) if len(rows) > 2 else {}
