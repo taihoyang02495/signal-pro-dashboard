@@ -37,7 +37,7 @@
 
     { "src": "^/api/holdings/analyze$", "dest": "/api/api.py" },
 
-    { "src": "^/api/portfolio/(data|checklist)$", "dest": "/api/portfolio_api.py" },
+    { "src": "^/api/portfolio/(data|checklist|config|backfill)$", "dest": "/api/portfolio_api.py" },
 
     { "src": "^/api/ticker/analyze$", "dest": "/api/api.py" },
     { "src": "^/api/ticker/batch$", "dest": "/api/api.py" },
