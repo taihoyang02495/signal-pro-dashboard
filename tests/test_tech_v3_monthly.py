@@ -85,6 +85,20 @@ def test_end_to_end():
         assert s["TW"]["coverage"]["flow_nonnull_share"] > 0.2
 
 
+def test_us_b1():
+    assert len(M.grid_us_b1()) == 10
+    with tempfile.TemporaryDirectory() as tmp:
+        build(tmp)
+        out = os.path.join(tmp, "out")
+        sys.argv = ["x", "--bbg", tmp, "--flows", os.path.join(tmp, "flows"), "--out", out, "--markets", "US", "--grid", "B1"]
+        M.SEEDS = 5
+        M.main()
+        s = json.load(open(os.path.join(out, "summary_B1.json")))
+        assert list(s) == ["US"] and s["US"]["chosen_TEST"]["months"] > 30
+        assert os.path.exists(os.path.join(out, "US_B1_train_grid.csv"))
+    M.N_TRIALS = 152
+
+
 def test_flow_lag_no_lookahead():
     with tempfile.TemporaryDirectory() as tmp:
         build(tmp)
@@ -97,4 +111,5 @@ if __name__ == "__main__":
     test_grid_sizes()
     test_flow_lag_no_lookahead()
     test_end_to_end()
+    test_us_b1()
     print("ok")

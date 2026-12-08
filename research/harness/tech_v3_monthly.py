@@ -48,13 +48,13 @@ class MConfig:
     sell_ratio: float | None = None
 
     def name(self):
-        b = [self.market, self.rank, f"top{int(self.cut*100)}", f"ma{self.ma}m"]
+        b = [self.market, self.rank, f"top{int(self.cut*100)}", f"ma{self.ma}m" if self.ma else "notrend"]
         b += [k for k, on in (("vol", self.vol), ("flow", self.flow), ("ovh", self.overheat)) if on]
         return "-".join(b)
 
     @property
     def n_ind(self):
-        return 2 + self.vol + self.flow + self.overheat
+        return 1 + (self.ma > 0) + self.vol + self.flow + self.overheat
 
 
 def grid(m):
@@ -65,6 +65,15 @@ def grid(m):
         return [MConfig("KR", "mom12_3", a, b, d, f, o) for a, b, d, f, o in
                 itertools.product(c, MA_MONTHS, v, v, v)]
     return [MConfig("TW", "hi52", a, b, d, f, sell_ratio=0.80) for a, b, d, f in itertools.product(c, MA_MONTHS, v, v)]
+
+
+def grid_us_b1():
+    """Amendment B1 (US only, 2026-12-08): 5 rank signals x trend filter on/off, top 20%."""
+    return [MConfig("US", r, 0.20, ma) for r in ("mom12_1", "mom6_1", "hi52", "rev1", "ma_dist")
+            for ma in (0, 10)]
+
+
+GRIDS = {"A1": grid, "B1": lambda m: grid_us_b1()}
 
 
 def common(m):
@@ -163,12 +172,18 @@ def conditions(cfg: MConfig, d: dict):
     px, tr, member = d["px"], d["tr"], d["member"]
     if cfg.rank == "mom12_1":
         x = tr.shift(1) / tr.shift(12) - 1
+    elif cfg.rank == "mom6_1":
+        x = tr.shift(1) / tr.shift(6) - 1
+    elif cfg.rank == "rev1":                               # short-term reversal: last month's losers
+        x = -(tr / tr.shift(1) - 1)
+    elif cfg.rank == "ma_dist":                            # distance above the 10-month average
+        x = px / px.rolling(10, min_periods=10).mean() - 1
     elif cfg.rank == "mom12_3":
         x = tr.shift(2) / tr.shift(12) - 1
     else:
         x = px / px.rolling(12, min_periods=10).max()      # month-end closes, no intramonth highs
     score = T.pct_rank(x, member)
-    trend = px > px.rolling(cfg.ma, min_periods=cfg.ma).mean()
+    trend = px > px.rolling(cfg.ma, min_periods=cfg.ma).mean() if cfg.ma else pd.DataFrame(True, index=px.index, columns=px.columns)
     buy = member & (score >= 1 - cfg.cut) & trend
     if cfg.vol:
         buy &= d["turn"] >= d["turn"].rolling(3).mean().shift(1)
@@ -205,7 +220,10 @@ def main():
     ap.add_argument("--flows", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--markets", default="US,KR,TW")
+    ap.add_argument("--grid", default="A1", choices=sorted(GRIDS))
     a = ap.parse_args()
+    global N_TRIALS
+    N_TRIALS = {"A1": 152, "B1": 162}[a.grid]   # B1 adds 10 trials to the cumulative count
     os.makedirs(a.out, exist_ok=True)
     reg = regime_series(a.bbg)
     summary = {}
@@ -215,25 +233,27 @@ def main():
                "avg_members": float(d["member"].sum(axis=1).replace(0, np.nan).mean()),
                "flow_nonnull_share": float(d["flow"].notna().where(d["member"]).stack().mean()) if m != "US" else None}
         rows = []
-        for cfg in grid(m):
+        G = GRIDS[a.grid](m)
+        tag = m if a.grid == "A1" else f"{m}_{a.grid}"
+        for cfg in G:
             r, _, _ = run(cfg, d, 20, SPLITS["TRAIN"])
             rows.append(r)
         tr_tab = pd.DataFrame(rows).sort_values("ir", ascending=False)
-        tr_tab.to_csv(os.path.join(a.out, f"{m}_train_grid.csv"), index=False)
+        tr_tab.to_csv(os.path.join(a.out, f"{tag}_train_grid.csv"), index=False)
         best = tr_tab["ir"].max()
         se = 1 / math.sqrt(max(tr_tab["months"].iloc[0] / 12, 1))
         pick = tr_tab[tr_tab["ir"] >= best - se].sort_values(["n_ind", "ir"], ascending=[True, False]).iloc[0]
-        chosen = next(c for c in grid(m) if c.name() == pick["config"])
+        chosen = next(c for c in G if c.name() == pick["config"])
         out = {"coverage": cov, "chosen": chosen.name(), "train_best_ir": float(best)}
         for label, cfg in (("chosen", chosen), ("common", common(m))):
             for split in ("TRAIN", "VAL", "TEST"):
                 r, ex, _ = run(cfg, d, SEEDS, SPLITS[split])
                 r["regimes"] = T.regime_excess(ex, reg, ppy=12)
                 out[f"{label}_{split}"] = r
-                ex.to_csv(os.path.join(a.out, f"{m}_{label}_{split}_excess.csv"))
+                ex.to_csv(os.path.join(a.out, f"{tag}_{label}_{split}_excess.csv"))
         ch_t, co_t = out["chosen_TEST"], out["common_TEST"]
-        diff = (pd.read_csv(os.path.join(a.out, f"{m}_chosen_TEST_excess.csv"), index_col=0).iloc[:, 0] -
-                pd.read_csv(os.path.join(a.out, f"{m}_common_TEST_excess.csv"), index_col=0).iloc[:, 0])
+        diff = (pd.read_csv(os.path.join(a.out, f"{tag}_chosen_TEST_excess.csv"), index_col=0).iloc[:, 0] -
+                pd.read_csv(os.path.join(a.out, f"{tag}_common_TEST_excess.csv"), index_col=0).iloc[:, 0])
         se_diff = diff.std(ddof=1) * math.sqrt(12) / math.sqrt(max(len(diff), 1) / 12) if len(diff) > 2 else float("nan")
         gates = {
             "1_ci_lo_gt_0": bool(ch_t["ci_lo"] > 0),
@@ -246,9 +266,10 @@ def main():
         out["adopt"] = all(v is True for k, v in gates.items() if k != "5_cmp_no_harm")
         summary[m] = out
         print(m, json.dumps({k: out[k] for k in ("chosen", "gates", "adopt")}, default=str), flush=True)
-    with open(os.path.join(a.out, "summary.json"), "w") as f:
+    sname = "summary.json" if a.grid == "A1" else f"summary_{a.grid}.json"
+    with open(os.path.join(a.out, sname), "w") as f:
         json.dump(summary, f, indent=1, default=str)
-    print("wrote", os.path.join(a.out, "summary.json"))
+    print("wrote", os.path.join(a.out, sname))
 
 
 if __name__ == "__main__":
