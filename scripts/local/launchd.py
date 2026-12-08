@@ -59,7 +59,8 @@ def plist(job, args, times):
     cal = [d for t in times for d in to_local(*t)]
     return {
         "Label": PREFIX + job,
-        "ProgramArguments": ["/bin/bash", str(HERE / args[0]), *args[1:]],
+        # caffeinate -i: the Mac idle-sleeps after 1 min; keep it awake while a run is going.
+        "ProgramArguments": ["/usr/bin/caffeinate", "-i", "/bin/bash", str(HERE / args[0]), *args[1:]],
         "WorkingDirectory": str(REPO),
         "StartCalendarInterval": cal,
         "StandardOutPath": str(LOGS / f"{job}.log"),
