@@ -61,3 +61,16 @@ Timing vs equal-weight buy-and-hold (cash 0%): every rule had lower TRAIN Sharpe
 Chosen gc50_200 (50/200 golden cross): TEST 4.9%/yr vs 13.6%, Sharpe 0.79 vs 0.97 (diff CI-lo -0.49),
 MDD -8.0% vs -17.5%, ~47% invested. Drawdown halves, return falls more: a risk-preference choice, not an edge.
 Not tested: holding T-bills instead of 0% cash.
+
+## G1 (MA signal for the dashboard warning, display only; US/KR/TW daily Yahoo) — 2026-12-08
+Descriptive, no adoption gate. Trials +12, cumulative 216. Coverage validated US 648/903 (423/502 per day),
+KR 339/386 (187/200), TW 313/360 (140/150). Prereg rule (timing book Sharpe - EW in >= 2 of 3 periods):
+position -> **close vs MA200** (US, KR 3/3; TW 2/3); alignment -> **MA50/MA200** (US, KR 3/3; TW 2/3).
+Every warning book lost to equal weight on return (US TEST 2.7-6.8% vs 14.6%; KR 4.9-12.3 vs 16.2; TW 14.0-19.4 vs 25.7),
+MDD roughly halved (US -9..-11 vs -18). Whipsaw (clears higher within 63 sessions) TEST 87-89% MA120/MA200,
+56-60% 20/120, 32-39% 50/200. 50/200 misses 16-34% of -20% drawdowns (TW TEST 34%) and warns after ~17-21% drop.
+63-session worst drop, warning on vs off: ~equal in all markets. Base rate (US, any member-day): 31% chance of a
+further 10%+ drop within 63 sessions; at warning onset 32-33% -> no information. KR/TW TEST: warned names lagged
+EW by 1-4% over 63 sessions (TRAIN/VAL 0.3-1.9%; US ~0).
+Caveat: the Sharpe rule structurally favours the slower (less invested-out) signal.
+Source: Mac signal-pro/tech_v3_results/summary_G1.json.
