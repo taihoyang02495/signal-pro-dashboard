@@ -121,30 +121,6 @@ jobs:
         run: |
           .venv/bin/python scripts/shadow_emit.py --market KR
 
-      # Stage 1 cross-sectional panel scoring (research/harness/panel.py,
-      # lib/xfactor.py): residual momentum + low idiosyncratic vol + residual
-      # consistency, equal-weighted into a per-(date, market) composite and
-      # written to xsection_scores. SHADOW ONLY — nothing reads this table for
-      # a trading decision until research/harness/panel_bakeoff.py clears its
-      # pre-registered gate. Failure-isolated exactly like shadow_emit above.
-      - name: cross-sectional panel scoring (shadow)
-        continue-on-error: true
-        run: |
-          .venv/bin/python scripts/xsection_score.py --market KR
-
-      # KR alt-data append (monthly KR book, research/results/monthly_kr_prereg.md):
-      # today's KRX cross-sections — OHLCV + change, investor net-buy, market
-      # cap + shares, KRX-stamped fundamentals — INSERT OR IGNORE into kr_*.
-      # Point-in-time by construction; an empty session is logged FAIL so
-      # freshness_check pages. Failure-isolated like the two steps above.
-      - name: KR alt-data append (shadow, point-in-time)
-        continue-on-error: true
-        env:
-          KRX_ID: ${{ secrets.KRX_ID }}
-          KRX_PW: ${{ secrets.KRX_PW }}
-        run: |
-          .venv/bin/python scripts/kr_altdata_daily.py
-
       # Heal: insert — never replace — the rows the last three sessions are
       # missing: a close Yahoo published after the collect step, a run that
       # never fired, a session a bug deleted. Point-in-time (each session on its

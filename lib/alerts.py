@@ -53,8 +53,7 @@ from lib.turso_db import execute  # noqa: E402
 # examines rows that exist can never say so.
 EXPECTED = {
     "collect": (30, ("US", "KR", "TW")),
-    "xsection": (30, ("US", "KR", "TW")),   # rides collect; writes daily_bars
-    "kr_altdata": (30, ("KR",)),            # rides collect-kr
+    # xsection (daily_bars) and kr_altdata were retired from collect 2026-12-08.
     # Every 6 h by cron, but GitHub starts scheduled runs late: 2026-11-28..12-05
     # it paged itself at 12.2-13.1 h of silence on four of 23 runs. 18 h still
     # catches a day without a check (24.4 h and 28.8 h were seen 12-02/12-03).
@@ -79,7 +78,7 @@ EXPECTED = {
 # flip_book is one too: it runs at the end of each collect job (and hourly on the
 # Mac backup, which beats only when it has work). Against the 30 h window it paged
 # every weekend (2026-11-29/30: KR/TW 35-60 h, US 41-71 h, all Friday's run).
-SESSION_STEPS = {"collect", "xsection", "kr_altdata", "handoff", "flip_book"}
+SESSION_STEPS = {"collect", "handoff", "flip_book"}
 SESSION_RUN_UTC = {"US": (21, 0), "KR": (7, 30), "TW": (7, 30)}
 SESSION_GRACE_H = 12
 SESSION_EARLY_H = 3

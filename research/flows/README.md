@@ -13,3 +13,4 @@ gzip CSVs as Actions artifacts (30 days).
 
 Trigger: edit `research/flows/RUN` on the research branch (the agent token
 cannot dispatch), or workflow_dispatch.
+> Note 2026-12-08: flows-backfill.yml was removed to save Actions minutes; the KR/TW flow history now lives on the Mac (INVESTMENTS/signal-pro/flows/). Restore the workflow from git history (commit a463892) if it is needed again.

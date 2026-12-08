@@ -20,14 +20,6 @@ jobs:
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      # The kr_* feed is written by one step of collect-kr, which cannot run
-      # until the quota resets, so those tables are knowingly stale (kr_flows
-      # since 2026-02-11, the rest since 09-16). Paging every six hours for a
-      # known-offline producer would teach everyone to ignore this check, so
-      # kr_* is reported but not paged until the date below — after which the
-      # rule returns by itself, remembered or not. US/KR/TW snapshots and
-      # daily_bars still page normally.
-      FRESHNESS_KR_ALT_PAUSED_UNTIL: '2026-10-02'
       # The same self-expiring pause for the heartbeat rules of steps that only
       # run inside the cloud collect jobs — xsection (which writes daily_bars)
       # and kr_altdata. They appear in the digest as warnings and do not fail
