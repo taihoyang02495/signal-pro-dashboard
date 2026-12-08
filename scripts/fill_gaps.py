@@ -341,6 +341,14 @@ def fill(market, sessions, universe=None, *, years=3, lookback=10, workers=4, dr
         execute_batch([("INSERT OR IGNORE INTO gap_fills (market, date, ticker, filled_at, "
                         "engine_version, tool) VALUES (?,?,?,?,?,?)",
                         [market, s, t, now_iso, engine, "scripts/fill_gaps.py"]) for s, t in audit])
+        # Point-in-time flip record: a filled session is published now, usually
+        # after its next open, so its flips are stored as late (lib/pit_flips.py).
+        try:
+            from lib import pit_flips
+            pit_flips.record(market, sorted({s for s, _ in audit}),
+                             time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "fill_gaps")
+        except Exception as _e:
+            log.warning(f"[{market}] published_flips failed: {_e}")
 
     added = {}
     for s, missing in todo:
