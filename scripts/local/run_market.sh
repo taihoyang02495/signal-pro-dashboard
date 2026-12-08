@@ -13,11 +13,12 @@ main() {
   log "=== $M local run (repo $(git rev-parse --short HEAD 2>/dev/null))"
   # Collect is the one hard step; the rest are continue-on-error in the workflow too.
   step collect "$PYTHON" scripts/collect_signals.py --market "$M" --n "$N" --skip-trades
-  step handoff bash scripts/handoff_push.sh "$M"
-  step shadow_emit "$PYTHON" scripts/shadow_emit.py --market "$M"
-  # Mirror the checkout's own workflow: steps a later PR drops from
-  # collect-<m>.yml (e.g. #93 drops xsection and kr_altdata) drop here too.
+  # Mirror the checkout's own workflow: a step a later PR drops from
+  # collect-<m>.yml (#93 drops handoff, shadow_emit, xsection, kr_altdata)
+  # drops here too, so the Mac never runs more than the cloud job would.
   WF=".github/workflows/collect-$(echo "$M" | tr '[:upper:]' '[:lower:]').yml"
+  if grep -q "handoff_push.sh" "$WF"; then step handoff bash scripts/handoff_push.sh "$M"; fi
+  if grep -q "shadow_emit.py" "$WF"; then step shadow_emit "$PYTHON" scripts/shadow_emit.py --market "$M"; fi
   if grep -q "xsection_score.py" "$WF"; then
     step xsection "$PYTHON" scripts/xsection_score.py --market "$M"
   fi
