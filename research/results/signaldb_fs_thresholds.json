@@ -1,0 +1,161 @@
+{
+ "meta": {
+  "prereg": "research/results/signaldb_fs_prereg.md",
+  "trials_per_market": 22,
+  "horizon": 20,
+  "q": 0.1
+ },
+ "markets": {
+  "US": {
+   "band": {
+    "k": null,
+    "pct": null,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "score_raw": {
+    "k": 0.658049933815074,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "growth": {
+    "k": 0.21002629868712927,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "quality": {
+    "k": 0.188682832448497,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "revision": {
+    "k": 1.3656513946326096,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "value": {
+    "k": 0.15266679963260102,
+    "pct": 95,
+    "informative": true,
+    "direction": "down",
+    "verdict": "기준률보다 높음"
+   },
+   "momentum": {
+    "k": 0.44410028417325603,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "lowvol": {
+    "k": 0.11409450697025872,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   }
+  },
+  "KR": {
+   "band": {
+    "k": null,
+    "pct": null,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "score_raw": {
+    "k": 0.5859259752514633,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "growth": {
+    "k": 0.26632343031387185,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "quality": {
+    "k": 0.22411631751835545,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "revision": {
+    "k": 1.3947020755377575,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "value": {
+    "k": 0.191238462844996,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "momentum": {
+    "k": 0.4726901133698952,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "lowvol": {
+    "k": 0.14007946088643936,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   }
+  },
+  "TW": {
+   "band": {
+    "k": null,
+    "pct": null,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "score_raw": {
+    "k": 0.6015849412851576,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "growth": {
+    "k": 0.257302486054479,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "quality": {
+    "k": 0.16921853322715874,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "revision": {
+    "k": 1.3753389537806708,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "value": {
+    "k": 0.24199556142975767,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "momentum": {
+    "k": 0.4247647640075203,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   },
+   "lowvol": {
+    "k": 0.12693903495221945,
+    "pct": 95,
+    "informative": false,
+    "verdict": "큰 변화 (예측 신호 아님)"
+   }
+  }
+ }
+}

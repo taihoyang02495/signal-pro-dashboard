@@ -52,9 +52,17 @@ def data_date(asof: str) -> str:
     return (d + timedelta(days=1)).isoformat() if d.weekday() == 4 else d.isoformat()
 
 
-def _label(spec: dict | None) -> str:
+def _label(spec: dict | None, direction: str | None = None) -> str:
+    """Verdict for one row. A type is informative only in the direction the research found
+    (e.g. US value DOWN); a row in the other direction is labelled not predictive."""
     if not spec or not spec.get("informative"):
         return NOT_PREDICTIVE
+    want = spec.get("direction")
+    if want and direction and want != direction:
+        return NOT_PREDICTIVE
+    if want:
+        what = "20일 초과수익 > 0" if want == "up" else "20일 초과수익 < 0"
+        return f"{what} 비율이 {spec.get('verdict') or ''} (약함, below bar)"
     return spec.get("verdict") or ""
 
 
@@ -103,7 +111,8 @@ def _row(date, t, r, typ, frm, to, delta, why, spec, note):
     return {"date": date, "ticker": t, "type": typ, "kind": KIND[typ], "label": LABEL[typ],
             "from_val": frm, "to_val": to, "delta": round(float(delta), 4),
             "direction": "up" if delta > 0 else "down",
-            "why": why + (f" · {note}" if note else ""), "verdict": _label(spec),
+            "why": why + (f" · {note}" if note else ""),
+            "verdict": _label(spec, "up" if delta > 0 else "down"),
             "rank": _num(r.get("rank"))}
 
 

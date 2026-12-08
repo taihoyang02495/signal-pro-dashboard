@@ -50,6 +50,11 @@ def test_diff_rows():
     assert a["verdict"] == F.NOT_PREDICTIVE
     b = got[("B", "revision")]
     assert b["direction"] == "up" and abs(b["delta"] - 0.9) < 1e-9 and b["verdict"] == "기준률보다 높음", b
+    # a type informative in one direction only (US value: down) labels the other direction not predictive
+    tv = {"value": {"k": 0.15, "informative": True, "direction": "down", "verdict": "기준률보다 높음"}}
+    ev2 = {e["direction"]: e for e in F.diff([row("X", 5), row("Y", 5)], [row("X", 5, value=-0.2), row("Y", 5, value=0.2)], "d", tv)}
+    assert ev2["down"]["verdict"].startswith("20일 초과수익 < 0 비율이 기준률보다 높음"), ev2["down"]
+    assert ev2["up"]["verdict"] == F.NOT_PREDICTIVE
     assert b["kind"] == "fund" and got[("C", "momentum")]["kind"] == "style"
     assert got[("C", "momentum")]["direction"] == "down"
     # D: value moved 3.0 but 'value' has no threshold yet -> not shown; NEW is new -> no change row
