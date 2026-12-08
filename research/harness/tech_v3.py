@@ -160,23 +160,27 @@ def random_held(held: pd.DataFrame, member: pd.DataFrame, seed: int) -> pd.DataF
 
 
 # ---------------------------------------------------------------- statistics
-def ann_excess(ex: pd.Series) -> float:
-    return float(ex.mean() * 52)
+PPY = 52  # periods per year; the monthly runner sets 12
 
 
-def ir(ex: pd.Series) -> float:
+def ann_excess(ex: pd.Series, ppy: int | None = None) -> float:
+    return float(ex.mean() * (ppy or PPY))
+
+
+def ir(ex: pd.Series, ppy: int | None = None) -> float:
     sd = ex.std(ddof=1)
-    return float(ex.mean() / sd * math.sqrt(52)) if sd and sd > 0 else float("nan")
+    return float(ex.mean() / sd * math.sqrt(ppy or PPY)) if sd and sd > 0 else float("nan")
 
 
-def block_bootstrap_ci(ex: pd.Series, block: int = 12, n: int = 2000, seed: int = 0) -> tuple[float, float]:
+def block_bootstrap_ci(ex: pd.Series, block: int = 12, n: int = 2000, seed: int = 0,
+                       ppy: int | None = None) -> tuple[float, float]:
     x = ex.dropna().to_numpy()
     if len(x) < block * 2:
         return (float("nan"), float("nan"))
     rng = np.random.default_rng(seed)
     nb = math.ceil(len(x) / block)
     starts = len(x) - block + 1
-    means = [np.concatenate([x[s:s + block] for s in rng.integers(0, starts, nb)])[:len(x)].mean() * 52
+    means = [np.concatenate([x[s:s + block] for s in rng.integers(0, starts, nb)])[:len(x)].mean() * (ppy or PPY)
              for _ in range(n)]
     return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
@@ -198,9 +202,9 @@ def deflated_sharpe(ex: pd.Series, n_trials: int = N_TRIALS_CUMULATIVE, sr_var: 
     return float(norm.cdf((sr - sr0) * math.sqrt(T - 1) / den))
 
 
-def regime_excess(ex: pd.Series, regime: pd.Series) -> dict:
+def regime_excess(ex: pd.Series, regime: pd.Series, ppy: int | None = None) -> dict:
     r = regime.reindex(ex.index, method="ffill")
-    return {k: ann_excess(ex[r == k]) for k in ("rising", "falling", "flat") if (r == k).any()}
+    return {k: ann_excess(ex[r == k], ppy) for k in ("rising", "falling", "flat") if (r == k).any()}
 
 
 # ---------------------------------------------------------------- runner
