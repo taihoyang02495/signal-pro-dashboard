@@ -53,3 +53,11 @@ stoch14 -2.5%, macd_hist -3.1% (short oscillators: high turnover, costs). VAL: o
 Chosen roc63: TRAIN +0.5% | VAL -2.7% | TEST -2.0% (CI -7.2, +4.1), below 96% of random books.
 Absolute hit ratio up to 61% (voladj / resid) but excess 0%: wins follow the market; trades beating equal-weight
 members 32-45% for all nine.
+
+## F2 (US trend-only rules, selection + timing, Yahoo) — 2026-12-08
+**Below bar on both questions: adopt nothing.** Cumulative trials 204.
+Selection vs random: TRAIN best 0.0% (mkt_filter, structurally ~0); all 9 negative in VAL; TEST -0.3%.
+Timing vs equal-weight buy-and-hold (cash 0%): every rule had lower TRAIN Sharpe than EW (0.91).
+Chosen gc50_200 (50/200 golden cross): TEST 4.9%/yr vs 13.6%, Sharpe 0.79 vs 0.97 (diff CI-lo -0.49),
+MDD -8.0% vs -17.5%, ~47% invested. Drawdown halves, return falls more: a risk-preference choice, not an edge.
+Not tested: holding T-bills instead of 0% cash.
