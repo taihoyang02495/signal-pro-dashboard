@@ -12,6 +12,7 @@
     { "src": "^/portfolio$", "dest": "/api/portfolio_index.py" },
     { "src": "^/ticker$", "dest": "/api/ticker_index.py" },
     { "src": "^/signals$", "dest": "/api/signals_index.py" },
+    { "src": "^/legacy$", "dest": "/api/legacy_index.py" },
     { "src": "^/pages$", "dest": "/static/files.html", "headers": { "Cache-Control": "no-cache", "X-Robots-Tag": "noindex" } },
     { "src": "^/api/files/([a-z]+)$", "dest": "/api/files.js?a=$1" },
 
@@ -29,6 +30,9 @@
     { "src": "^/api/signals/health$", "dest": "/api/api.py" },
     { "src": "^/api/signals/daily$", "dest": "/api/api.py" },
     { "src": "^/api/signals/ticker/(.+)$", "dest": "/api/api.py?ticker=$1" },
+    { "src": "^/api/signals/trend$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/timeline$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/detail/(.+)$", "dest": "/api/api.py?ticker=$1" },
 
     { "src": "^/api/scanner/generate-report$", "dest": "/api/api.py" },
     { "src": "^/api/scanner/chart/(.+)$", "dest": "/api/api.py?ticker=$1" },

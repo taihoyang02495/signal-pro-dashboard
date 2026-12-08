@@ -266,6 +266,43 @@ def signals_trend():
         return jsonify({"error": str(e)}), 500
 
 
+# ── Signals DB change page (phase 1, TY 2026-12-08): lib/signaldb_api.py ──
+def _q(sql, args=None):
+    try:
+        return _rows_to_dicts(execute(sql, args or []))
+    except Exception as e:  # tables appear with the first scripts/signaldb_daily.py run
+        if "no such table" in str(e).lower():
+            return []
+        raise
+
+
+@app.route("/api/signals/timeline")
+def signals_timeline():
+    """Merged change feed: ?market=ALL|US|KR|TW&days=1|5|20&scope=default|all. Display only."""
+    from lib.signaldb_api import timeline
+    try:
+        days = int(request.args.get("days", 5))
+    except ValueError:
+        days = 5
+    try:
+        return jsonify(timeline(_q, request.args.get("market", "ALL"), days,
+                                "all" if request.args.get("scope") == "all" else "default"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/signals/detail/<path:ticker>")
+@app.route("/api/signals/detail")
+def signals_detail(ticker=None):
+    from lib.signaldb_api import detail
+    ticker = ticker or request.args.get("ticker") or ""
+    try:
+        d = detail(_q, ticker.strip().upper())
+        return (jsonify(d), 200) if d else (jsonify({"error": "no data"}), 404)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # ── GET /api/signals/daily-digest ───────────────────────────────────────────
 # screening_v3 / Path G — pre-rendered markdown digest. Originally Cowork's
 # 06:00 HKT WebFetch source; in Path I (2026-04-26) the GitHub Action renders

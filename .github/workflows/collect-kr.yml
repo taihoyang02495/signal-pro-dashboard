@@ -170,3 +170,14 @@ jobs:
         continue-on-error: true
         run: |
           .venv/bin/python scripts/model_portfolio.py --market KR
+
+      # Signals DB change page (TY 2026-12-08, phase 1; display only): live trend
+      # transitions -> trend_events, 5y stats for the default scope (CMP holdings +
+      # checklist top 30), KR/TW flows lagged one session, Yahoo news. Last step, so it
+      # can never delay collection or the books; never fails the run.
+      - name: Signals DB inputs (transitions, stats, flows, news)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          .venv/bin/python scripts/signaldb_daily.py --market KR
