@@ -171,3 +171,4 @@ jobs:
           # Technical v3 research harness (synthetic data; no network).
           python tests/test_tech_v3.py
           python tests/test_tech_v3_monthly.py
+          python tests/test_tech_v3_daily_us.py
