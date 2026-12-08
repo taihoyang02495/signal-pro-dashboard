@@ -38,3 +38,10 @@ by month-end cap) and **daily** KR (Naver) and TW (TWSE T86) investor flows. No 
 - A pass is evidence for the monthly form only. The weekly design still needs the weekly pull before it goes live.
 - A fail on monthly data is strong evidence against the weekly design too only for the slow parts
   (momentum rank, 6-10m trend). It says little about 20d MA / weekly timing.
+
+## Run log
+- Run 1 (2026-12-08, Mac): crashed in the US TRAIN grid before any VAL/TEST was computed. Cause: the loader
+  kept members_monthly rows with weight > 1e-9, but every SPX row carries a constant ~-2.4e-14 weight
+  (Bloomberg returned no SPX weights), so the US universe was empty. Loading fix: membership = a row exists
+  for that index and month, as in fs_panel.py (3-layer); tickers read as strings (KR leading zeros).
+  No rule, grid or bar changed. Run 2 is the first run with results; TEST still opened once.

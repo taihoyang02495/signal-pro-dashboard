@@ -19,7 +19,7 @@ def _panel(tmp, m, suffix, n=40, seed=0):
     mu = rng.normal(0.008, 0.004, n)
     r = rng.normal(mu, 0.07, (len(dates), n))
     tr = 100 * np.cumprod(1 + r, axis=0)
-    tick = [f"{1000 + i}{suffix}" for i in range(n)]
+    tick = [f"{i:06d}{suffix}" if suffix == " KP Equity" else f"{1000 + i}{suffix}" for i in range(n)]
     rows = []
     for j, t in enumerate(tick):
         for i, d in enumerate(dates):
@@ -38,7 +38,7 @@ def build(tmp):
         dates, tick = _panel(tmp, m, suf, seed=k)
         if ix:
             for d in dates:
-                mem += [(ix, d.strftime("%Y%m%d"), t.replace(" Equity", ""), 1.0) for t in tick[:35]]
+                mem += [(ix, d.strftime("%Y%m%d"), t.replace(" Equity", ""), -2.4e-14) for t in tick[:35]]
         else:
             pd.DataFrame([(d.strftime("%Y%m%d"), i + 1, t, 1e9) for d in dates for i, t in enumerate(tick[:35])],
                          columns=["date", "rank", "ticker", "mcap"]).to_csv(os.path.join(tmp, "tw_top150_monthly.csv"), index=False)
@@ -89,7 +89,7 @@ def test_flow_lag_no_lookahead():
     with tempfile.TemporaryDirectory() as tmp:
         build(tmp)
         d = M.load_market("KR", tmp, os.path.join(tmp, "flows"))
-        f = d["flow"]["1000 KP Equity"].dropna()
+        f = d["flow"]["000000 KP Equity"].dropna()
         assert f.index.max() <= pd.Timestamp("2026-11-30")
 
 

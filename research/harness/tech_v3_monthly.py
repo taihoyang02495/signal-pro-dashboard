@@ -96,12 +96,13 @@ def load_market(m: str, bbg: str, flows: str) -> dict:
 
     # membership at each month end (applies to the next month's holding)
     if m == "TW":
-        mm = pd.read_csv(os.path.join(bbg, "tw_top150_monthly.csv"))
+        mm = pd.read_csv(os.path.join(bbg, "tw_top150_monthly.csv"), dtype={"ticker": str, "date": str})
         mm["date"] = pd.to_datetime(mm["date"].astype(str))
         mm["t"] = mm["ticker"]
     else:
-        mm = pd.read_csv(os.path.join(bbg, "members_monthly.csv"))
-        mm = mm[(mm["index"] == {"US": "SPX", "KR": "KOSPI2"}[m]) & (mm["weight"] > 1e-9)]
+        # a row in the month = member (as fs_panel.py); SPX weights come back as a constant ~0 sentinel
+        mm = pd.read_csv(os.path.join(bbg, "members_monthly.csv"), dtype={"ticker": str, "date": str})
+        mm = mm[mm["index"] == {"US": "SPX", "KR": "KOSPI2"}[m]]
         mm["date"] = pd.to_datetime(mm["date"].astype(str))
         mm["t"] = mm["ticker"].astype(str) + " Equity"
     member = pd.DataFrame(False, index=idx, columns=cols)
