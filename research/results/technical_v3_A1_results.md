@@ -74,3 +74,7 @@ further 10%+ drop within 63 sessions; at warning onset 32-33% -> no information.
 EW by 1-4% over 63 sessions (TRAIN/VAL 0.3-1.9%; US ~0).
 Caveat: the Sharpe rule structurally favours the slower (less invested-out) signal.
 Source: Mac signal-pro/tech_v3_results/summary_G1.json.
+**Owner decision 2026-12-08 10:59 SGT (below bar vs the prereg pick):** TY chose close vs MA120 + MA20/MA120 alignment
+for display (prereg rule picked MA200 + 50/200). Reason given: earlier warning (warned before trough 94-99% vs 89-97%;
+87-96% vs 66-84%). MA200 and 50/200 are stored and tracked monthly beside it with the base rate; any rule change
+from live results needs a new pre-registration. Display only: no score, rank, weight or entry use.
