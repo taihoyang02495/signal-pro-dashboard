@@ -168,3 +168,5 @@ jobs:
           # The guard that notices a stored row about to be replaced (collect_signals
           # calls it before every write); its test existed but ran in no workflow.
           python tests/test_rewrite_guard.py
+          # Technical v3 research harness (synthetic data; no network).
+          python tests/test_tech_v3.py
