@@ -5,7 +5,7 @@ per stock: every 4-state trend transition (why, when, how long the previous stat
 vs the stock's own history), KR/TW flows, Yahoo news; click a row for the chart,
 durations (Kaplan-Meier), hit ratio per state (BH q=0.10 across the scope) and P&L.
 Display only: below bar, G1 says states carry ~no forward information.
-Fundamental/style rows join the same timeline in phase 2. Old page: /legacy.
+Fundamental/style/rank/regime rows (phase 2) share the same timeline. Old page: /legacy.
 Data: /api/signals/timeline, /api/signals/detail/<ticker> (lib/signaldb_api.py).
 """
 import sys
@@ -61,6 +61,10 @@ table{width:100%;border-collapse:collapse}
 .mini td{padding:4px 6px;border-top:1px solid #21262d;font-size:12.5px;text-align:right}.mini td:first-child{text-align:left}
 .fig{position:relative;height:260px}.fig svg{position:absolute;inset:0;width:100%;height:100%}
 .warn{font-size:12px;color:var(--warn)}
+.c-why{min-width:150px}.c-info{min-width:110px}.tl td.c-ctx{min-width:100px;max-width:140px;white-space:normal}
+.kb{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11.5px;font-weight:600;border:1px solid;white-space:nowrap}
+.hm td{text-align:center;font-size:11.5px;padding:3px 4px;color:#0d1117}.hm th{font-size:11px}
+.cb{height:9px;border-radius:2px;display:inline-block;vertical-align:middle}
 .empty{padding:28px;text-align:center;color:var(--fg2)}
 a{color:var(--acc)}
 @media(max-width:760px){
@@ -81,6 +85,7 @@ a{color:var(--acc)}
   <div class="bar">
    <span class="bar" id="mk"></span><span class="sep"></span>
    <span class="bar" id="dy"></span><span class="sep"></span>
+   <span class="bar" id="kd"></span><span class="sep"></span>
    <button class="btn" id="scope" type="button"></button>
   </div>
  </div>
@@ -88,9 +93,9 @@ a{color:var(--acc)}
  <div class="main">
   <div class="feed">
    <div class="small" id="feedinfo"></div>
-   <div class="tl"><table><thead><tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 상태 지속</th><th>관련 정보</th></tr></thead>
+   <div class="tl"><table><thead><tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr></thead>
     <tbody id="rows"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody></table></div>
-   <div class="small">펀더멘털·스타일 변화 행은 2단계(12/12 첫 주간 체크리스트 이후)에 같은 타임라인으로 합쳐집니다. <span class="rb">재계산</span> = 12/08까지의 전환은 현재 조정종가로 다시 계산한 이력 (point-in-time 아님). 상태는 예측 신호가 아니라 위치 표시입니다 (G1: 검토 진입 후 63일 내 10% 추가 하락 32-33% vs 기준률 31%).</div>
+   <div class="small">펀더멘털·스타일·순위권·레짐 행 = 주간 CMP 체크리스트 비교 (토요일 날짜, 첫 실시간 비교는 12/12 주간 체크리스트 이후). 표시 기준은 사전등록 연구로 정하며, 예측력이 확인되지 않은 유형은 "큰 변화 (예측 신호 아님)"으로 표시됩니다. 점수 자체가 below bar입니다. <span class="rb">재계산</span> = 12/08까지의 전환은 현재 조정종가로 다시 계산한 이력 (point-in-time 아님). 상태는 예측 신호가 아니라 위치 표시입니다 (G1: 검토 진입 후 63일 내 10% 추가 하락 32-33% vs 기준률 31%).</div>
   </div>
   <div class="panel" id="panel"><div class="empty">행을 누르면 종목 상세가 여기 나옵니다.</div></div>
  </div>
@@ -103,19 +108,24 @@ const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({'&':'&am
 const pct = (v, d=0) => v == null ? '—' : (v*100).toFixed(d) + '%';
 const sgn = (v, d=2) => v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(d) + '%';
 const pill = k => ST[k] ? '<span class="pill" style="background:'+ST[k].c+'">'+esc(ST[k].l)+'</span>' : esc(k);
-let S = {mk:'ALL', days:5, scope:'default', sel:null, data:null, det:null};
-try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; } catch (e) {}
-const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope})); } catch (e) {} };
+const KD = {fund:{l:'펀더멘털',c:'#58a6ff'},style:{l:'스타일',c:'#bc8cff'},rank:{l:'순위권',c:'#39c5cf'},score:{l:'종합점수',c:'#9aa7b4'},regime:{l:'레짐',c:'#f0883e'}};
+const kb = k => KD[k] ? '<span class="kb" style="color:'+KD[k].c+';border-color:'+KD[k].c+'">'+esc(KD[k].l)+'</span>' : '';
+const FL = {revision:'이익수정',growth:'성장',quality:'퀄리티',value:'밸류',momentum:'모멘텀',lowvol:'저변동'};
+let S = {mk:'ALL', days:5, scope:'default', kind:'all', sel:null, data:null, det:null};
+try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; } catch (e) {}
+const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind})); } catch (e) {} };
 
 function controls() {
   document.getElementById('mk').innerHTML = ['ALL','US','KR','TW'].map(m => '<button type="button" class="btn'+(S.mk===m?' on':'')+'" data-mk="'+m+'">'+(m==='ALL'?'전체 시장':m)+'</button>').join('');
   document.getElementById('dy').innerHTML = [1,5,20].map(d => '<button type="button" class="btn'+(S.days===d?' on':'')+'" data-dy="'+d+'">'+d+'일</button>').join('');
+  document.getElementById('kd').innerHTML = [['all','전체'],['tech','기술'],['fs','펀더멘털·스타일']].map(([k, l]) => '<button type="button" class="btn'+(S.kind===k?' on':'')+'" data-kd="'+k+'">'+l+'</button>').join('');
   const sc = document.getElementById('scope');
   sc.textContent = S.scope === 'all' ? '범위: 전체 종목' : '범위: CMP 보유 + 상위 30';
   sc.className = 'btn' + (S.scope === 'all' ? ' on' : '');
 }
 document.getElementById('mk').addEventListener('click', e => { const b = e.target.closest('[data-mk]'); if (b) { S.mk = b.dataset.mk; save(); load(); } });
 document.getElementById('dy').addEventListener('click', e => { const b = e.target.closest('[data-dy]'); if (b) { S.days = +b.dataset.dy; save(); load(); } });
+document.getElementById('kd').addEventListener('click', e => { const b = e.target.closest('[data-kd]'); if (b) { S.kind = b.dataset.kd; save(); controls(); render(); } });
 document.getElementById('scope').addEventListener('click', () => { S.scope = S.scope === 'all' ? 'default' : 'all'; save(); load(); });
 
 function flowsText(f) {
@@ -140,17 +150,30 @@ async function load() {
 }
 
 function render() {
-  const d = S.data, rows = d.rows || [];
+  const d = S.data, rows = (d.rows || []).filter(r => S.kind === 'all' || (S.kind === 'tech') === (r.kind === 'tech'));
+  S.shown = rows;
   const as = Object.entries(d.asof || {}).map(([m, v]) => m+' '+v).join(' · ');
   document.getElementById('asof').textContent = '기준 ' + (as || '—') + ' · 기술 상태는 매일 갱신 · 기본 범위 = CMP 보유 + 체크리스트 상위 30 (비보유)';
   const b = d.breadth || {};
   document.getElementById('breadth').innerHTML = ORDER.map(k => {
     const x = b[k] || {n:0, prev:0}, delta = x.prev ? (x.n - x.prev >= 0 ? '+' : '') + (x.n - x.prev) + ' vs '+S.days+'일 전' : '';
     return '<div class="card"><div class="k"><span class="dot" style="background:'+ST[k].c+'"></span>'+esc(ST[k].l)+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+x.n+'</span><span class="small num">'+esc(delta)+'</span></div></div>';
-  }).join('') + '<div class="card"><div class="k"><span class="dot" style="background:var(--acc)"></span>전환</div><div class="bar" style="align-items:baseline"><span class="v num">'+rows.length+'</span><span class="small">최근 '+S.days+'거래일</span></div></div>';
+  }).join('') + '<div class="card"><div class="k"><span class="dot" style="background:var(--acc)"></span>변화</div><div class="bar" style="align-items:baseline"><span class="v num">'+rows.length+'</span><span class="small">최근 '+S.days+'거래일</span></div></div>';
   document.getElementById('feedinfo').textContent = (S.scope === 'all' ? '전체 종목' : 'CMP 보유 + 상위 30') + ' · 최근 ' + S.days + '거래일 · ' + rows.length + '건 · 날짜순, 같은 날은 보유 종목 먼저';
-  if (!rows.length) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">이 기간에 상태 전환이 없습니다.</td></tr>'; return; }
+  if (!rows.length) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">이 기간에 변화가 없습니다.</td></tr>'; return; }
   document.getElementById('rows').innerHTML = rows.map((r, i) => {
+    if (r.kind !== 'tech') {
+      const n = (r.news || [])[0];
+      const info = [flowsText(r.flows), n ? '뉴스: ' + esc(n.title) : ''].filter(Boolean).join('<br>');
+      const arrow = r.direction === 'up' ? '▲' : r.direction === 'down' ? '▼' : '';
+      return '<tr tabindex="0" data-i="'+i+'" class="'+(S.sel===r.ticker?'sel':'')+'">'
+        + '<td class="c-date num small">'+esc(r.date.slice(5))+(r.source==='rebuilt'?'<span class="rb">재계산</span>':'')+'</td>'
+        + '<td class="c-tk"><b>'+esc(r.ticker === '_MKT' ? r.market + ' 시장' : r.ticker)+'</b> <span class="tag">'+esc(r.ticker === '_MKT' ? '' : (r.name||''))+'</span><div class="tag">'+esc(r.market)+' · '+esc(r.tag)+'</div></td>'
+        + '<td class="c-chg">'+kb(r.kind)+' '+esc(r.label)+' '+arrow+'</td>'
+        + '<td class="c-why" style="color:var(--fg3)">'+esc(r.why)+'</td>'
+        + '<td class="c-ctx small" style="text-align:right;color:var(--fg2)">'+esc(r.verdict||'')+'</td>'
+        + '<td class="c-info small" style="color:var(--fg3)">'+info+'</td></tr>';
+    }
     const ctx = r.prev_sessions != null ? '이전 '+r.prev_sessions+'일' : '';
     const ctx2 = r.prev_median != null ? '종목 중앙 '+r.prev_median+'일' + (r.prev_pct != null ? ' · '+r.prev_pct+'분위' : '') : '';
     const n = (r.news || [])[0];
@@ -165,7 +188,7 @@ function render() {
   }).join('');
 }
 const rowsEl = document.getElementById('rows');
-const pick = e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.data.rows[+tr.dataset.i]; S.sel = r.ticker; render(); openDetail(r.ticker); };
+const pick = e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; render(); openDetail(r.ticker); };
 rowsEl.addEventListener('click', pick);
 rowsEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); } });
 
@@ -208,9 +231,10 @@ function renderDetail() {
   if (d.events && d.events.length) h += '<div class="h2">최근 전환</div><table class="mini"><tbody>' + d.events.map(e => '<tr><td class="num">'+esc(e.date)+(e.source==='rebuilt'?'<span class="rb">재계산</span>':'')+'</td><td style="text-align:left">'+pill(e.from_state)+' → '+pill(e.to_state)+'</td><td style="text-align:left;color:var(--fg3)">'+esc(e.why)+'</td></tr>').join('') + '</tbody></table>';
   h += '<div class="h2">관련 정보</div><div class="small" style="color:var(--fg3)">'+(d.flows ? '수급 ('+esc(d.flows.source)+'): '+flowsText(d.flows)+'<div class="small">'+esc(d.flows.note||'')+'</div>' : (d.market === 'US' ? '수급: US는 표시하지 않음' : '수급: 아직 수집 전'))+'</div>';
   h += (d.news || []).map(n => '<div class="small"><span class="num">'+esc(n.date)+'</span> '+(n.link ? '<a href="'+esc(n.link)+'" rel="noopener noreferrer" target="_blank">'+esc(n.title)+'</a>' : esc(n.title))+' <span>· '+esc(n.publisher||'')+'</span></div>').join('') || '<div class="small">뉴스 없음</div>';
-  h += '<div class="h2">펀더멘털·스타일</div><div class="small">'+esc(d.fund_style)+'</div>';
+  h += fundHtml(d.fund_style);
   p.innerHTML = h;
   draw();
+  drawRank();
 }
 
 function draw() {
@@ -231,7 +255,49 @@ function draw() {
   g += '<text x="'+(W-2)+'" y="12" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(hi.toFixed(hi > 1000 ? 0 : 2))+'</text><text x="'+(W-2)+'" y="'+(H-3)+'" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(lo.toFixed(lo > 1000 ? 0 : 2))+'</text>';
   svg.innerHTML = g;
 }
-const ro = new ResizeObserver(() => draw());
+function zcol(z) {
+  if (z == null) return '#30363d';
+  const t = Math.max(-2.5, Math.min(2.5, z)) / 2.5;
+  return t >= 0 ? 'rgba(46,160,67,'+(0.15 + 0.85*t).toFixed(2)+')' : 'rgba(248,81,73,'+(0.15 - 0.85*t).toFixed(2)+')';
+}
+function fundHtml(f) {
+  let h = '<div class="h2">펀더멘털·스타일 (주간 CMP 체크리스트)</div>';
+  if (!f || typeof f !== 'object' || !(f.history || []).length) return h + '<div class="small">점수 이력 없음: 체크리스트 유니버스 밖이거나 아직 저장 전입니다.</div>';
+  const hs = f.history, last = hs[hs.length - 1];
+  h += '<div class="small">기준 '+esc(f.asof)+' · 순위 '+(last.rank == null ? '없음' : Math.round(last.rank))+' · 종합 '+(last.score == null ? '—' : Number(last.score).toFixed(2))+' · F '+(last.F == null ? '—' : Number(last.F).toFixed(2))+' · S '+(last.S == null ? '—' : Number(last.S).toFixed(2))+(f.regime ? ' · 레짐 '+esc(f.regime.pmi)+'/'+esc(f.regime.rate) : '')+'</div>';
+  h += '<div class="fig" style="height:120px"><svg id="rankpath" role="img" aria-label="CMP 순위 경로, 20위와 30위 선"></svg></div><div class="small">순위 경로 (위가 1위) · 실선 20위 = 편입, 점선 30위 = 유지 한계</div>';
+  const rows = hs.slice(-12);
+  h += '<div class="h2">팩터 z (최근 '+rows.length+'주)</div><div class="hs"><table class="mini hm"><thead><tr><th>주</th>'+Object.values(FL).map(l => '<th>'+l+'</th>').join('')+'<th>종합</th></tr></thead><tbody>'
+    + rows.slice().reverse().map(r => '<tr><th class="num" style="text-align:left">'+esc(String(r.date).slice(5))+(r.source==='rebuilt'?'<span class="rb">재</span>':'')+'</th>'
+      + Object.keys(FL).concat(['score_raw']).map(k => '<td style="background:'+zcol(r[k])+'">'+(r[k] == null ? '—' : Number(r[k]).toFixed(1))+'</td>').join('') + '</tr>').join('')
+    + '</tbody></table></div>';
+  const cs = (f.contrib || []).filter(c => c.contrib != null);
+  if (cs.length) {
+    const mx = Math.max(...cs.map(c => Math.abs(c.contrib)), 0.01);
+    h += '<div class="h2">종합점수 기여 (최근 주, 근사)</div><table class="mini"><tbody>' + cs.map(c => '<tr><td>'+esc(c.label)+'</td><td class="num">z '+Number(c.z).toFixed(2)+' × '+Number(c.weight).toFixed(2)+'</td><td style="width:45%;text-align:left">'
+      + '<span class="cb" style="width:'+(Math.abs(c.contrib)/mx*100).toFixed(0)+'%;background:'+(c.contrib >= 0 ? '#2ea043' : '#f85149')+'"></span> <span class="num small">'+(c.contrib >= 0 ? '+' : '')+Number(c.contrib).toFixed(2)+'</span></td></tr>').join('')
+      + '</tbody></table><div class="small">이익수정 1/3 + 스타일 2/3 (레짐 가중). 날짜별 재표준화와 13주 평균 전이라 합계는 순위 점수와 비례만 합니다.</div>';
+  }
+  if ((f.events || []).length) h += '<div class="h2">최근 펀더멘털·스타일 변화</div><table class="mini"><tbody>' + f.events.map(e => '<tr><td class="num">'+esc(e.date)+(e.source==='rebuilt'?'<span class="rb">재계산</span>':'')+'</td><td style="text-align:left">'+kb(e.kind)+' '+esc(e.label)+'</td><td style="text-align:left;color:var(--fg3)">'+esc(e.why)+'</td><td style="text-align:left;color:var(--fg2)">'+esc(e.verdict||'')+'</td></tr>').join('') + '</tbody></table>';
+  const th = f.thresholds || {};
+  const ks = Object.keys(FL).concat(['score_raw']).filter(k => th[k] && th[k].k != null);
+  h += '<div class="small">'+(ks.length ? '표시 기준 |Δz| ≥ ' + ks.map(k => (FL[k] || '종합')+' '+Number(th[k].k).toFixed(2)+(th[k].informative ? '' : '*')).join(', ') + ' (* = 예측력 미확인, 큰 변화만 표시)' : '표시 기준 연구 전: 순위권·레짐 변화만 표시')+'. '+esc(f.note||'')+'</div>';
+  return h;
+}
+function drawRank() {
+  const svg = document.getElementById('rankpath');
+  const f = S.det && S.det.fund_style;
+  if (!svg || !f || !f.history) return;
+  const hs = f.history.filter(r => r.rank != null), W = svg.clientWidth, H = svg.clientHeight - 14;
+  if (!W || hs.length < 2) { svg.innerHTML = '<text x="4" y="16" fill="#9aa7b4" font-size="12">순위 이력이 2주 미만</text>'; return; }
+  const mx = Math.max(60, ...hs.map(r => r.rank)), n = hs.length;
+  const X = i => (i / (n - 1) * W).toFixed(1), Y = v => ((v - 1) / (mx - 1) * H).toFixed(1);
+  let g = '<line x1="0" x2="'+W+'" y1="'+Y(20)+'" y2="'+Y(20)+'" stroke="#2ea043" stroke-width="1"/><line x1="0" x2="'+W+'" y1="'+Y(30)+'" y2="'+Y(30)+'" stroke="#d29922" stroke-width="1" stroke-dasharray="3 2"/>';
+  g += '<path d="'+hs.map((r, i) => (i ? 'L' : 'M') + X(i) + ' ' + Y(r.rank)).join('')+'" fill="none" stroke="#7aa7ff" stroke-width="1.6"/>';
+  g += '<text x="2" y="'+(H+12)+'" fill="#9aa7b4" font-size="11">'+esc(hs[0].date)+'</text><text x="'+(W-2)+'" y="'+(H+12)+'" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(hs[n-1].date)+' · '+Math.round(hs[n-1].rank)+'위</text>';
+  svg.innerHTML = g;
+}
+const ro = new ResizeObserver(() => { draw(); drawRank(); });
 ro.observe(document.getElementById('panel'));
 load();
 }

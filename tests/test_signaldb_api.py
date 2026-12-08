@@ -5,8 +5,10 @@ import sqlite3
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from lib import signaldb_api as sa  # noqa: E402
+import signaldb_fs_store as FSS  # noqa: E402
 
 DDL = """
 CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, company_name TEXT);
@@ -19,10 +21,12 @@ CREATE TABLE signaldb_news (market TEXT, ticker TEXT, payload TEXT, updated_at T
 """
 
 
-def db():
+def db(fund=False):
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.executescript(DDL)
+    for s in FSS.DDL:
+        c.execute(s)
     dates = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"]
     for d in dates:
         for t in ("AAA", "BBB", "CCC"):
@@ -44,9 +48,53 @@ def db():
         c.execute("INSERT INTO trend_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (d, t, "US", f, to, 1, 1, 1, n, "why", src, ""))
     c.execute("INSERT INTO signaldb_news VALUES (?,?,?,?)", ("US", "AAA", json.dumps([{"title": "n1"}, {"title": "n2"}]), ""))
 
+    if fund:
+        cl0 = [{"ticker": "AAA", "rank": 25, "score_raw": 0.1, "revision": 0.0, "value": 1.0},
+               {"ticker": "CCC", "rank": 50, "score_raw": 0.0, "revision": 0.0}]
+        cl1 = [{"ticker": "AAA", "rank": 8, "score_raw": 0.3, "revision": 1.2, "value": 1.1, "growth": 0.5},
+               {"ticker": "CCC", "rank": 15, "score_raw": 0.0, "revision": 0.0}]
+        reg0 = {"pmi": "Expansion", "rate": "Rising", "weights": {"value": .333, "momentum": .333}}
+        reg1 = {"pmi": "Slowdown", "rate": "Rising", "weights": {"value": .2, "momentum": .2, "lowvol": .2,
+                                                                 "growth": .2, "quality": .2}}
+        c.execute("CREATE TABLE cmp_checklist (market TEXT, decision_id TEXT, kind TEXT, asof TEXT, tech_asof TEXT, "
+                  "effective_session TEXT, payload TEXT)")
+        for did, asof, cl, rg in (("d1", "2026-11-27", cl0, reg0), ("d2", "2026-12-04", cl1, reg1)):
+            c.execute("INSERT INTO cmp_checklist VALUES (?,?,?,?,?,?,?)",
+                      ("US", did, "decision", asof, None, None,
+                       json.dumps({"checklist": cl, "regime": rg, "rule_version": "cmp-v2.1"})))
+        thr = {"US": {"revision": {"k": 1.0, "informative": False, "verdict": "큰 변화 (예측 신호 아님)"}}}
+
+        def rows_fn(sql, args=None):
+            return [dict(r) for r in c.execute(sql, args or [])]
+
+        def batch_fn(stmts, dry):
+            for sql, a in stmts:
+                c.execute(sql, a or [])
+        FSS.live_step("US", rows_fn, batch_fn, thr=thr)
+        FSS.live_step("US", rows_fn, batch_fn, thr=thr)          # a re-run must not duplicate rows
+
     def q(sql, args=None):
         return [dict(r) for r in c.execute(sql, args or [])]
     return q
+
+
+def test_fund_rows_live_step_and_timeline():
+    q = db(fund=True)
+    ev = q("SELECT date, ticker, type, source FROM fund_events ORDER BY ticker, type")
+    assert ev == [{"date": "2026-12-05", "ticker": "AAA", "type": "band", "source": "live"},
+                  {"date": "2026-12-05", "ticker": "AAA", "type": "revision", "source": "live"},
+                  {"date": "2026-12-05", "ticker": "CCC", "type": "band", "source": "live"},
+                  {"date": "2026-12-05", "ticker": "_MKT", "type": "regime", "source": "live"}], ev
+    assert len(q("SELECT * FROM fund_scores")) == 4
+    r = sa.timeline(q, "US", 1)
+    fr = [x for x in r["rows"] if x["kind"] != "tech"]
+    assert {(x["ticker"], x["type"]) for x in fr} == {("AAA", "band"), ("AAA", "revision"), ("_MKT", "regime")}, fr
+    assert all(x["verdict"] for x in fr)
+    d = sa.detail(q, "AAA")["fund_style"]
+    assert [h["rank"] for h in d["history"]] == [25, 8] and d["asof"] == "2026-12-05"
+    c = {x["factor"]: x for x in d["contrib"]}
+    assert abs(c["revision"]["contrib"] - 0.4) < 1e-9 and d["regime"]["pmi"] == "Slowdown"
+    assert d["thresholds"]["revision"]["k"] == 1.0
 
 
 def test_timeline_default_scope_held_first_and_window():

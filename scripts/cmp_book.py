@@ -243,6 +243,7 @@ def publish(m: str, out: dict, ex, batch, src: str | None = None) -> None:
                       [m, d["id"], d.get("kind"), d.get("scores_asof"), mm.get("tech_asof"), mm.get("effective_session"),
                        json.dumps({"targets": mm.get("target_detail", []), "trades": mm.get("trades", []),
                                    "checklist": mm["checklist"], "decided_at": d.get("decided_at"),
+                                   "regime": mm.get("regime"),
                                    "rule_version": d.get("rule_version")}, ensure_ascii=False)]))
     meta = {"stats": out["stats"], "turnover_total": out["turnover_total"], "exposure": out["exposure"],
             "sectors": out["sectors"], "alerts": out["alerts"], "notes": out["notes"][-50:],
