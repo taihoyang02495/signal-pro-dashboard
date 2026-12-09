@@ -305,6 +305,17 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
         return (ticker, None, str(e)[:200], None, None, None)
 
 
+def log_trend_count(market, session, log):
+    """Log how many trend_states rows are stored for this session (the only
+    place the count is visible: the cloud agent cannot reach Turso)."""
+    try:
+        rs = execute("SELECT COUNT(*) FROM trend_states WHERE market = ? AND date = ?",
+                     [market, session])
+        log.info(f"[{market}] trend_states rows for {session}: {rs.rows[0][0]}")
+    except Exception as e:
+        log.warning(f"[{market}] trend_states count failed: {str(e)[:120]}")
+
+
 # ── DB insert helper (batches results from workers into Turso) ───────────
 
 
@@ -493,6 +504,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
 
     if not tickers:
         log.info(f"[{market}] All {skipped_count} tickers already collected today. Nothing to do.")
+        log_trend_count(market, trading_date, log)
         # A run with nothing new still ran — say so, or every weekend and holiday
         # reads as silence (lib/collect_report.py). An empty universe pages.
         report_run(market, processed=0, skipped=skipped_count, session=trading_date)
@@ -792,6 +804,7 @@ def collect_market(market, n_stocks, years=3, lookback=10, cash=100_000,
     report_run(market, processed=processed, failed=failed, skipped=skipped_count,
                inflections=inflection_count, session=target_session, pending=len(pending))
 
+    log_trend_count(market, target_session, log)
     if skipped_count:
         log.info(f"[{market}] Complete: {processed} processed, {skipped_count} skipped, "
                  f"{failed} failed, {inflection_count} inflections, {elapsed:.1f}s")

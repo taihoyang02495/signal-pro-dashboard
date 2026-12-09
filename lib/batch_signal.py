@@ -1303,7 +1303,7 @@ def fig_to_base64(fig):
 def generate_inflection_chart(result, transitions):
     """
     Generate a 4-panel condensed chart for a stock with signal transitions.
-    Panels: Price+EMAs+BB, RSI, MACD, Volume.
+    Panels: Price+SMA20/SMA120+BB, RSI, MACD, Volume.
     """
     df = result["df"]
     Cl = df["Close"].squeeze()
@@ -1318,9 +1318,10 @@ def generate_inflection_chart(result, transitions):
     Vo_t = Vo.iloc[-tail:]
 
     # Compute indicators
-    e20 = ema(Cl, 20).iloc[-tail:]
-    e50 = ema(Cl, 50).iloc[-tail:]
-    e200 = ema(Cl, 200).iloc[-tail:]
+    # v3 trend display (TY 2026-12-08): SMA20 / SMA120, same lines as the
+    # trend badge (lib/trend_state.py). The old EMA20/50/200 lines are gone.
+    s20 = Cl.rolling(20).mean().iloc[-tail:]
+    s120 = Cl.rolling(120).mean().iloc[-tail:]
     bb_lo, bb_mid, bb_hi = bollinger(Cl)
     bb_lo = bb_lo.iloc[-tail:]
     bb_mid = bb_mid.iloc[-tail:]
@@ -1361,12 +1362,11 @@ def generate_inflection_chart(result, transitions):
     x = np.arange(len(dates))
     date_to_x = {d: i for i, d in enumerate(dates)}
 
-    # Panel 1: Price + EMAs + Bollinger
+    # Panel 1: Price + SMA20/SMA120 + Bollinger
     ax = axes[0]
     ax.plot(x, Cl_t.values, color="#e0e0e0", linewidth=1.2, label="Close")
-    ax.plot(x, e20.values, color="#00bcd4", linewidth=0.8, alpha=0.8, label="EMA20")
-    ax.plot(x, e50.values, color="#ff9800", linewidth=0.8, alpha=0.8, label="EMA50")
-    ax.plot(x, e200.values, color="#e91e63", linewidth=0.8, alpha=0.8, label="EMA200")
+    ax.plot(x, s20.values, color="#00bcd4", linewidth=0.9, alpha=0.9, label="SMA20")
+    ax.plot(x, s120.values, color="#e91e63", linewidth=1.1, alpha=0.9, label="SMA120")
     ax.fill_between(x, bb_lo.values, bb_hi.values, color="#7c4dff", alpha=0.1)
     ax.plot(x, bb_lo.values, color="#7c4dff", linewidth=0.5, alpha=0.4)
     ax.plot(x, bb_hi.values, color="#7c4dff", linewidth=0.5, alpha=0.4)

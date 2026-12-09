@@ -55,3 +55,9 @@ jobs:
       - name: Replay and publish (shadow, monthly)
         if: always()
         run: .venv/bin/python scripts/cmp_book.py --book shadow
+      # Monthly shadow records from trend_states (display only; never feeds ranking):
+      # MA120/20-120 vs MA200/50-200 disagreement, TW COMMON rule shadow book.
+      - name: Trend shadow records (monthly, idempotent)
+        if: always()
+        continue-on-error: true
+        run: .venv/bin/python scripts/trend_shadow_monthly.py

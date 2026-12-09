@@ -167,6 +167,8 @@ jobs:
           python tests/test_actions_usage.py
           python tests/test_cmp_book.py
           python tests/test_trend_state.py
+          python tests/test_trend_shadow_monthly.py
+          python tests/test_portfolio_warning_note.py
           python tests/test_cmp_v2.py
           python tests/test_cmp_weekly.py
           python tests/test_site_auth.py

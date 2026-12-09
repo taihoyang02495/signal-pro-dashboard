@@ -8,8 +8,12 @@ portfolio_api.py — read side of the checklist model portfolio (scripts/cmp_boo
       the full checklist of a decision (latest by default)
   GET /api/portfolio/config, /api/portfolio/backfill?variant=regime|static&market=US|KR|TW
       the 5-year hypothetical backfill (files in cmp_data/, behind the site lock)
+  POST /api/portfolio/warning-note  {market, ticker, onset_date, kind, followed, note}
+      the owner's own record on a review warning: followed = "따름" | "무시" | ""
 
-Read only; every table is cmp_* (the Phase 1 flip book's mp_* tables are separate).
+Read only, except warning-note (owner's memo on cmp_warnings; site lock applies).
+
+Every table is cmp_* (the Phase 1 flip book's mp_* tables are separate).
 """
 import json
 import os
@@ -98,17 +102,50 @@ def portfolio_data():
         except Exception:  # noqa: BLE001
             pass
         try:
-            warns = _rows("SELECT ticker, onset_date, kind, state, ret63, worst63, bench63, followed, note "
+            warns = _rows("SELECT market, ticker, onset_date, kind, state, ret63, worst63, bench63, followed, note "
                           "FROM cmp_warnings WHERE market=? ORDER BY onset_date DESC LIMIT 200", [m])
         except Exception:  # noqa: BLE001  (table appears on the first cmp-book run after deploy)
             warns = []
+        try:
+            shadow = _rows("SELECT month, kind, asof, payload FROM trend_shadow_monthly WHERE market=? "
+                           "ORDER BY month DESC, kind LIMIT 72", [m])
+            for r in shadow:
+                r["payload"] = json.loads(r["payload"]) if r["payload"] else None
+        except Exception:  # noqa: BLE001  (table appears with the first completed month)
+            shadow = []
         return jsonify({"market": m, "nav": nav, "meta": meta, "positions": pos, "fills": fills,
-                        "decisions": decs, "checklist": preview, "warnings": warns})
+                        "decisions": decs, "checklist": preview, "warnings": warns,
+                        "trend_shadow": shadow})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": str(e)}), 500
 
 
 CMP_DATA = os.path.join(os.path.dirname(__file__), "..", "cmp_data")
+
+
+FOLLOWED = ("따름", "무시", "")
+
+
+@app.route("/api/portfolio/warning-note", methods=["POST"])
+def warning_note():
+    """Owner's memo on one review warning. Only followed/note change."""
+    b = request.get_json(silent=True) or {}
+    m = str(b.get("market", "")).upper()
+    followed = str(b.get("followed", "") or "")
+    note = str(b.get("note", "") or "")[:500]
+    keys = [str(b.get(k, "") or "") for k in ("ticker", "onset_date", "kind")]
+    if m not in MARKETS or followed not in FOLLOWED or not all(keys):
+        return jsonify({"error": "market, ticker, onset_date, kind required; followed = 따름|무시|''"}), 400
+    try:
+        r = execute("UPDATE cmp_warnings SET followed=?, note=? "
+                    "WHERE market=? AND ticker=? AND onset_date=? AND kind=?",
+                    [followed or None, note or None, m, *keys])
+        n = getattr(r, "affected_row_count", None)
+        if n == 0:
+            return jsonify({"error": "warning not found"}), 404
+        return jsonify({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": str(e)}), 500
 
 
 @app.route("/api/portfolio/config")
