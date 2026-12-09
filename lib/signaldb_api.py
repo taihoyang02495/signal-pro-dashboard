@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 
+from lib import bbg_store
 from lib.signaldb_fs import contributions
 from lib.trend_state import STATES
 
@@ -153,7 +154,15 @@ def detail(q, ticker):
             "name": (p or {}).get("name"), "stats": p, "trend": trend, "events": ev,
             "flows": _load(fl[0]["payload"]) if fl else None, "news": _load(nw[0]["payload"]) if nw else [],
             "fund_style": fund_block(q, ticker, market),
+            "valuation": _valuation(q, ticker),
             "caveat": "below bar · 기술 누적 시행 216회 · DSR ≈ 0 · 상태는 예측 신호가 아닌 위치 표시 (G1)"}
+
+
+def _valuation(q, ticker):
+    try:
+        return bbg_store.valuation(q, ticker)
+    except Exception:                    # table not created yet on this database
+        return None
 
 
 def fund_block(q, ticker, market):
