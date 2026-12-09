@@ -86,6 +86,7 @@ def test_valuation_december_year_is_calendar_year():
     # 12m forward: Dec-26..Nov-27 = 1/12 FY26 + 11/12 FY27 vs Dec-25..Nov-26 = 1/12 FY25 + 11/12 FY26
     ntm, ltm = (12 + 11 * 15) / 12, (10 + 11 * 12) / 12
     assert r["NTM"]["pe"] == 18 and abs(r["NTM"]["growth"] - (ntm / ltm - 1)) < 1e-9
+    assert r["NTM"]["method"] == "bf"         # no ≈ on the page for December year-ends
     _put(c, "VLO UN Equity", [("BEST_EPS", "0FY", -1)])
     assert {x["period"]: x for x in BS.valuation(q, "VLO")["rows"]}["CY2026"]["growth"] is None  # loss base
     assert BS.valuation(q, "ZZZ") is None

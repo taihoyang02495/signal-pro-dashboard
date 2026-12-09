@@ -261,6 +261,8 @@ def valuation(q, yahoo: str) -> dict | None:
     a_t = _mi(int(asof[:4]), int(asof[5:7]))
     ntm, ntm_m, _ = flow(a_t + 12)
     ltm, ltm_m, _ = flow(a_t)
+    if m == 12:                          # Dec year-end: the 12-month windows are time-weighted FY1/FY2,
+        ntm_m = ltm_m = "bf"             # the same convention as Bloomberg's blended forward (BF); not an approximation flag
     out = {
         "asof": asof, "source": "Bloomberg consensus (BEST_*), month-end", "labels": lab,
         "fy_end_month": m, "calendarized": m != 12, "labels_known": known,
