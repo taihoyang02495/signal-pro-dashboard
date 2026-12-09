@@ -287,22 +287,51 @@ function renderDetail() {
   drawRank();
 }
 
+function niceTicks(lo, hi, n) {
+  const raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), r = raw / mag;
+  const step = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag, out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10));
+  return {ticks: out, step};
+}
+function fmtPx(v, step) {
+  const d = step >= 1 ? 0 : Math.min(4, Math.ceil(-Math.log10(step)));
+  return v.toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+}
 function draw() {
   const svg = document.getElementById('chart');
   if (!svg || !S.det || !S.det.stats) return;
-  const c = S.det.stats.chart, W = svg.clientWidth, H = svg.clientHeight - 16, n = c.dates.length;
-  if (!W || n < 2) return;
+  const c = S.det.stats.chart, n = c.dates.length;
+  const GR = 52, GB = 18, W = svg.clientWidth - GR, H = svg.clientHeight - GB;
+  if (W <= 0 || n < 2) return;
   const vals = c.close.concat(c.sma20, c.sma120).filter(v => v != null);
-  const lo = Math.min(...vals) * 0.98, hi = Math.max(...vals) * 1.02;
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.04 || hi * 0.02; lo -= pad; hi += pad;
   const X = i => (i / (n - 1) * W).toFixed(1), Y = v => (H - (v - lo) / (hi - lo) * H).toFixed(1);
   const line = (a, col, w, dash) => { let d = '', on = false; a.forEach((v, i) => { if (v == null) { on = false; return; } d += (on ? 'L' : 'M') + X(i) + ' ' + Y(v); on = true; }); return '<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="'+w+'"'+(dash?' stroke-dasharray="3 2"':'')+'/>'; };
   const fills = ['rgba(46,160,67,.16)','rgba(210,153,34,.18)','rgba(139,148,158,.16)','rgba(248,81,73,.18)'];
   let g = '', b0 = 0;
   for (let i = 1; i <= n; i++) if (i === n || c.state[i] !== c.state[b0]) { if (c.state[b0] >= 0) g += '<rect x="'+X(b0)+'" y="0" width="'+Math.max(1, (i - b0) / (n - 1) * W).toFixed(1)+'" height="'+H+'" fill="'+fills[c.state[b0]]+'"/>'; b0 = i; }
+  // price axis (right): gridlines + labels
+  const {ticks, step} = niceTicks(lo, hi, Math.max(3, Math.min(6, Math.floor(H / 40))));
+  const yl = c.close[n - 1] == null ? -99 : +Y(c.close[n - 1]);
+  ticks.filter(v => +Y(v) > 8 && +Y(v) < H - 4).forEach(v => { const y = Y(v); g += '<line x1="0" x2="'+W+'" y1="'+y+'" y2="'+y+'" stroke="#30363d" stroke-width="1" stroke-dasharray="2 3"/>'; if (Math.abs(+y - yl) < 15) return; g += '<text x="'+(W + 6)+'" y="'+(+y + 4)+'" fill="#9aa7b4" font-size="11">'+esc(fmtPx(v, step))+'</text>'; });
+  g += '<line x1="'+W+'" x2="'+W+'" y1="0" y2="'+H+'" stroke="#3d4652" stroke-width="1"/>';
+  // month axis (bottom): tick at the first session of each month; every 2nd label when narrow
+  const firsts = [];
+  for (let i = 1; i < n; i++) if (c.dates[i].slice(0, 7) !== c.dates[i-1].slice(0, 7)) firsts.push(i);
+  const every = W / Math.max(1, firsts.length) < 38 ? 2 : 1;
+  let lastX = -99;
+  const jan = new Set(firsts.filter(i => c.dates[i].slice(5, 7) === '01'));
+  firsts.forEach((i, k) => { const x = X(i), m = c.dates[i].slice(5, 7), yy = c.dates[i].slice(2, 4);
+    g += '<line x1="'+x+'" x2="'+x+'" y1="'+H+'" y2="'+(H + 4)+'" stroke="#6e7781" stroke-width="1"/>';
+    const nextJan = firsts[k + 1] != null && jan.has(firsts[k + 1]) && +X(firsts[k + 1]) - x < 44;
+    if (m !== '01' && (k % every !== 0 || +x - lastX < 44 || nextJan)) return;
+    if (+x > 14 && +x < W - 14) lastX = +x, g += '<text x="'+x+'" y="'+(H + 15)+'" fill="'+(m === '01' ? '#e6edf3' : '#9aa7b4')+'" font-size="11" text-anchor="middle">'+(m === '01' ? esc('20'+yy+'.1') : esc(+m + '월'))+'</text>'; });
+  g += '<line x1="0" x2="'+W+'" y1="'+H+'" y2="'+H+'" stroke="#3d4652" stroke-width="1"/>';
   g += line(c.sma120, '#f0b429', 1.6) + line(c.sma20, '#7aa7ff', 1.2, true) + line(c.close, '#e6edf3', 1.4);
   for (let i = 1; i < n; i++) if (c.state[i] !== c.state[i-1] && c.state[i] >= 0 && c.state[i-1] >= 0) g += '<circle cx="'+X(i)+'" cy="'+Y(c.close[i])+'" r="3.5" fill="'+ST[ORDER[c.state[i]]].c+'" stroke="#0d1117" stroke-width="1.5"/>';
-  g += '<text x="2" y="'+(H+13)+'" fill="#9aa7b4" font-size="11">'+esc(c.dates[0])+'</text><text x="'+(W-2)+'" y="'+(H+13)+'" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(c.dates[n-1])+'</text>';
-  g += '<text x="'+(W-2)+'" y="12" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(hi.toFixed(hi > 1000 ? 0 : 2))+'</text><text x="'+(W-2)+'" y="'+(H-3)+'" fill="#9aa7b4" font-size="11" text-anchor="end">'+esc(lo.toFixed(lo > 1000 ? 0 : 2))+'</text>';
+  const last = c.close[n - 1];
+  if (last != null) g += '<rect x="'+(W + 1)+'" y="'+(+Y(last) - 8)+'" width="'+(GR - 2)+'" height="16" rx="3" fill="#e6edf3"/><text x="'+(W + 6)+'" y="'+(+Y(last) + 4)+'" fill="#0d1117" font-size="11" font-weight="600">'+esc(fmtPx(last, step / 10))+'</text>';
   svg.innerHTML = g;
 }
 function zcol(z) {
