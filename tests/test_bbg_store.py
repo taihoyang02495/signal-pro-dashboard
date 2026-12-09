@@ -64,23 +64,58 @@ def test_valuation_csv_labels_to_month_end_and_off_date_skipped():
     assert v["asof"] == "2026-11-30" and v["labels"] == {"1FY": "2027-08-31"}
 
 
-def test_valuation_block_growth_and_labels():
-    c, q = db()
-    vals = [("BEST_EPS", "0FY", 10), ("BEST_EPS", "1FY", 12), ("BEST_EPS", "2FY", 15),
-            ("BEST_PE_RATIO", "1FY", 20), ("BEST_PE_RATIO", "2FY", 16), ("BEST_PE_RATIO", "BF", 18),
-            ("BEST_PX_BPS_RATIO", "1FY", 3), ("BEST_PX_BPS_RATIO", "2FY", 2.7), ("BEST_PX_BPS_RATIO", "BF", 2.9),
-            ("BEST_PERIOD_END_DATE", "1FY", "2026-12-31")]
+def _put(c, t, vals, date="2026-11-30"):
     for f, p, v in vals:
-        c.execute(BS.UPSERT, BS.row("MU UW Equity", "US", f, p, "2026-11-30", v, "t", "t"))
-    c.execute(BS.UPSERT, BS.row("MU UW Equity", "US", "BEST_PE_RATIO", "BF", "2026-10-31", 30, "t", "t"))
-    v = BS.valuation(q, "MU")
-    assert v["asof"] == "2026-11-30" and v["labels"] == {"1FY": "2026-12-31"}
+        c.execute(BS.UPSERT, BS.row(t, "US", f, p, date, v, "t", "t"))
+
+
+def test_valuation_december_year_is_calendar_year():
+    c, q = db()
+    _put(c, "VLO UN Equity", [
+        ("BEST_EPS", "0FY", 10), ("BEST_EPS", "1FY", 12), ("BEST_EPS", "2FY", 15),
+        ("BEST_PE_RATIO", "1FY", 20), ("BEST_PE_RATIO", "2FY", 16), ("BEST_PE_RATIO", "BF", 18),
+        ("BEST_PX_BPS_RATIO", "1FY", 3), ("BEST_PX_BPS_RATIO", "2FY", 2.7), ("BEST_PX_BPS_RATIO", "BF", 2.9),
+        ("BEST_PERIOD_END_DATE", "1FY", "2026-12-31")])
+    c.execute(BS.UPSERT, BS.row("VLO UN Equity", "US", "BEST_PE_RATIO", "BF", "2026-10-31", 30, "t", "t"))
+    v = BS.valuation(q, "VLO")
+    assert v["asof"] == "2026-11-30" and v["fy_end_month"] == 12 and not v["calendarized"]
     r = {x["period"]: x for x in v["rows"]}
-    assert abs(r["1FY"]["growth"] - 0.2) < 1e-9 and abs(r["2FY"]["growth"] - 0.25) < 1e-9
-    assert r["BF"]["pe"] == 18 and r["1FY"]["pb"] == 3
-    c.execute(BS.UPSERT, BS.row("MU UW Equity", "US", "BEST_EPS", "0FY", "2026-11-30", -1, "t", "t"))
-    assert {x["period"]: x for x in BS.valuation(q, "MU")["rows"]}["1FY"]["growth"] is None  # loss base
+    assert list(r) == ["CY2026", "CY2027", "NTM"]
+    assert r["CY2026"]["pe"] == 20 and r["CY2026"]["pb"] == 3 and r["CY2027"]["pe"] == 16
+    assert abs(r["CY2026"]["growth"] - 0.2) < 1e-9 and abs(r["CY2027"]["growth"] - 0.25) < 1e-9
+    # 12m forward: Dec-26..Nov-27 = 1/12 FY26 + 11/12 FY27 vs Dec-25..Nov-26 = 1/12 FY25 + 11/12 FY26
+    ntm, ltm = (12 + 11 * 15) / 12, (10 + 11 * 12) / 12
+    assert r["NTM"]["pe"] == 18 and abs(r["NTM"]["growth"] - (ntm / ltm - 1)) < 1e-9
+    _put(c, "VLO UN Equity", [("BEST_EPS", "0FY", -1)])
+    assert {x["period"]: x for x in BS.valuation(q, "VLO")["rows"]}["CY2026"]["growth"] is None  # loss base
     assert BS.valuation(q, "ZZZ") is None
+
+
+def test_valuation_august_year_calendarised():
+    c, q = db()
+    _put(c, "MU UW Equity", [
+        ("BEST_EPS", "-1FY", 30), ("BEST_EPS", "0FY", 60), ("BEST_EPS", "1FY", 120), ("BEST_EPS", "2FY", 150),
+        ("BEST_PE_RATIO", "1FY", 4), ("BEST_PE_RATIO", "2FY", 3.2), ("BEST_PE_RATIO", "BF", 3.8),
+        ("BEST_PX_BPS_RATIO", "0FY", 4), ("BEST_PX_BPS_RATIO", "1FY", 2.4), ("BEST_PX_BPS_RATIO", "2FY", 1.6),
+        ("BEST_PERIOD_END_DATE", "0FY", "2026-08-31"), ("BEST_PERIOD_END_DATE", "1FY", "2027-08-31")])
+    v = BS.valuation(q, "MU")
+    assert v["fy_end_month"] == 8 and v["calendarized"]
+    r = {x["period"]: x for x in v["rows"]}
+    px = 4 * 120
+    cy26, cy25, cy27 = (8 * 60 + 4 * 120) / 12, (8 * 30 + 4 * 60) / 12, (8 * 120 + 4 * 150) / 12
+    assert abs(r["CY2026"]["eps"] - cy26) < 1e-9 and abs(r["CY2026"]["growth"] - (cy26 / cy25 - 1)) < 1e-9
+    assert abs(r["CY2026"]["pe"] - px / cy26) < 1e-9 and abs(r["CY2027"]["pe"] - px / cy27) < 1e-9
+    assert r["CY2026"]["mix"] == {"FY2026": 8, "FY2027": 4}
+    b26 = (px / 4) * 8 / 12 + (px / 2.4) * 4 / 12        # Dec-26 is 4 months after the Aug-26 year-end
+    assert abs(r["CY2026"]["pb"] - px / b26) < 1e-9
+    # without the -1FY year the CY2026 growth is unknown, not guessed
+    c.execute("DELETE FROM bbg_values WHERE period='-1FY'")
+    assert {x["period"]: x for x in BS.valuation(q, "MU")["rows"]}["CY2026"]["growth"] is None
+
+
+def test_fy_end_label_in_first_days_belongs_to_previous_month():
+    assert BS._fy_end("2027-01-02") == (2026, 12) and BS._fy_end("2026-08-31") == (2026, 8)
+    assert BS.cy_first("2027-02-28") == 2026 and BS.cy_first("2027-04-30") == 2027
 
 
 def test_detail_valuation_absent_table_is_none():

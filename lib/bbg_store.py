@@ -72,8 +72,80 @@ def _growth(a, b):
     return b / a - 1
 
 
+# ---- calendar-year view (TY 2026-12-09: show calendar years, not fiscal years) ----
+# Bloomberg consensus comes by fiscal year (BEST_FPERIOD_OVERRIDE -1FY..3FY). KR/TW
+# names and most US names end their year in December, so FY = CY. For the rest (US
+# ~117 of 496 on 2026-11-30) a calendar year is the month-weighted blend of the two
+# fiscal years that overlap it (the usual calendarisation, e.g. Aug-FYE MU:
+# CY2026 = 8/12 FY Aug-26 + 4/12 FY Aug-27). Book value is a point in time, so a
+# year-end BPS is interpolated linearly between the fiscal year-ends around it.
+FY_K = {"-1FY": -1, "0FY": 0, "1FY": 1, "2FY": 2, "3FY": 3}
+BPS = "BEST_BPS"
+PX = "PX_LAST"
+
+
+def _mi(y, m):                       # month index
+    return y * 12 + (m - 1)
+
+
+def _fy_end(label):
+    """(year, month) of a fiscal year-end label 'YYYY-MM-DD'. 52/53-week years ending
+    in the first days of a month (e.g. 2027-01-02) belong to the month before."""
+    y, m, d = int(label[:4]), int(label[5:7]), int(label[8:10] or 28)
+    if d <= 7:
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    return y, m
+
+
+def fiscal_frame(labels, asof):
+    """(fy_end_month, end year of 0FY, labels_known). Without labels: assume December
+    and 1FY = the calendar year three months before the as-of date."""
+    for p, k in sorted(FY_K.items(), key=lambda x: abs(x[1])):
+        if labels.get(p):
+            y, m = _fy_end(labels[p])
+            return m, y - k, True
+    return 12, cy_first(asof) - 1, False
+
+
+def cy_first(asof):
+    """First calendar year shown: the year of (as-of minus 3 months), so a January-March
+    as-of still shows the year whose results are not all reported yet."""
+    t = _mi(int(asof[:4]), int(asof[5:7])) - 3
+    return t // 12
+
+
+def _fy_of_month(t, m):
+    """End year of the fiscal year (ending in month m) that contains month index t."""
+    e = t + ((m - 1) - t) % 12
+    return e // 12
+
+
+def flow_window(vals, m, y0, end_t):
+    """Value of a flow (EPS) over the 12 months ending at month index end_t, from
+    fiscal-year values {k: v} (k relative to 0FY ending in y0). None if a needed year is missing."""
+    w = {}
+    for t in range(end_t - 11, end_t + 1):
+        k = _fy_of_month(t, m) - y0
+        w[k] = w.get(k, 0) + 1
+    if any(vals.get(k) is None for k in w):
+        return None, w
+    return sum(vals[k] * n for k, n in w.items()) / 12, w
+
+
+def stock_at(vals, m, y0, t):
+    """Point-in-time value (BPS) at the end of month t, linear between fiscal year-ends."""
+    lo = t - ((t - (m - 1)) % 12)        # last fiscal year-end at or before t
+    k_lo = lo // 12 - y0
+    frac = (t - lo) / 12
+    if frac == 0:
+        return vals.get(k_lo)
+    a, b = vals.get(k_lo), vals.get(k_lo + 1)
+    return None if a is None or b is None else a * (1 - frac) + b * frac
+
+
 def valuation(q, yahoo: str) -> dict | None:
-    """Latest month-end PE/PB/EPS by period for one Yahoo ticker, with EPS growth."""
+    """Latest month-end PE/PB and EPS growth for one Yahoo ticker, by calendar year
+    (CY first, CY next) and 12 months forward."""
     d = q("SELECT MAX(date) AS d FROM bbg_values WHERE yahoo=? AND field IN (?,?)", [yahoo, PE, PB])
     asof = d[0]["d"] if d else None
     if not asof:
@@ -82,25 +154,57 @@ def valuation(q, yahoo: str) -> dict | None:
     v = {(r["field"], r["period"]): r for r in rs}
     num = lambda f, p: (v.get((f, p)) or {}).get("value")  # noqa: E731
     lab = {}
-    for p in ("0FY", "1FY", "2FY"):
+    for p in FY_K:
         for f in LABEL_FIELDS:
             r = v.get((f, p))
             if r and (r.get("value_text") or r.get("value") is not None):
                 lab[p] = str(r.get("value_text") or r.get("value"))[:10]
                 break
-    e0, e1, e2 = num(EPS, "0FY"), num(EPS, "1FY"), num(EPS, "2FY")
+    m, y0, known = fiscal_frame(lab, asof)
+    eps = {k: num(EPS, p) for p, k in FY_K.items()}
+    pe = {k: num(PE, p) for p, k in FY_K.items()}
+    pb = {k: num(PB, p) for p, k in FY_K.items()}
+    px = None                            # price implied by PE x EPS (same currency basis as the EPS)
+    for k in (1, 2, 0, 3):
+        if pe.get(k) and eps.get(k) and eps[k] > 0:
+            px = pe[k] * eps[k]
+            break
+    if px is None:
+        px = num(PX, "")
+    bps = {k: num(BPS, p) for p, k in FY_K.items()}
+    for k in FY_K.values():
+        if bps.get(k) is None and px and pb.get(k):
+            bps[k] = px / pb[k]
+
+    def cy_row(Y):
+        e, w = flow_window(eps, m, y0, _mi(Y, 12))
+        e_prev, _ = flow_window(eps, m, y0, _mi(Y - 1, 12))
+        single = len(w) == 1             # calendar year = one fiscal year: use Bloomberg's ratios as they are
+        k1 = next(iter(w)) if single else None
+        if single:
+            r_pe, r_pb = pe.get(k1), pb.get(k1)
+        else:
+            r_pe = px / e if (px and e and e > 0) else None
+            b = stock_at(bps, m, y0, _mi(Y, 12))
+            r_pb = px / b if (px and b and b > 0) else None
+        return {"period": f"CY{Y}", "year": Y, "pe": r_pe, "pb": r_pb, "eps": e, "eps_prev": e_prev,
+                "growth": _growth(e_prev, e), "loss": e is not None and e <= 0,
+                "mix": {f"FY{y0 + k}": n for k, n in sorted(w.items())}}
+
+    Y1 = cy_first(asof)
+    a_t = _mi(int(asof[:4]), int(asof[5:7]))
+    ntm, _ = flow_window(eps, m, y0, a_t + 12)
+    ltm, _ = flow_window(eps, m, y0, a_t)
     out = {
         "asof": asof, "source": "Bloomberg consensus (BEST_*), month-end", "labels": lab,
+        "fy_end_month": m, "calendarized": m != 12, "labels_known": known,
         "rows": [
-            {"period": "1FY", "pe": num(PE, "1FY"), "pb": num(PB, "1FY"), "eps": e1, "growth": _growth(e0, e1),
-             "loss": e1 is not None and e1 <= 0},
-            {"period": "2FY", "pe": num(PE, "2FY"), "pb": num(PB, "2FY"), "eps": e2, "growth": _growth(e1, e2),
-             "loss": e2 is not None and e2 <= 0},
-            {"period": "BF", "pe": num(PE, "BF") if num(PE, "BF") is not None else num(PE, ""),
-             "pb": num(PB, "BF") if num(PB, "BF") is not None else num(PB, ""), "eps": None, "growth": None},
+            cy_row(Y1), cy_row(Y1 + 1),
+            {"period": "NTM", "pe": num(PE, "BF") if num(PE, "BF") is not None else num(PE, ""),
+             "pb": num(PB, "BF") if num(PB, "BF") is not None else num(PB, ""),
+             "eps": ntm, "eps_prev": ltm, "growth": _growth(ltm, ntm), "loss": ntm is not None and ntm <= 0},
         ],
-        "eps0": e0,
+        "eps0": eps.get(0),
     }
-    if all(r["pe"] is None and r["pb"] is None for r in out["rows"]):
-        return None
+    out["complete"] = not all(r["pe"] is None and r["pb"] is None for r in out["rows"])
     return out
