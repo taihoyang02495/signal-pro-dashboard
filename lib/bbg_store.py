@@ -209,17 +209,37 @@ def valuation(q, yahoo: str) -> dict | None:
             y_, m_ = _fy_end(str(r.get("value_text") or r.get("value"))[:10])
             q1_t = _mi(y_, m_)
 
+    def fy_share(k, end_t):
+        """Share of fiscal year k's EPS that falls in the 12 months ending at end_t, from the
+        quarterly consensus profile of that year (None if its four quarters are not all there
+        or their sum is not positive). Fiscal-year totals stay Bloomberg's FY values (actual
+        for reported years), so pre-report quarterly consensus only sets the shape: past
+        quarters are consensus before the report, not actuals (seen 2026-12-09: NKE Feb-25
+        0.295 vs 0.54 actual)."""
+        if q1_t is None:
+            return None
+        e_k = _mi(y0 + k, m)
+        js = [(e_k - 9 + 3 * i - q1_t) // 3 + 1 for i in range(4)]
+        vals = [qv.get(j) for j in js]
+        if any(x is None for x in vals) or sum(vals) <= 0:
+            return None
+        inw = sum(x for j, x in zip(js, vals) if end_t - 11 <= q1_t + 3 * (j - 1) <= end_t)
+        return inw / sum(vals)
+
     def flow(end_t):
-        """(eps, method) for the 12 months ending at end_t: one fiscal year as is, else the
-        sum of four consensus quarters, else the month-weight blend of two fiscal years."""
+        """(eps, method) for the 12 months ending at end_t: one fiscal year as is; else each
+        overlapping fiscal year's EPS times its quarterly-profile share ('quarters'); a year
+        without four quarters falls back to its month share ('blend', shown as ≈)."""
         e, w = flow_window(eps, m, y0, end_t)
-        if len(w) == 1:
-            return e, "fy", w
-        if q1_t is not None:
-            eq = quarter_window(qv, q1_t, end_t)
-            if eq is not None:
-                return eq, "quarters", w
-        return e, "blend", w
+        if len(w) == 1 or e is None:
+            return e, ("fy" if len(w) == 1 else "blend"), w
+        tot, approx = 0.0, False
+        for k, n in w.items():
+            sh = fy_share(k, end_t)
+            if sh is None:
+                sh, approx = n / 12, True
+            tot += eps[k] * sh
+        return tot, ("blend" if approx else "quarters"), w
 
     def cy_row(Y):
         e, method, w = flow(_mi(Y, 12))
