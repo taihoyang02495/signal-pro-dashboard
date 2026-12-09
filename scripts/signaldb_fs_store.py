@@ -93,6 +93,19 @@ def live_checklists(m, rows_fn):
     return [by[k] for k in sorted(by)]
 
 
+def weekly_baseline(m, before, rows_fn):
+    """Latest rebuilt weekly score rows dated before `before` (same scoring path as the live
+    weekly checklist), or None."""
+    r = rows_fn("SELECT MAX(date) AS d FROM fund_scores WHERE market=? AND source='rebuilt' AND date<?",
+                [m, before])
+    d = r[0]["d"] if r else None
+    if not d:
+        return None
+    rows = rows_fn("SELECT ticker, " + ", ".join(COLS) + " FROM fund_scores "
+                   "WHERE market=? AND source='rebuilt' AND date=?", [m, d])
+    return {"date": d, "rows": rows} if rows else None
+
+
 def live_step(m, rows_fn, batch_fn, dry=False, thr=None):
     thr = thresholds() if thr is None else thr
     tm = thr.get(m) or {}
@@ -104,10 +117,17 @@ def live_step(m, rows_fn, batch_fn, dry=False, thr=None):
         if i == 0:
             continue
         p = cls[i - 1]
-        note = None
+        note, base = None, p["checklist"]
         if p.get("rule_version") != c.get("rule_version"):
             note = f"첫 비교: {p.get('rule_version')} → {c.get('rule_version')} (순위 평활 기간 다름)"
-        ev = F.diff(p["checklist"], c["checklist"], d, tm, note) + F.regime_diff(p.get("regime"), c.get("regime"), d)
+            wk = weekly_baseline(m, d, rows_fn)
+            if wk:
+                # TY 2026-12-09: compare like with like. The monthly cmp-v2 checklist scores
+                # lowvol/momentum from Bloomberg monthly data, the weekly path from Yahoo daily
+                # prices, so a monthly -> weekly diff would flag method changes as changes.
+                base = wk["rows"]
+                note = f"첫 비교: 주간 재계산 {wk['date']} 기준 (같은 계산 경로; 월간 {p.get('rule_version')} 대신)"
+        ev = F.diff(base, c["checklist"], d, tm, note) + F.regime_diff(p.get("regime"), c.get("regime"), d)
         n_ev += len(ev)
         stmts += event_stmts(m, ev, "live")
     last = cls[-1] if cls else None

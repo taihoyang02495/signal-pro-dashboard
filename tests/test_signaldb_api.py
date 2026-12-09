@@ -134,6 +134,42 @@ def test_detail_verdicts_from_bh():
     assert sa.detail(db(), "ZZZ") is None
 
 
+def test_first_weekly_diff_uses_rebuilt_weekly_baseline():
+    """monthly cmp-v2 -> weekly cmp-v2.1: compare against the latest rebuilt weekly rows, not the
+    monthly checklist (different lowvol/momentum inputs), and say so in the row."""
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    for sql in FSS.DDL:
+        c.execute(sql)
+    c.execute("CREATE TABLE cmp_checklist (market TEXT, decision_id TEXT, kind TEXT, asof TEXT, "
+              "effective_session TEXT, decided_at TEXT, payload TEXT)")
+    mon = [{"ticker": "AAA", "rank": 5, "score_raw": 1.0, "lowvol": 0.0}]
+    wk = [{"ticker": "AAA", "rank": 5, "score_raw": 1.0, "lowvol": -1.0}]
+    for did, asof, cl, rv in (("m", "2026-11-30", mon, "cmp-v2"), ("w", "2026-12-11", wk, "cmp-v2.1")):
+        c.execute("INSERT INTO cmp_checklist VALUES (?,?,?,?,?,?,?)",
+                  ("US", did, "decision", asof, None, None, json.dumps({"checklist": cl, "rule_version": rv})))
+
+    def rows_fn(sql, args=None):
+        return [dict(r) for r in c.execute(sql, args or [])]
+
+    def batch_fn(stmts, dry):
+        for sql, a in stmts:
+            c.execute(sql, a or [])
+    thr = {"US": {"lowvol": {"k": 0.5, "informative": False, "verdict": "큰 변화 (예측 신호 아님)"}}}
+    batch_fn(FSS.score_stmts("US", "2026-11-28", [{"ticker": "AAA", "rank": 5, "score_raw": 1.0,
+                                                   "lowvol": -0.9}], "rebuilt"), False)
+    FSS.live_step("US", rows_fn, batch_fn, thr=thr)
+    ev = rows_fn("SELECT date, type, why FROM fund_events WHERE source='live'")
+    assert ev == [], ev                   # -0.9 -> -1.0 is no change; monthly 0.0 -> -1.0 would have been
+    assert FSS.weekly_baseline("US", "2026-12-12", rows_fn)["date"] == "2026-11-28"
+    assert FSS.weekly_baseline("US", "2026-11-28", rows_fn) is None
+    c.execute("DELETE FROM fund_scores WHERE source='rebuilt'")
+    c.execute("DELETE FROM fund_events")
+    FSS.live_step("US", rows_fn, batch_fn, thr=thr)          # no rebuilt rows: falls back to monthly
+    ev = rows_fn("SELECT type, why FROM fund_events WHERE source='live'")
+    assert [e["type"] for e in ev] == ["lowvol"], ev
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
