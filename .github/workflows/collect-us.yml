@@ -123,6 +123,16 @@ jobs:
         run: |
           .venv/bin/python scripts/fill_gaps.py --market US --recent 3
 
+      # v3 trend states for names the collector does not cover (CMP targets, checklist
+      # top 40, portfolio/trend_extra.json): without them their review warnings and
+      # trend badges are blank (26 of 60 CMP targets on 12-08). Display only; only
+      # writes trend_states rows for the session just stored; never fails the run.
+      - name: Trend states for names outside the universe
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          .venv/bin/python scripts/trend_extra.py --market US
+
       # Phase 1 book (scripts/model_portfolio.py): decide in the cloud right after
       # the session lands, so an order never waits for the Mac to wake and is
       # written before the next open (16 of the first 26 fills were not, while the
