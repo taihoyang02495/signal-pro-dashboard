@@ -281,6 +281,7 @@ function renderDetail() {
   if (d.events && d.events.length) h += '<div class="h2">최근 전환</div><table class="mini"><tbody>' + d.events.map(e => '<tr><td class="num">'+esc(e.date)+(e.source==='rebuilt'?'<span class="rb">재계산</span>':'')+'</td><td style="text-align:left">'+pill(e.from_state)+' → '+pill(e.to_state)+'</td><td style="text-align:left;color:var(--fg3)">'+esc(e.why)+'</td></tr>').join('') + '</tbody></table>';
   h += '<div class="h2">관련 정보</div><div class="small" style="color:var(--fg3)">'+(d.flows ? '수급 ('+esc(d.flows.source)+'): '+flowsText(d.flows)+'<div class="small">'+esc(d.flows.note||'')+'</div>' : (d.market === 'US' ? '수급: US는 표시하지 않음' : '수급: 아직 수집 전'))+'</div>';
   h += (d.news || []).map(n => '<div class="small"><span class="num">'+esc(n.date)+'</span> '+(n.link ? '<a href="'+esc(n.link)+'" rel="noopener noreferrer" target="_blank">'+esc(n.title)+'</a>' : esc(n.title))+' <span>· '+esc(n.publisher||'')+'</span></div>').join('') || '<div class="small">뉴스 없음</div>';
+  h += valHtml(d.valuation);
   h += fundHtml(d.fund_style);
   p.innerHTML = h;
   draw();
@@ -338,6 +339,18 @@ function zcol(z) {
   if (z == null) return '#30363d';
   const t = Math.max(-2.5, Math.min(2.5, z)) / 2.5;
   return t >= 0 ? 'rgba(46,160,67,'+(0.15 + 0.85*t).toFixed(2)+')' : 'rgba(248,81,73,'+(0.15 - 0.85*t).toFixed(2)+')';
+}
+function valHtml(v) {
+  let h = '<div class="h2">밸류에이션 (Bloomberg 컨센서스, 월말)</div>';
+  if (!v) return h + '<div class="small">밸류에이션 데이터 없음: 체크리스트 유니버스 밖이거나 아직 적재 전입니다.</div>';
+  const f = (x, d=1) => x == null ? '—' : Number(x).toFixed(d);
+  const g = x => x == null ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
+  const L = {'1FY': '해당년도 (FY1)', '2FY': '다음년도 (FY2)', 'BF': '12개월 선행'};
+  const fy = p => (v.labels || {})[p] ? ' <span class="small">'+esc(String(v.labels[p]).slice(0, 7))+'</span>' : '';
+  h += '<table class="mini"><thead><tr><th>기간</th><th>PE</th><th>PB</th><th>EPS 성장률</th></tr></thead><tbody>'
+    + v.rows.map(r => '<tr><td>'+esc(L[r.period] || r.period)+fy(r.period)+'</td><td class="num">'+f(r.pe)+'</td><td class="num">'+f(r.pb, 2)+'</td><td class="num">'+(r.period === 'BF' ? '<span class="small">—</span>' : g(r.growth))+'</td></tr>').join('')
+    + '</tbody></table><div class="small">기준 '+esc(v.asof)+' 월말 · 출처 '+esc(v.source)+' · 성장률 = FY1 EPS ÷ 직전 실적 EPS(FY0) − 1, FY2 ÷ FY1 − 1 · 기준 EPS가 0 이하이면 표시하지 않음 · 월 1회 갱신</div>';
+  return h;
 }
 function fundHtml(f) {
   let h = '<div class="h2">펀더멘털·스타일 (주간 CMP 체크리스트)</div>';
