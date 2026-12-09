@@ -128,6 +128,31 @@ function sortable(id){ const t=document.getElementById(id); if(!t) return;
     rows.sort((a,b)=>{ const A=a.cells[i].dataset.v??a.cells[i].innerText, B=b.cells[i].dataset.v??b.cells[i].innerText; const x=parseFloat(A), y=parseFloat(B);
       const r=(!isNaN(x)&&!isNaN(y))? x-y : String(A).localeCompare(String(B)); return asc?r:-r; }); rows.forEach(r=>t.tBodies[0].appendChild(r)); }); }
 
+function shadowCard(rows){
+  const ma=rows.filter(r=>r.kind==="ma_compare").map(r=>{const p=r.payload||{};
+    return `<tr><td class="l">${esc(r.month)}</td><td>${p.n??""}</td><td>${p.below120??""} / ${p.below200??""}</td><td>${pct(p.position_disagree,0)}</td><td>${p.align_down_20_120??""} / ${p.align_down_50_200??""}</td><td>${pct(p.align_disagree,0)}</td></tr>`}).join("");
+  const tw=rows.filter(r=>r.kind==="common_result").map(r=>{const p=r.payload||{};
+    return `<tr><td class="l">${esc(r.month)}</td><td>${p.n_held??0}</td><td class="${cls(p.book)}">${pct(p.book)}</td><td>${pct(p.ew_universe)}</td><td class="${cls(p.excess)}">${pct(p.excess)}</td><td>${num(p.random_pctile,0)}</td></tr>`}).join("");
+  const empty='<tr><td class="l dim" colspan="6">첫 월말이 지나면 기록됩니다.</td></tr>';
+  return `<div class="card"><h2>추세 표시 그림자 비교 (월말) <small>선택 = 120일선 + 20/120 · 사전등록 선택 = 200일선 + 50/200 · 표시만, 순위·주문에 쓰지 않음</small></h2>
+    <table><thead><tr><th class="l">월</th><th>종목 수</th><th>120일선 아래 / 200일선 아래</th><th>위치 불일치</th><th>20/120 역배열 / 50/200 역배열</th><th>배열 불일치</th></tr></thead><tbody>${ma||empty}</tbody></table>`
+    + (MKT==="TW" ? `<h2 style="margin-top:10px">대만 공통규칙 그림자 장부 <small>12-1 모멘텀 상위 20% + 200일선 위, 동일가중, 월간 · 기준 미달 규칙 · 12개월 뒤 누적 초과수익 0 이하이고 무작위 하위 10%면 중단 (2027-12 검토)</small></h2>
+    <table><thead><tr><th class="l">보유 월</th><th>종목 수</th><th>장부</th><th>전체 동일가중</th><th>초과</th><th>무작위 대비 백분위</th></tr></thead><tbody>${tw||empty}</tbody></table>` : "")
+    + `</div>`;
+}
+function noteCell(w){
+  const k=esc(JSON.stringify({market:w.market||MKT,ticker:w.ticker,onset_date:w.onset_date,kind:w.kind}));
+  const opt=v=>`<option value="${v}"${(w.followed||"")===v?" selected":""}>${v||"—"}</option>`;
+  return `<span class="wn" data-k="${k}"><select onchange="saveNote(this)">${opt("")}${opt("따름")}${opt("무시")}</select> <input size="18" placeholder="메모" value="${esc(w.note||"")}" onchange="saveNote(this)"> <small class="dim"></small></span>`;
+}
+async function saveNote(el){
+  const box=el.closest(".wn"), msg=box.querySelector("small");
+  const body={...JSON.parse(box.dataset.k), followed:box.querySelector("select").value, note:box.querySelector("input").value};
+  msg.textContent="저장 중…";
+  try{ const r=await fetch("/api/portfolio/warning-note",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+       msg.textContent = r.ok ? "저장됨" : "실패 "+r.status; }
+  catch(e){ msg.textContent="실패"; }
+}
 async function load(){
   const main=document.getElementById("main"); main.innerHTML='<div class="meta">Loading…</div>';
   let d; try { d = await fetch("/api/portfolio/data?market="+MKT).then(r=>r.json()); } catch(e){ main.innerHTML='<div class="err">'+e+'</div><div id="bf"></div>'; loadBF(); return; }
@@ -143,7 +168,7 @@ async function load(){
   document.getElementById("asof").innerHTML = `점수 기준 ${esc(cl.asof||"—")} · 테크니컬 ${esc(cl.tech_asof||"—")} · 최근 세션 ${esc(m.last_session||"—")} · 갱신 ${esc(m.updated_at||"—")} UTC`;
   const extra=[["보유 종목",String((d.positions||[]).length),""],["누적 회전율",pct(m.turnover_total,0),""]];
   const al=(m.alerts||[]).map(a=>`<tr><td class="l">${esc(a.ticker)}</td><td class="l">${a.kind==="exit-near"?'<span class="tag warn">편출 임박</span>':'<span class="tag sell">검토</span>'}</td><td class="l dim">${esc(a.detail)}${a.since?' · '+esc(a.since)+'부터':''}</td></tr>`).join("") || '<tr><td class="l dim" colspan="3">경고 없음</td></tr>';
-  const wl=(d.warnings||[]).map(w=>`<tr><td class="l">${esc(w.onset_date)}</td><td class="l">${esc(w.ticker)}</td><td class="l">${esc(WKL[w.kind]||w.kind)}</td><td class="${cls(w.ret63)}">${pct(w.ret63)}</td><td class="neg">${pct(w.worst63)}</td><td>${pct(w.bench63)}</td><td class="l dim">${esc(w.followed||"")}</td></tr>`).join("")
+  const wl=(d.warnings||[]).map(w=>`<tr><td class="l">${esc(w.onset_date)}</td><td class="l">${esc(w.ticker)}</td><td class="l">${esc(WKL[w.kind]||w.kind)}</td><td class="${cls(w.ret63)}">${pct(w.ret63)}</td><td class="neg">${pct(w.worst63)}</td><td>${pct(w.bench63)}</td><td class="l">${noteCell(w)}</td></tr>`).join("")
     || '<tr><td class="l dim" colspan="7">아직 기록 없음</td></tr>';
   const ex=m.exposure||{}; const expo=[...FACT,"F","S"].map(f=>{const v=ex[f]; const w=Math.min(Math.abs(v||0)/1.5,1)*80;
     return `<tr><td class="l">${FLAB[f]}</td><td>${num(v)}</td><td class="l"><span class="bar"><i style="left:${v>=0?80:80-w}px;width:${w}px;background:${v>=0?'var(--pos)':'var(--neg)'}"></i></span></td></tr>`}).join("");
@@ -167,7 +192,7 @@ async function load(){
    <div class="grid2"><div class="card"><h2>체크리스트 상위 40 <small>${esc(cl.decision_id||"")} (${esc(cl.kind||"")}) · 보유 = 파란 행</small></h2><table id="tc"><thead><tr><th>순위</th><th class="l">티커</th><th class="l">종목</th><th class="l">섹터</th><th>종합</th><th>F%</th><th>S%</th><th>추세</th>${FACT.map(f=>`<th>${FLAB[f]}</th>`).join("")}<th class="l"></th></tr></thead><tbody>${top}</tbody></table></div>
     <div class="card"><h2>섹터 비중 <small>포트 vs 유니버스 동일가중</small></h2><table><thead><tr><th class="l">섹터</th><th>포트</th><th>유니버스</th><th>차이</th></tr></thead><tbody>${sec}</tbody></table></div></div>
    <div class="card"><h2>편입·편출 기록</h2><table id="tf"><thead><tr><th class="l">체결일</th><th class="l">구분</th><th class="l">티커</th><th class="l">종목</th><th>체결가(시가)</th><th>비중</th><th>비용(NAV)</th><th class="l">사유</th><th class="l">결정</th></tr></thead><tbody>${fills}</tbody></table></div>
-   <div class="card"><h2>검토 경고 기록 <small>보유 종목 · 63거래일 뒤 결과는 그때 채워짐 · 벤치마크 = ${esc(m.benchmark||"")}</small></h2><table id="tw"><thead><tr><th class="l">경고일</th><th class="l">티커</th><th class="l">종류</th><th>63일 수익률</th><th>63일 최대 하락</th><th>벤치마크 63일</th><th class="l">따름/무시</th></tr></thead><tbody>${wl}</tbody></table></div>
+   <div class="card"><h2>검토 경고 기록 <small>보유 종목 · 63거래일 뒤 결과는 그때 채워짐 · 벤치마크 = ${esc(m.benchmark||"")}</small></h2><table id="tw"><thead><tr><th class="l">경고일</th><th class="l">티커</th><th class="l">종류</th><th>63일 수익률</th><th>63일 최대 하락</th><th>벤치마크 63일</th><th class="l">따름/무시</th></tr></thead><tbody>${wl}</tbody></table></div>${shadowCard(d.trend_shadow||[])}
    <div class="card"><h2>결정 기록 <small>portfolio/decisions/*.json</small></h2><table><thead><tr><th class="l">결정</th><th class="l">종류</th><th>점수 기준</th><th>테크 기준</th><th>체결 세션</th></tr></thead><tbody>${decs}</tbody></table></div>`;
   ["tp","tc","tf","tw"].forEach(sortable);
   loadBF();

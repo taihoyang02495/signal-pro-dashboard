@@ -1457,9 +1457,8 @@ function drawPriceSignals(d, el) {
     x: ind.dates, y: ind.close, name: 'Close', xaxis: 'x', yaxis: 'y',
     line: { color: '#e6edf3', width: 2 }, type: 'scatter', mode: 'lines',
   });
-  traces.push({ x: ind.dates, y: ind.ema20, name: 'EMA 20', xaxis: 'x', yaxis: 'y', line: { color: '#58a6ff', width: 0.9, dash: 'dot' }, type: 'scatter', mode: 'lines', opacity: 0.7 });
-  traces.push({ x: ind.dates, y: ind.ema50, name: 'EMA 50', xaxis: 'x', yaxis: 'y', line: { color: '#d29922', width: 0.9, dash: 'dot' }, type: 'scatter', mode: 'lines', opacity: 0.7 });
-  traces.push({ x: ind.dates, y: ind.ema200, name: 'EMA 200', xaxis: 'x', yaxis: 'y', line: { color: '#bc8cff', width: 0.9, dash: 'dot' }, type: 'scatter', mode: 'lines', opacity: 0.7 });
+  traces.push({ x: ind.dates, y: ind.sma20, name: 'SMA 20', xaxis: 'x', yaxis: 'y', line: { color: '#58a6ff', width: 1 }, type: 'scatter', mode: 'lines', opacity: 0.85 });
+  traces.push({ x: ind.dates, y: ind.sma120, name: 'SMA 120', xaxis: 'x', yaxis: 'y', line: { color: '#f778ba', width: 1.4 }, type: 'scatter', mode: 'lines', opacity: 0.9 });
 
   // BUY markers
   if (buys.length) {
@@ -1651,11 +1650,10 @@ function drawIndicatorChart(d, el) {
   if (!ind || !ind.dates) { el.innerHTML = '<p style="padding:20px;color:#8b949e">No indicator data</p>'; return; }
 
   const traces = [];
-  // Price + EMAs + Bollinger
+  // Price + SMA20/SMA120 (trend badge lines) + Bollinger
   traces.push({ x: ind.dates, y: ind.close, name: 'Close', yaxis: 'y', line: { color: '#e6edf3', width: 1.2 } });
-  traces.push({ x: ind.dates, y: ind.ema20, name: 'EMA 20', yaxis: 'y', line: { color: '#58a6ff', width: 0.8 } });
-  traces.push({ x: ind.dates, y: ind.ema50, name: 'EMA 50', yaxis: 'y', line: { color: '#d29922', width: 0.8 } });
-  traces.push({ x: ind.dates, y: ind.ema200, name: 'EMA 200', yaxis: 'y', line: { color: '#bc8cff', width: 0.8 } });
+  traces.push({ x: ind.dates, y: ind.sma20, name: 'SMA 20', yaxis: 'y', line: { color: '#58a6ff', width: 0.9 } });
+  traces.push({ x: ind.dates, y: ind.sma120, name: 'SMA 120', yaxis: 'y', line: { color: '#f778ba', width: 1.3 } });
   traces.push({ x: ind.dates, y: ind.bb_upper, name: 'BB Upper', yaxis: 'y', line: { color: '#30363d', width: 0.5 }, showlegend: false });
   traces.push({ x: ind.dates, y: ind.bb_lower, name: 'BB Lower', yaxis: 'y', line: { color: '#30363d', width: 0.5 }, fill: 'tonexty', fillcolor: 'rgba(48,54,61,0.15)', showlegend: false });
 
