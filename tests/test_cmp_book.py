@@ -164,6 +164,38 @@ def test_review_warnings_from_trend_both_kinds():
     assert R.warning_outcome({"ticker": "A", "onset_date": "d050"}, ac, "SPY", sess) is None   # not 63 sessions yet
 
 
+def test_runner_retries_then_refuses_to_publish_without_prices():
+    """2026-12-09: one ticker's download failed (yfinance cache locked) and the book showed it
+    unfilled. Retry it alone; if still missing, raise instead of publishing a wrong book."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "cmp_runner2", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "cmp_book.py"))
+    R = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(R)
+    calls = []
+
+    def fake_download(tickers, start, threads, ao, ac, ro, rc):
+        calls.append(list(tickers))
+        for t in tickers:
+            if t == "BAD" or (t == "FLAKY" and len(calls) == 1):
+                continue
+            ao[t] = ac[t] = ro[t] = rc[t] = {"2026-12-07": 1.0}
+    R._download = fake_download
+    ao, ac, ro, rc = R.prices(["A", "FLAKY", "BAD"], "2026-12-01")
+    assert "FLAKY" in ac and "BAD" not in ac
+    assert ["FLAKY"] in calls[1:] and calls[1:].count(["BAD"]) == 2
+    decs = R.load_decisions()
+    if not decs:
+        return
+    R.prices = lambda tick, start: ({}, {}, {}, {})
+    try:
+        R.build_market("KR", decs, today="2026-12-09")
+    except R.MissingPrices:
+        pass
+    else:
+        raise AssertionError("expected MissingPrices")
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_") and callable(v):

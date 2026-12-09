@@ -57,12 +57,34 @@ def load_decisions(dec_dir: str = DEC_DIR) -> list[dict]:
     return [json.load(open(f)) for f in sorted(glob.glob(os.path.join(dec_dir, "*.json")))]
 
 
-def prices(tickers: list[str], start: str) -> tuple[dict, dict, dict, dict]:
-    """(adj_open, adj_close, raw_open, raw_close) as {ticker: {date: px}}."""
-    import yfinance as yf
+class MissingPrices(RuntimeError):
+    """A book ticker has no prices after retries: publishing would show it unfilled (cash)."""
+
+
+def prices(tickers: list[str], start: str, retries: int = 2) -> tuple[dict, dict, dict, dict]:
+    """(adj_open, adj_close, raw_open, raw_close) as {ticker: {date: px}}.
+    Tickers that come back empty (e.g. 2026-12-09 CNC: yfinance cache 'database is locked')
+    are downloaded again one by one, without threads, up to `retries` times."""
     ao, ac, ro, rc = {}, {}, {}, {}
-    df = yf.download(sorted(set(tickers)), start=start, auto_adjust=False, progress=False,
-                     group_by="ticker", threads=True)
+    _download(sorted(set(tickers)), start, True, ao, ac, ro, rc)
+    for _ in range(retries):
+        miss = sorted(set(tickers) - set(ac))
+        if not miss:
+            break
+        print("price retry:", miss)
+        for t in miss:
+            _download([t], start, False, ao, ac, ro, rc)
+    return ao, ac, ro, rc
+
+
+def _download(tickers: list[str], start: str, threads: bool, ao, ac, ro, rc) -> None:
+    import yfinance as yf
+    try:
+        df = yf.download(tickers, start=start, auto_adjust=False, progress=False,
+                         group_by="ticker", threads=threads)
+    except Exception as e:                      # a retry handles it
+        print("download error:", tickers[:5], e)
+        return
     for t in set(tickers):
         try:
             d = df[t] if isinstance(df.columns, pd.MultiIndex) else df
@@ -155,6 +177,9 @@ def build_market(m: str, decs: list[dict], today: str | None = None, trend: dict
     tick = sorted({t for d in trading for t in d["markets"][m]["targets"]} | {B.BENCHMARK[m]})
     start = (pd.Timestamp(first) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
     ao, ac, ro, rc = prices(tick, start) if sess else ({}, {}, {}, {})
+    lost = sorted(t for t in tick if sess and t not in ac)
+    if lost:
+        raise MissingPrices(f"{m}: no prices for {lost} after retries; not publishing")
     bk = [{"id": d["id"], "effective_session": d["markets"][m]["effective_session"],
            "targets": d["markets"][m]["targets"], "cost_side": d["markets"][m].get("cost_side"),
            "carried": d["markets"][m].get("carried")} for d in trading]
@@ -313,7 +338,7 @@ def main() -> None:
     if not a.dry_run:
         from lib.turso_db import execute, execute_batch
         ensure_tables(execute)
-    outs = {}
+    outs, failed = {}, []
     for m in ([a.market] if a.market else ["US", "KR", "TW"]):
         trend = {}
         if not a.dry_run:
@@ -322,7 +347,12 @@ def main() -> None:
                 trend = query_trend_states(None, m)
             except Exception as e:                   # the book must not fail on the display table
                 print(m, "trend_states unavailable:", e)
-        out = build_market(m, decs, trend=trend)
+        try:
+            out = build_market(m, decs, trend=trend)
+        except MissingPrices as e:              # keep the last good publish; fail the run loudly
+            print("ERROR", e)
+            failed.append(m)
+            continue
         if not out:
             continue
         outs[m] = out
@@ -343,6 +373,8 @@ def main() -> None:
                 stmts.append(("INSERT INTO cmp_meta VALUES ('ALL','stats',?) ON CONFLICT(market, key) DO UPDATE "
                               "SET value=excluded.value", [json.dumps(_deep(st))]))
                 execute_batch(stmts)
+    if failed:
+        raise SystemExit(f"not published (missing prices): {failed}")
 
 
 if __name__ == "__main__":
