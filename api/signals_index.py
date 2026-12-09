@@ -346,9 +346,10 @@ function valHtml(v) {
   const f = (x, d=1) => x == null ? '—' : Number(x).toFixed(d);
   const g = x => x == null ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
   const lab = r => r.period === 'NTM' ? '12개월 선행' : (r.year + '년');
-  const fyNote = v.calendarized ? '<div class="small">이 종목은 '+esc(v.fy_end_month)+'월 결산입니다. 달력연도 값은 겹치는 두 회계연도를 개월 수로 가중해 환산했습니다 (예: '+v.rows[0].year+'년 = '+Object.entries(v.rows[0].mix||{}).map(([k,n]) => esc(k)+'('+esc(v.fy_end_month)+'월 결산) × '+n+'/12').join(' + ')+').</div>' : '';
+  const meth = r => !r.method || r.method === 'fy' ? '' : r.method.indexOf('blend') >= 0 ? ' <span class="small" title="분기 컨센서스가 없어 두 회계연도를 개월 수로 가중한 근사치">≈</span>' : '';
+  const fyNote = v.calendarized ? '<div class="small">이 종목은 '+esc(v.fy_end_month)+'월 결산입니다. 달력연도 EPS는 그해에 끝나는 4개 분기의 Bloomberg 컨센서스를 합산했습니다. ≈ 표시는 분기 값이 없어 두 회계연도를 개월 수로 가중한 근사치입니다 (예: '+v.rows[0].year+'년 = '+Object.entries(v.rows[0].mix||{}).map(([k,n]) => esc(k)+' × '+n+'/12').join(' + ')+'). 분기 안에서 이익이 급증하는 종목은 근사치가 크게 틀릴 수 있습니다. PB는 연말 BPS를 두 결산일 사이에서 보간했습니다.</div>' : '';
   h += '<table class="mini"><thead><tr><th>기간</th><th>PE (배)</th><th>PB (배)</th><th>EPS 성장률 (%)</th></tr></thead><tbody>'
-    + v.rows.map(r => '<tr><td>'+esc(lab(r))+'</td><td class="num">'+(r.pe == null && r.loss ? '<span class="small">적자</span>' : r.pe != null && r.pe > 200 ? '&gt;200' : f(r.pe))+'</td><td class="num">'+(r.pb == null && r.pe != null ? '<span class="small">자본잠식·없음</span>' : r.pb != null && r.pb > 100 ? '&gt;100' : f(r.pb, 2))+'</td><td class="num">'+(r.growth == null && r.eps_prev != null && r.eps_prev <= 0 ? '<span class="small">적자 기준</span>' : g(r.growth))+'</td></tr>').join('')
+    + v.rows.map(r => '<tr><td>'+esc(lab(r))+'</td><td class="num">'+(r.pe == null && r.loss ? '<span class="small">적자</span>' : r.pe != null && r.pe > 200 ? '&gt;200' : f(r.pe))+'</td><td class="num">'+(r.pb == null && r.pe != null ? '<span class="small">자본잠식·없음</span>' : r.pb != null && r.pb > 100 ? '&gt;100' : f(r.pb, 2))+'</td><td class="num">'+(r.growth == null && r.eps_prev != null && r.eps_prev <= 0 ? '<span class="small">적자 기준</span>' : g(r.growth))+meth(r)+'</td></tr>').join('')
     + '</tbody></table>' + fyNote
     + '<div class="small">기준 '+esc(v.asof)+' 월말 · 출처 '+esc(v.source)+' · EPS 성장률: 각 연도 EPS ÷ 전년 EPS − 1 (발표된 해는 Bloomberg 컨센서스 기준 실적), 12개월 선행 = 향후 12개월 EPS ÷ 직전 12개월 EPS − 1 (직전 12개월 중 미발표 분기는 추정치) · 기준 EPS가 0 이하이면 성장률 표시 안 함 · 12개월 선행 PE·PB는 Bloomberg BF 값 · 리츠는 EPS 기반 PE·성장률이 의미 없음 · 월 1회 갱신</div>';
   return h;

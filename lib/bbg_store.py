@@ -143,6 +143,27 @@ def stock_at(vals, m, y0, t):
     return None if a is None or b is None else a * (1 - frac) + b * frac
 
 
+def quarter_window(qv, q1_t, end_t):
+    """Sum of the four fiscal quarters whose quarter-end falls in the 12 months ending at
+    month index end_t. qv = {j: eps} with j = 1 for 1FQ (next unreported quarter), 0 for
+    the last reported, -1 ...; q1_t = month index of the 1FQ quarter-end. None if any of
+    the four is missing. This is how Bloomberg itself calendarises (sum of quarters); it
+    follows a ramp inside the fiscal year that the month-weight blend flattens."""
+    js = [j for j in range(-12, 13) if end_t - 11 <= q1_t + 3 * (j - 1) <= end_t]
+    if len(js) != 4 or any(qv.get(j) is None for j in js):
+        return None
+    return sum(qv[j] for j in js)
+
+
+def _fq_key(p):
+    if not p.endswith("FQ"):
+        return None
+    try:
+        return int(p[:-2])
+    except ValueError:
+        return None
+
+
 def valuation(q, yahoo: str) -> dict | None:
     """Latest month-end PE/PB and EPS growth for one Yahoo ticker, by calendar year
     (CY first, CY next) and 12 months forward."""
@@ -176,9 +197,33 @@ def valuation(q, yahoo: str) -> dict | None:
         if bps.get(k) is None and px and pb.get(k):
             bps[k] = px / pb[k]
 
+    # quarterly consensus (BEST_EPS with nFQ overrides), anchored by the 1FQ quarter-end label
+    qv, q1_t = {}, None
+    for (f, p), r in v.items():
+        j = _fq_key(p)
+        if j is None:
+            continue
+        if f == EPS:
+            qv[j] = r.get("value")
+        elif f in LABEL_FIELDS and j == 1 and (r.get("value_text") or r.get("value")):
+            y_, m_ = _fy_end(str(r.get("value_text") or r.get("value"))[:10])
+            q1_t = _mi(y_, m_)
+
+    def flow(end_t):
+        """(eps, method) for the 12 months ending at end_t: one fiscal year as is, else the
+        sum of four consensus quarters, else the month-weight blend of two fiscal years."""
+        e, w = flow_window(eps, m, y0, end_t)
+        if len(w) == 1:
+            return e, "fy", w
+        if q1_t is not None:
+            eq = quarter_window(qv, q1_t, end_t)
+            if eq is not None:
+                return eq, "quarters", w
+        return e, "blend", w
+
     def cy_row(Y):
-        e, w = flow_window(eps, m, y0, _mi(Y, 12))
-        e_prev, _ = flow_window(eps, m, y0, _mi(Y - 1, 12))
+        e, method, w = flow(_mi(Y, 12))
+        e_prev, method_prev, _ = flow(_mi(Y - 1, 12))
         single = len(w) == 1             # calendar year = one fiscal year: use Bloomberg's ratios as they are
         k1 = next(iter(w)) if single else None
         if single:
@@ -189,12 +234,13 @@ def valuation(q, yahoo: str) -> dict | None:
             r_pb = px / b if (px and b and b > 0) else None
         return {"period": f"CY{Y}", "year": Y, "pe": r_pe, "pb": r_pb, "eps": e, "eps_prev": e_prev,
                 "growth": _growth(e_prev, e), "loss": e is not None and e <= 0,
-                "mix": {f"FY{y0 + k}": n for k, n in sorted(w.items())}}
+                "mix": {f"FY{y0 + k}": n for k, n in sorted(w.items())},
+                "method": method if method == method_prev or e_prev is None else f"{method}/{method_prev}"}
 
     Y1 = cy_first(asof)
     a_t = _mi(int(asof[:4]), int(asof[5:7]))
-    ntm, _ = flow_window(eps, m, y0, a_t + 12)
-    ltm, _ = flow_window(eps, m, y0, a_t)
+    ntm, ntm_m, _ = flow(a_t + 12)
+    ltm, ltm_m, _ = flow(a_t)
     out = {
         "asof": asof, "source": "Bloomberg consensus (BEST_*), month-end", "labels": lab,
         "fy_end_month": m, "calendarized": m != 12, "labels_known": known,
@@ -202,7 +248,8 @@ def valuation(q, yahoo: str) -> dict | None:
             cy_row(Y1), cy_row(Y1 + 1),
             {"period": "NTM", "pe": num(PE, "BF") if num(PE, "BF") is not None else num(PE, ""),
              "pb": num(PB, "BF") if num(PB, "BF") is not None else num(PB, ""),
-             "eps": ntm, "eps_prev": ltm, "growth": _growth(ltm, ntm), "loss": ntm is not None and ntm <= 0},
+             "eps": ntm, "eps_prev": ltm, "growth": _growth(ltm, ntm), "loss": ntm is not None and ntm <= 0,
+             "method": ntm_m if ntm_m == ltm_m else f"{ntm_m}/{ltm_m}"},
         ],
         "eps0": eps.get(0),
     }

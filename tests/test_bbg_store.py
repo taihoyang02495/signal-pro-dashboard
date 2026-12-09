@@ -113,6 +113,24 @@ def test_valuation_august_year_calendarised():
     assert {x["period"]: x for x in BS.valuation(q, "MU")["rows"]}["CY2026"]["growth"] is None
 
 
+def test_valuation_quarters_used_when_present():
+    c, q = db()
+    vals = [("BEST_EPS", "-1FY", 30), ("BEST_EPS", "0FY", 60), ("BEST_EPS", "1FY", 120), ("BEST_EPS", "2FY", 150),
+            ("BEST_PE_RATIO", "1FY", 4), ("BEST_PERIOD_END_DATE", "0FY", "2026-08-31"),
+            ("BEST_PERIOD_END_DATE", "1FQ", "2026-11-30")]
+    # quarters ending Feb/May/Aug/Nov; 1FQ = Nov-26. CY2026 = Feb26 (j-2) + May26 (j-1) + Aug26 (j0) + Nov26 (j1)
+    qs = {-6: 1, -5: 2, -4: 3, -3: 4, -2: 10, -1: 15, 0: 25, 1: 40, 2: 30, 3: 30, 4: 30, 5: 30}
+    vals += [("BEST_EPS", f"{j}FQ", e) for j, e in qs.items()]
+    _put(c, "MU UW Equity", vals)
+    r = {x["period"]: x for x in BS.valuation(q, "MU")["rows"]}
+    assert r["CY2026"]["eps"] == 90 and r["CY2026"]["eps_prev"] == 10 and r["CY2026"]["method"] == "quarters"
+    assert abs(r["CY2026"]["growth"] - 8.0) < 1e-9 and r["CY2027"]["eps"] == 120
+    assert r["NTM"]["eps"] == 120 and r["NTM"]["eps_prev"] == 90
+    c.execute("DELETE FROM bbg_values WHERE period='5FQ'")
+    r = {x["period"]: x for x in BS.valuation(q, "MU")["rows"]}
+    assert r["CY2027"]["method"] == "blend/quarters" and r["CY2026"]["method"] == "quarters"
+
+
 def test_fy_end_label_in_first_days_belongs_to_previous_month():
     assert BS._fy_end("2027-01-02") == (2026, 12) and BS._fy_end("2026-08-31") == (2026, 8)
     assert BS.cy_first("2027-02-28") == 2026 and BS.cy_first("2027-04-30") == 2027
