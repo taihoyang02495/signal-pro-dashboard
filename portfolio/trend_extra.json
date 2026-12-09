@@ -1,0 +1,6 @@
+{
+ "_note": "Names held in the real account that no collector covers; scripts/trend_extra.py adds their v3 trend state (display only). Edit when holdings change.",
+ "US": ["DRAM", "SOXX"],
+ "KR": [],
+ "TW": []
+}

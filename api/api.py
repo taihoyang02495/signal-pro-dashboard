@@ -696,16 +696,20 @@ def holdings_analyze():
                 }
                 results.append(entry)
             else:
+                # Not collected (e.g. an ETF): the trend row from scripts/trend_extra.py still shows.
+                tr_row = trend_lookup.get(ticker)
                 results.append({
                     "ticker": ticker,
                     "company_name": all_names.get(ticker, ""),
                     "signal": "---",
-                    "close": None,
+                    "close": tr_row.get("close") if tr_row else None,
                     "score": None,
+                    "trend": _trend_view(tr_row),
                     "source": "not_found",
                     "has_transition": False,
                     "flip_from": None, "flip_to": None, "flip_date": None,
-                    "market": "KR" if ticker.endswith((".KS", ".KQ")) else "US",
+                    "market": ("KR" if ticker.endswith((".KS", ".KQ"))
+                               else "TW" if ticker.endswith((".TW", ".TWO")) else "US"),
                 })
                 failed.append(ticker)
 
