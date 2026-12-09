@@ -161,6 +161,28 @@ def test_parse_rss():
     assert parse_rss("<html>Will be right back", 3) == []
 
 
+def test_daily_batch_retries_turso_timeout():
+    import importlib
+    import types
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+    fake = types.ModuleType("lib.turso_db")
+    calls = []
+
+    def execute_batch(stmts):
+        calls.append(len(stmts))
+        if len(calls) == 1:
+            raise TimeoutError("The read operation timed out")
+    fake.execute_batch = execute_batch
+    sys.modules["lib.turso_db"] = fake
+    try:
+        d = importlib.import_module("signaldb_daily")
+        d.time.sleep = lambda s: None
+        d.batch([("SELECT 1", None)] * 250, False)
+    finally:
+        sys.modules.pop("lib.turso_db", None)
+    assert calls == [200, 200, 50]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

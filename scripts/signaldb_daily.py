@@ -70,7 +70,15 @@ def batch(stmts, dry):
         return
     from lib.turso_db import execute_batch
     for i in range(0, len(stmts), 200):
-        execute_batch(stmts[i:i + 200])
+        for attempt in range(4):         # Turso read timeouts seen 2026-12-09 under heavy concurrent load
+            try:
+                execute_batch(stmts[i:i + 200])
+                break
+            except (TimeoutError, OSError) as e:
+                if attempt == 3:
+                    raise
+                print(f"  batch {i // 200}: {type(e).__name__}, retry {attempt + 1}/3")
+                time.sleep(10 * (attempt + 1))
 
 
 def step_live_events(m, dry):
@@ -253,7 +261,13 @@ def main():
     if not sc:
         return
     close = download(sorted(set(sc) | {BENCH[m]}))
-    step_stats(m, sc, close, a.dry_run, names)
+    try:
+        step_stats(m, sc, close, a.dry_run, names)
+    except Exception as e:  # noqa: BLE001 — a stats failure must not skip flows and news
+        print(f"stats failed: {type(e).__name__}: {e}")
+        failed = True
+    else:
+        failed = False
     if not a.skip_flows:
         try:
             if m == "KR":
@@ -265,6 +279,8 @@ def main():
     if not a.skip_news:
         step_news(m, sc, a.dry_run)
     print(f"done in {time.time() - t0:.0f}s")
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
