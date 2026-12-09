@@ -12,7 +12,8 @@ import signaldb_fs_store as FSS  # noqa: E402
 
 DDL = """
 CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, company_name TEXT);
-CREATE TABLE trend_states (date TEXT, ticker TEXT, market TEXT, state TEXT, close REAL);
+CREATE TABLE trend_states (date TEXT, ticker TEXT, market TEXT, state TEXT, close REAL, state_since TEXT,
+                           state_sessions INTEGER, dist120 REAL, gap20_120 REAL);
 CREATE TABLE trend_events (date TEXT, ticker TEXT, market TEXT, from_state TEXT, to_state TEXT, close REAL,
   sma20 REAL, sma120 REAL, prev_sessions INTEGER, why TEXT, source TEXT, logged_at TEXT);
 CREATE TABLE signaldb_stats (market TEXT, ticker TEXT, asof TEXT, tag TEXT, payload TEXT, updated_at TEXT);
@@ -32,7 +33,8 @@ def db(fund=False):
         for t in ("AAA", "BBB", "CCC"):
             c.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", (d, t, "US", t + " Inc"))
     for t, s in (("AAA", "short_break"), ("BBB", "uptrend"), ("CCC", "weak")):
-        c.execute("INSERT INTO trend_states VALUES (?,?,?,?,?)", ("2026-12-08", t, "US", s, 1.0))
+        c.execute("INSERT INTO trend_states VALUES (?,?,?,?,?,?,?,?,?)",
+                  ("2026-12-08", t, "US", s, 1.0, "2026-12-01", 5, 0.01, -0.02))
     pay = {"name": "Alpha", "durations": {"by_state": {"uptrend": {"km_median": 40, "lengths": [10, 30, 50, 70]}}},
            "hits": {"uptrend": {"n": 10, "h": 9, "rate": 0.9, "base": 0.5, "bh_reject": True},
                     "weak": {"n": 8, "h": 4, "rate": 0.5, "base": 0.5, "bh_reject": False},
@@ -104,6 +106,15 @@ def test_timeline_default_scope_held_first_and_window():
     assert rows[0]["held"] and rows[0]["prev_median"] == 40 and rows[0]["prev_pct"] == 50
     assert rows[0]["news"] == [{"title": "n1"}] and rows[0]["name"] == "Alpha"
     assert r["asof"]["US"] == "2026-12-08" and r["breadth"]["uptrend"]["n"] == 1
+
+
+def test_breadth_members_lists_scope_names_per_state():
+    b = sa.timeline(db(), "US", 5)["breadth"]
+    assert [x["ticker"] for x in b["uptrend"]["members"]] == ["BBB"]
+    m = b["short_break"]["members"][0]
+    assert m["ticker"] == "AAA" and m["held"] and m["name"] == "Alpha" and m["sessions"] == 5 and m["since"] == "2026-12-01"
+    assert b["weak"]["members"] == []                                # CCC is outside the default scope
+    assert sum(v["n"] for v in b.values()) == sum(len(v["members"]) for v in b.values())
 
 
 def test_timeline_all_scope_and_days():

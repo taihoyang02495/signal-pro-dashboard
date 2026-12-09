@@ -44,7 +44,8 @@ def _pct_rank(x, lengths):
 
 def timeline(q, market="ALL", days=5, scope="default"):
     days = days if days in DAYS else 5
-    out, breadth, asof = [], {k: {"n": 0, "prev": 0} for k in STATES}, {}
+    out, breadth, asof = [], {k: {"n": 0, "prev": 0, "members": []} for k in STATES}, {}
+    no_state = []
     for m in _markets(market):
         sess = [r["date"] for r in q("SELECT DISTINCT date FROM daily_snapshots WHERE market=? "
                                      "ORDER BY date DESC LIMIT ?", [m, max(days, 6)])]
@@ -80,11 +81,24 @@ def timeline(q, market="ALL", days=5, scope="default"):
         # breadth over the default scope: state counts now vs `days` sessions ago
         if stats:
             ph = ",".join("?" * len(stats))
+            seen = set()
             for col, dt in (("n", sess[0]), ("prev", since)):
-                for r in q(f"SELECT state FROM trend_states WHERE market=? AND date=? AND ticker IN ({ph})",
+                for r in q("SELECT ticker, state, state_since, state_sessions, close, dist120, gap20_120 "
+                           f"FROM trend_states WHERE market=? AND date=? AND ticker IN ({ph})",
                            [m, dt, *stats]):
-                    if r["state"] in breadth:
-                        breadth[r["state"]][col] += 1
+                    if r["state"] not in breadth:
+                        continue
+                    breadth[r["state"]][col] += 1
+                    if col == "n":
+                        t = r["ticker"]
+                        seen.add(t)
+                        breadth[r["state"]]["members"].append({
+                            "ticker": t, "market": m, "name": info.get(t, {}).get("name") or names.get(t),
+                            "tag": stats[t]["tag"], "held": str(stats[t]["tag"]).startswith("CMP 보유"),
+                            "since": r["state_since"], "sessions": r["state_sessions"], "close": r["close"],
+                            "dist120": r["dist120"], "gap20_120": r["gap20_120"], "date": sess[0]})
+            no_state += [{"ticker": t, "market": m, "name": info.get(t, {}).get("name") or names.get(t),
+                          "tag": stats[t]["tag"]} for t in stats if t not in seen]
         # phase 2: weekly fund/style rows; window at least 5 sessions so a weekly batch stays visible
         since_f = sess[min(max(days, 5), len(sess)) - 1]
         for e in q("SELECT * FROM fund_events WHERE market=? AND date>=? ORDER BY date DESC", [m, since_f]):
@@ -104,7 +118,10 @@ def timeline(q, market="ALL", days=5, scope="default"):
             })
     out.sort(key=lambda r: (r["date"], r["held"]), reverse=True)
     return {"rows": out, "asof": asof, "days": days, "scope": scope,
-            "breadth": {k: dict(v, label=STATES[k]) for k, v in breadth.items()},
+            "breadth": {k: dict(v, label=STATES[k], members=sorted(
+                v["members"], key=lambda x: (not x["held"], x["market"], x["sessions"] or 0)))
+                for k, v in breadth.items()},
+            "no_state": no_state,
             "fund_style": FS_NOTE}
 
 

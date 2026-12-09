@@ -43,6 +43,12 @@ h1{margin:0;font-size:26px;line-height:1.15;font-weight:600}
 .breadth{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
 .card{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
 .card .k{font-size:12.5px;color:var(--fg2);display:flex;align-items:center;gap:6px}.card .v{font-size:24px}
+button.card{font:inherit;color:inherit;text-align:left;cursor:pointer;width:100%}button.card:hover{border-color:#3d4652}
+button.card.on{border-color:var(--acc);background:#1f2a3a;box-shadow:inset 0 0 0 1px var(--acc)}
+button.card:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.crumb{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:10px 0 12px;padding:8px 12px;border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:6px;background:var(--bg3);font-size:13.5px}
+.crumb b{color:var(--fg)}.crumb .chip{padding:2px 8px;border-radius:10px;background:#1f2a3a;color:var(--fg3)}.crumb .chip.off{opacity:.45;text-decoration:line-through}
+.crumb .x{margin-left:auto;min-height:32px;padding:4px 10px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%}
 .main{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 .feed{flex:1 1 660px;display:flex;flex-direction:column;gap:8px}
@@ -80,7 +86,7 @@ a{color:var(--acc)}
 <div class="nav-bar"><a href="/" class="nav-link active">Signals DB</a><a href="/dashboard" class="nav-link">Dashboard</a><a href="/holdings" class="nav-link">Holdings</a><a href="/portfolio" class="nav-link">Model Portfolio</a><a href="/ticker" class="nav-link">Single Ticker</a><a href="/legacy" class="nav-link">Legacy (12전략·운영)</a></div>
 <div class="wrap">
  <div class="bar" style="justify-content:space-between;align-items:flex-end">
-  <div><h1>Signals DB · 변화 타임라인</h1>
+  <div><h1 id="title">Signals DB · 변화 타임라인</h1>
    <div class="sub" id="asof">불러오는 중…</div></div>
   <div class="bar">
    <span class="bar" id="mk"></span><span class="sep"></span>
@@ -89,11 +95,12 @@ a{color:var(--acc)}
    <button class="btn" id="scope" type="button"></button>
   </div>
  </div>
+ <div class="crumb" id="crumb" role="status" aria-live="polite"></div>
  <div class="breadth" id="breadth"></div>
  <div class="main">
   <div class="feed">
    <div class="small" id="feedinfo"></div>
-   <div class="tl"><table><thead><tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr></thead>
+   <div class="tl"><table><thead id="thead"><tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr></thead>
     <tbody id="rows"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody></table></div>
    <div class="small">펀더멘털·스타일·순위권·레짐 행 = 주간 CMP 체크리스트 비교 (토요일 날짜, 첫 실시간 비교는 12/12 주간 체크리스트 이후). 표시 기준은 사전등록 연구로 정하며, 예측력이 확인되지 않은 유형은 "큰 변화 (예측 신호 아님)"으로 표시됩니다. 점수 자체가 below bar입니다. <span class="rb">재계산</span> = 12/08까지의 전환은 현재 조정종가로 다시 계산한 이력 (point-in-time 아님). 상태는 예측 신호가 아니라 위치 표시입니다 (G1: 검토 진입 후 63일 내 10% 추가 하락 32-33% vs 기준률 31%).</div>
   </div>
@@ -111,7 +118,11 @@ const pill = k => ST[k] ? '<span class="pill" style="background:'+ST[k].c+'">'+e
 const KD = {fund:{l:'펀더멘털',c:'#58a6ff'},style:{l:'스타일',c:'#bc8cff'},rank:{l:'순위권',c:'#39c5cf'},score:{l:'종합점수',c:'#9aa7b4'},regime:{l:'레짐',c:'#f0883e'}};
 const kb = k => KD[k] ? '<span class="kb" style="color:'+KD[k].c+';border-color:'+KD[k].c+'">'+esc(KD[k].l)+'</span>' : '';
 const FL = {revision:'이익수정',growth:'성장',quality:'퀄리티',value:'밸류',momentum:'모멘텀',lowvol:'저변동'};
-let S = {mk:'ALL', days:5, scope:'default', kind:'all', sel:null, data:null, det:null};
+let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null};
+const TL_HEAD = '<tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr>';
+const ST_HEAD = '<tr><th>상태 진입</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>관련 정보</th></tr>';
+{ const m = /st=(\w+)/.exec(location.hash); if (m && ST[m[1]]) S.st = m[1]; }
+const setHash = () => { try { history.replaceState(null, '', S.st ? '#st=' + S.st : location.pathname + location.search); } catch (e) {} };
 try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; } catch (e) {}
 const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind})); } catch (e) {} };
 
@@ -127,6 +138,8 @@ document.getElementById('mk').addEventListener('click', e => { const b = e.targe
 document.getElementById('dy').addEventListener('click', e => { const b = e.target.closest('[data-dy]'); if (b) { S.days = +b.dataset.dy; save(); load(); } });
 document.getElementById('kd').addEventListener('click', e => { const b = e.target.closest('[data-kd]'); if (b) { S.kind = b.dataset.kd; save(); controls(); render(); } });
 document.getElementById('scope').addEventListener('click', () => { S.scope = S.scope === 'all' ? 'default' : 'all'; save(); load(); });
+document.getElementById('breadth').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (!b) return; const k = b.dataset.st; S.st = (k === 'feed' || S.st === k) ? null : k; setHash(); render(); });
+document.getElementById('crumb').addEventListener('click', e => { if (e.target.closest('[data-clear]')) { S.st = null; setHash(); render(); } });
 
 function flowsText(f) {
   if (!f) return '';
@@ -157,8 +170,11 @@ function render() {
   const b = d.breadth || {};
   document.getElementById('breadth').innerHTML = ORDER.map(k => {
     const x = b[k] || {n:0, prev:0}, delta = x.prev ? (x.n - x.prev >= 0 ? '+' : '') + (x.n - x.prev) + ' vs '+S.days+'일 전' : '';
-    return '<div class="card"><div class="k"><span class="dot" style="background:'+ST[k].c+'"></span>'+esc(ST[k].l)+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+x.n+'</span><span class="small num">'+esc(delta)+'</span></div></div>';
-  }).join('') + '<div class="card"><div class="k"><span class="dot" style="background:var(--acc)"></span>변화</div><div class="bar" style="align-items:baseline"><span class="v num">'+rows.length+'</span><span class="small">최근 '+S.days+'거래일</span></div></div>';
+    return '<button type="button" class="card'+(S.st===k?' on':'')+'" data-st="'+k+'" aria-pressed="'+(S.st===k)+'" title="'+esc(ST[k].l)+' 종목 리스트 보기"><div class="k"><span class="dot" style="background:'+ST[k].c+'"></span>'+esc(ST[k].l)+(S.st===k?' · 리스트 보는 중':'')+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+x.n+'</span><span class="small num">'+esc(delta)+'</span></div></button>';
+  }).join('') + '<button type="button" class="card'+(S.st?'':' on')+'" data-st="feed" aria-pressed="'+(!S.st)+'" title="변화 타임라인 보기"><div class="k"><span class="dot" style="background:var(--acc)"></span>변화'+(S.st?'':' · 보는 중')+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+rows.length+'</span><span class="small">최근 '+S.days+'거래일</span></div></button>';
+  crumb(rows.length);
+  if (S.st) { renderStateList(); return; }
+  document.getElementById('thead').innerHTML = TL_HEAD;
   document.getElementById('feedinfo').textContent = (S.scope === 'all' ? '전체 종목' : 'CMP 보유 + 상위 30') + ' · 최근 ' + S.days + '거래일 · ' + rows.length + '건 · 날짜순, 같은 날은 보유 종목 먼저';
   if (!rows.length) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">이 기간에 변화가 없습니다.</td></tr>'; return; }
   document.getElementById('rows').innerHTML = rows.map((r, i) => {
@@ -186,6 +202,40 @@ function render() {
       + '<td class="c-ctx num" style="text-align:right">'+esc(ctx)+'<div class="small">'+esc(ctx2)+'</div></td>'
       + '<td class="c-info small" style="color:var(--fg3)">'+info+'</td></tr>';
   }).join('');
+}
+const MKL = {ALL:'전체 시장', US:'US', KR:'KR', TW:'TW'};
+const KDL = {all:'전체', tech:'기술', fs:'펀더멘털·스타일'};
+function crumb(nRows) {
+  const sc = S.scope === 'all' ? '전체 종목' : 'CMP 보유 + 상위 30';
+  const b = (S.data.breadth || {})[S.st] || {};
+  const view = S.st ? '상태 리스트: ' + ST[S.st].l : '변화 타임라인';
+  document.getElementById('title').textContent = 'Signals DB · ' + view;
+  document.title = 'Signal Pro — Signals DB · ' + view + ' · ' + MKL[S.mk];
+  const chip = (l, v, off) => '<span class="chip'+(off?' off':'')+'">'+esc(l)+': <b>'+esc(v)+'</b></span>';
+  let h = '<span>보고 있는 화면</span> <b>Signals DB › '+esc(view)+'</b>'
+    + chip('시장', MKL[S.mk])
+    + (S.st ? chip('범위', 'CMP 보유 + 상위 30') + chip('기준일', Object.entries(S.data.asof || {}).map(([m, v]) => m+' '+v.slice(5)).join(' · ') || '—')
+            + chip('기간', S.days+'일', true) + chip('종류', KDL[S.kind], true)
+            + '<span class="small">기간·종류 필터는 상태 리스트에 적용되지 않음 (현재 상태 기준) · '+(b.n||0)+'종목</span>'
+            + '<button type="button" class="btn x" data-clear="1">× 상태 필터 해제</button>'
+          : chip('기간', '최근 '+S.days+'거래일') + chip('종류', KDL[S.kind]) + chip('범위', sc) + '<span class="small">'+nRows+'건 · 상태 카드를 누르면 해당 종목 리스트</span>');
+  document.getElementById('crumb').innerHTML = h;
+}
+function renderStateList() {
+  const b = (S.data.breadth || {})[S.st] || {}, ms = b.members || [];
+  document.getElementById('thead').innerHTML = ST_HEAD;
+  document.getElementById('feedinfo').textContent = ST[S.st].l + ' · ' + ms.length + '종목 · CMP 보유 + 상위 30 · 보유 먼저, 그다음 시장, 최근 진입 먼저'
+    + ((S.data.no_state || []).length ? ' · 상태 데이터 없는 범위 종목 ' + S.data.no_state.length + '개는 어느 카드에도 안 들어감' : '');
+  S.shown = ms;
+  if (!ms.length) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">이 상태인 종목이 없습니다.</td></tr>'; return; }
+  const pctf = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v*100).toFixed(1) + '%';
+  document.getElementById('rows').innerHTML = ms.map((r, i) => '<tr tabindex="0" data-i="'+i+'" class="'+(S.sel===r.ticker?'sel':'')+'">'
+    + '<td class="c-date num small">'+esc(r.since || '—')+'</td>'
+    + '<td class="c-tk"><b>'+esc(r.ticker)+'</b> <span class="tag">'+esc(r.name||'')+'</span><div class="tag">'+esc(r.market)+' · '+esc(r.tag)+'</div></td>'
+    + '<td class="c-chg">'+pill(S.st)+'</td>'
+    + '<td class="c-why small" style="color:var(--fg3)">종가 vs SMA120 '+pctf(r.dist120)+' · SMA20−SMA120 '+pctf(r.gap20_120)+'</td>'
+    + '<td class="c-ctx num" style="text-align:right">'+(r.sessions == null ? '—' : r.sessions+'거래일째')+'</td>'
+    + '<td class="c-info small" style="color:var(--fg3)">기준 '+esc(r.date)+'</td></tr>').join('');
 }
 const rowsEl = document.getElementById('rows');
 const pick = e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; render(); openDetail(r.ticker); };
