@@ -346,10 +346,10 @@ function valHtml(v) {
   const f = (x, d=1) => x == null ? '—' : Number(x).toFixed(d);
   const g = x => x == null ? '—' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
   const L = {'1FY': '해당년도 (FY1)', '2FY': '다음년도 (FY2)', 'BF': '12개월 선행'};
-  const fy = p => (v.labels || {})[p] ? ' <span class="small">'+esc(String(v.labels[p]).slice(0, 7))+'</span>' : '';
+  const fy = p => (v.labels || {})[p] ? ' <span class="small">FY '+esc(String(v.labels[p]).slice(0, 7))+'</span>' : '';
   h += '<table class="mini"><thead><tr><th>기간</th><th>PE</th><th>PB</th><th>EPS 성장률</th></tr></thead><tbody>'
-    + v.rows.map(r => '<tr><td>'+esc(L[r.period] || r.period)+fy(r.period)+'</td><td class="num">'+f(r.pe)+'</td><td class="num">'+f(r.pb, 2)+'</td><td class="num">'+(r.period === 'BF' ? '<span class="small">—</span>' : g(r.growth))+'</td></tr>').join('')
-    + '</tbody></table><div class="small">기준 '+esc(v.asof)+' 월말 · 출처 '+esc(v.source)+' · 성장률 = FY1 EPS ÷ 직전 실적 EPS(FY0) − 1, FY2 ÷ FY1 − 1 · 기준 EPS가 0 이하이면 표시하지 않음 · 월 1회 갱신</div>';
+    + v.rows.map(r => '<tr><td>'+esc(L[r.period] || r.period)+fy(r.period)+'</td><td class="num">'+(r.pe == null && r.loss ? '<span class="small">적자</span>' : r.pe != null && r.pe > 200 ? '&gt;200' : f(r.pe))+'</td><td class="num">'+(r.pb == null && r.pe != null ? '<span class="small">자본잠식·없음</span>' : r.pb != null && r.pb > 100 ? '&gt;100' : f(r.pb, 2))+'</td><td class="num">'+(r.period === 'BF' ? '<span class="small">—</span>' : g(r.growth))+'</td></tr>').join('')
+    + '</tbody></table><div class="small">기준 '+esc(v.asof)+' 월말 · 출처 '+esc(v.source)+' · 성장률 = FY1 EPS ÷ 직전 실적 EPS(FY0, Bloomberg 컨센서스 기준 실적) − 1, FY2 ÷ FY1 − 1 · 기준 EPS가 0 이하이면 표시하지 않음 · FY 연도 표시는 수집일 기준 (10·11월 결산 기업은 월말에 FY1이 아직 지난 회계연도일 수 있음) · 리츠는 EPS 기반 PE·성장률이 의미 없음 · 월 1회 갱신</div>';
   return h;
 }
 function fundHtml(f) {

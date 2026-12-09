@@ -32,7 +32,7 @@ UPSERT = ("INSERT OR REPLACE INTO bbg_values (" + ",".join(COLS) + ") VALUES (" 
 
 # fields the valuation block reads (Bloomberg consensus, BEST_FPERIOD_OVERRIDE as period)
 PE, PB, EPS = "BEST_PE_RATIO", "BEST_PX_BPS_RATIO", "BEST_EPS"
-LABEL_FIELDS = ("BEST_PERIOD_END_DT", "PERIOD_END_DT", "BEST_FPERIOD_LABEL")
+LABEL_FIELDS = ("BEST_PERIOD_END_DATE",)   # with the 0FY/1FY/2FY override; Bloomberg returns it as of the pull day only
 
 
 def yahoo_of(bbg: str, market: str) -> str:
@@ -92,8 +92,10 @@ def valuation(q, yahoo: str) -> dict | None:
     out = {
         "asof": asof, "source": "Bloomberg consensus (BEST_*), month-end", "labels": lab,
         "rows": [
-            {"period": "1FY", "pe": num(PE, "1FY"), "pb": num(PB, "1FY"), "eps": e1, "growth": _growth(e0, e1)},
-            {"period": "2FY", "pe": num(PE, "2FY"), "pb": num(PB, "2FY"), "eps": e2, "growth": _growth(e1, e2)},
+            {"period": "1FY", "pe": num(PE, "1FY"), "pb": num(PB, "1FY"), "eps": e1, "growth": _growth(e0, e1),
+             "loss": e1 is not None and e1 <= 0},
+            {"period": "2FY", "pe": num(PE, "2FY"), "pb": num(PB, "2FY"), "eps": e2, "growth": _growth(e1, e2),
+             "loss": e2 is not None and e2 <= 0},
             {"period": "BF", "pe": num(PE, "BF") if num(PE, "BF") is not None else num(PE, ""),
              "pb": num(PB, "BF") if num(PB, "BF") is not None else num(PB, ""), "eps": None, "growth": None},
         ],

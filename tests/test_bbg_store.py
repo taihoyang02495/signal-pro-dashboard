@@ -49,7 +49,7 @@ def test_valuation_block_growth_and_labels():
     vals = [("BEST_EPS", "0FY", 10), ("BEST_EPS", "1FY", 12), ("BEST_EPS", "2FY", 15),
             ("BEST_PE_RATIO", "1FY", 20), ("BEST_PE_RATIO", "2FY", 16), ("BEST_PE_RATIO", "BF", 18),
             ("BEST_PX_BPS_RATIO", "1FY", 3), ("BEST_PX_BPS_RATIO", "2FY", 2.7), ("BEST_PX_BPS_RATIO", "BF", 2.9),
-            ("BEST_PERIOD_END_DT", "1FY", "2026-12-31")]
+            ("BEST_PERIOD_END_DATE", "1FY", "2026-12-31")]
     for f, p, v in vals:
         c.execute(BS.UPSERT, BS.row("MU UW Equity", "US", f, p, "2026-11-30", v, "t", "t"))
     c.execute(BS.UPSERT, BS.row("MU UW Equity", "US", "BEST_PE_RATIO", "BF", "2026-10-31", 30, "t", "t"))
