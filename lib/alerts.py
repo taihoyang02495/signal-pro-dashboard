@@ -64,6 +64,10 @@ EXPECTED = {
     # the evidence.
     "flip_book": (30, ("US", "KR", "TW")),
 }
+# Flips stopped 2026-12-09 (lib/flip_switch.py): the stopped book must not page.
+from lib.flip_switch import flips_enabled as _flips_enabled  # noqa: E402
+if not _flips_enabled():
+    EXPECTED.pop("flip_book", None)
 
 # Steps that run once per weekday session, after that market's close. The cloud
 # crons are Mon-Fri, so a wall-clock window (30 h) goes red every weekend: Friday's

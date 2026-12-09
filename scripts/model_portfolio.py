@@ -682,6 +682,11 @@ def main() -> int:
     args = ap.parse_args()
     if args.audit_missed:
         return audit_missed(args.market)
+    from lib.flip_switch import flips_enabled
+    if not flips_enabled():
+        # TY 2026-12-09: flips stopped, so the Phase 1 book is frozen as it stands.
+        print(f"[{args.market}] flips are off (lib/flip_switch.py): Phase 1 book not run")
+        return 0
     return run(args.market, dry=args.dry_run)
 
 
