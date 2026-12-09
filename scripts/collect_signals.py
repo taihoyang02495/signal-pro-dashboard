@@ -57,6 +57,7 @@ from lib.turso_db import (
 )
 from lib.signal_pro import ENGINE_VERSION, process_ticker
 from lib.trend_state import trend_state
+from lib.flip_switch import flips_enabled
 from lib.alerts import raise_alert, resolve_alert
 from lib.collect_report import report_run
 from lib.batch_signal import (
@@ -283,9 +284,12 @@ def _process_one_ticker(ticker, start_date, end_date, cash, lookback,
                 })
 
         # ── Detect inflections ──────────────────────────────────────────
-        signal_series = compute_signal_series(result, lookback_days=lookback)
-        transitions = detect_transitions(signal_series)
+        # Off by default since 2026-12-09 (lib/flip_switch.py): no flips are written.
         inflection_list = []
+        transitions = []
+        if flips_enabled():
+            signal_series = compute_signal_series(result, lookback_days=lookback)
+            transitions = detect_transitions(signal_series)
         for trans_date, from_sig, to_sig in transitions:
             inflection_list.append({
                 "date": trans_date.strftime("%Y-%m-%d") if hasattr(trans_date, "strftime") else str(trans_date),

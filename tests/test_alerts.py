@@ -17,6 +17,9 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# The session-step tests below use flip_book as their example step, so they run
+# with the flip switch on. test_flip_book_not_expected_when_flips_off covers off.
+os.environ["FLIPS_ENABLED"] = "true"
 from lib import alerts as A  # noqa: E402
 
 
@@ -211,6 +214,20 @@ def test_notify_cannot_break_the_caller():
         A.notify = lambda *a, **k: None
 
 
+def test_flip_book_not_expected_when_flips_off():
+    # TY 2026-12-09: flips stopped. With the switch off, the stopped flip book must not page.
+    import importlib
+    os.environ["FLIPS_ENABLED"] = "false"
+    try:
+        off = importlib.reload(A)
+        assert "flip_book" not in off.EXPECTED, off.EXPECTED
+        assert "collect" in off.EXPECTED
+    finally:
+        os.environ["FLIPS_ENABLED"] = "true"
+        importlib.reload(A)
+    print("  ✓ flip_book is not expected while flips are off")
+
+
 def main():
     tests = [test_repeat_failure_opens_one_alert_and_notifies_once,
              test_resolve_closes_and_reopen_is_new,
@@ -220,7 +237,8 @@ def main():
              test_weekday_crons_do_not_page_on_weekends,
              test_a_missed_weekday_run_still_pages,
              test_heartbeat_records_the_session,
-             test_notify_cannot_break_the_caller]
+             test_notify_cannot_break_the_caller,
+             test_flip_book_not_expected_when_flips_off]
     print("alerts:")
     for t in tests:
         t()
