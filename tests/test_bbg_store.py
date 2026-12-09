@@ -44,6 +44,26 @@ def test_panel_bf_and_since():
     assert [(r[3], r[4], r[7]) for r in rows] == [("BEST_PE_RATIO", "BF", 12.0), ("PX_LAST", "", 100.0)]
 
 
+def test_valuation_csv_labels_to_month_end_and_off_date_skipped():
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "v.csv")
+    with open(p, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["market", "bbg", "yahoo", "field", "period", "asof", "value"])
+        w.writerow(["US", "MU UW Equity", "MU", "BEST_PE_RATIO", "1FY", "2026-11-30", "4"])
+        w.writerow(["US", "MU UW Equity", "MU", "BEST_EPS", "0FY", "2026-11-30", "73"])
+        w.writerow(["US", "MU UW Equity", "MU", "BEST_EPS", "0FY", "2026-12-09", "73"])
+        w.writerow(["US", "MU UW Equity", "MU", "BEST_PERIOD_END_DATE", "1FY", "2026-12-09", "2027-08-31"])
+    rows = list(L.valuation_rows(p, "t"))
+    assert [(r[3], r[5]) for r in rows] == [("BEST_PE_RATIO", "2026-11-30"), ("BEST_EPS", "2026-11-30"),
+                                            ("BEST_PERIOD_END_DATE", "2026-11-30")]
+    c, q = db()
+    for r in rows:
+        c.execute(BS.UPSERT, r)
+    v = BS.valuation(q, "MU")
+    assert v["asof"] == "2026-11-30" and v["labels"] == {"1FY": "2027-08-31"}
+
+
 def test_valuation_block_growth_and_labels():
     c, q = db()
     vals = [("BEST_EPS", "0FY", 10), ("BEST_EPS", "1FY", 12), ("BEST_EPS", "2FY", 15),

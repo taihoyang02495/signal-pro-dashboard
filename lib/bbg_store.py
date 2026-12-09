@@ -74,7 +74,7 @@ def _growth(a, b):
 
 def valuation(q, yahoo: str) -> dict | None:
     """Latest month-end PE/PB/EPS by period for one Yahoo ticker, with EPS growth."""
-    d = q("SELECT MAX(date) AS d FROM bbg_values WHERE yahoo=? AND field IN (?,?,?)", [yahoo, PE, PB, EPS])
+    d = q("SELECT MAX(date) AS d FROM bbg_values WHERE yahoo=? AND field IN (?,?)", [yahoo, PE, PB])
     asof = d[0]["d"] if d else None
     if not asof:
         return None

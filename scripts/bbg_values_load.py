@@ -40,10 +40,23 @@ def panel_rows(path, market, since, now, freq="M"):
 
 
 def valuation_rows(path, now):
+    """The month-end snapshot. Fiscal-year label rows come back from Bloomberg dated the pull
+    day (no history): store them under the file's month-end. Any other row dated off the
+    month-end (e.g. a pull-day EPS used only to check the labels) is skipped, so the
+    month-end stays the latest date per name."""
+    from collections import Counter
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
-            yield BS.row(r["bbg"], r["market"], r["field"], r.get("period") or "", r["asof"], r["value"],
-                         "bbg-valuation", now, yahoo=r.get("yahoo") or None)
+        rs = list(csv.DictReader(f))
+    me = Counter(r["asof"][:10] for r in rs if r["field"] not in BS.LABEL_FIELDS).most_common(1)
+    me = me[0][0] if me else None
+    for r in rs:
+        d = r["asof"][:10]
+        if r["field"] in BS.LABEL_FIELDS:
+            d = me
+        elif d != me:
+            continue
+        yield BS.row(r["bbg"], r["market"], r["field"], r.get("period") or "", d, r["value"],
+                     "bbg-valuation", now, yahoo=r.get("yahoo") or None)
 
 
 def write(rows, dry):
