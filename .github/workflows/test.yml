@@ -11,14 +11,16 @@ on:
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**',
             'tests/**', '.github/workflows/test.yml',
-            '.github/workflows/collect-*.yml', 'vercel.json']
+            '.github/workflows/collect-*.yml', 'vercel.json',
+            'lib/signaldb_*.py', 'lib/bbg_store.py', 'scripts/signaldb_*.py', 'scripts/bbg_values_load.py', 'api/signals_index.py']
   pull_request:
     paths: ['lib/collect_session.py', 'lib/collect_report.py', 'lib/alerts.py',
             'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'scripts/model_portfolio.py', 'scripts/freshness_check.py', 'scripts/actions_usage.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py', 'lib/rewrite_guard.py', 'lib/pit_flips.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
             'scripts/preliminary_research.py', 'research/harness/**', 'tests/**',
-            '.github/workflows/collect-*.yml', 'vercel.json']
+            '.github/workflows/collect-*.yml', 'vercel.json',
+            'lib/signaldb_*.py', 'lib/bbg_store.py', 'scripts/signaldb_*.py', 'scripts/bbg_values_load.py', 'api/signals_index.py']
   workflow_dispatch:
 
 permissions:
@@ -175,6 +177,7 @@ jobs:
           python tests/test_signaldb.py
           python tests/test_signaldb_api.py
           python tests/test_signaldb_fs.py
+          python tests/test_bbg_store.py
           # The guard that notices a stored row about to be replaced (collect_signals
           # calls it before every write); its test existed but ran in no workflow.
           python tests/test_rewrite_guard.py
