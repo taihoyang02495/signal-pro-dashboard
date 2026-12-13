@@ -182,7 +182,8 @@ def build_market(m: str, decs: list[dict], today: str | None = None, trend: dict
         raise MissingPrices(f"{m}: no prices for {lost} after retries; not publishing")
     bk = [{"id": d["id"], "effective_session": d["markets"][m]["effective_session"],
            "targets": d["markets"][m]["targets"], "cost_side": d["markets"][m].get("cost_side"),
-           "carried": d["markets"][m].get("carried")} for d in trading]
+           "carried": d["markets"][m].get("carried"), "fill_at": d["markets"][m].get("fill_at")}
+          for d in trading]
     res = B.run_book(m, bk, sess, ao, ac)
     bt = B.BENCHMARK[m]
     b0 = ao.get(bt, {}).get(first) or ac.get(bt, {}).get(first)
@@ -195,7 +196,10 @@ def build_market(m: str, decs: list[dict], today: str | None = None, trend: dict
             lastb = 100.0 * bc / b0
         nav.append({**r, "bench": lastb})
     reasons = {(d["id"], t["ticker"]): t["reason"] for d in trading for t in d["markets"][m]["trades"]}
-    fills = [{**f, "px_raw": ro.get(f["ticker"], {}).get(f["date"]), "px_adj": f["px"],
+    at_close = {(d["id"], d["markets"][m]["effective_session"]) for d in trading
+                if d["markets"][m].get("fill_at") == "close"}
+    fills = [{**f, "px_raw": (rc if (f["decision_id"], f["date"]) in at_close else ro).get(f["ticker"], {}).get(f["date"]),
+              "px_adj": f["px"],
               "reason": reasons.get((f["decision_id"], f["ticker"]), "rebalance to equal weight")} for f in res.fills]
     navv = nav[-1]["nav"]
     pos = []

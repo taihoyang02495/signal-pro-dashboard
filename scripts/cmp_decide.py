@@ -103,7 +103,16 @@ def main() -> None:
     ap.add_argument("--kind", default="rebalance", choices=["inception", "rebalance", "monitor"])
     ap.add_argument("--book", default="live", choices=["live", "shadow"],
                     help="live = weekly book (portfolio/decisions); shadow = monthly book (portfolio/shadow_monthly)")
+    ap.add_argument("--fill-at", action="append", default=[], metavar="MKT=YYYY-MM-DD:close",
+                    help="owner override: fill this market at that session's close (repeatable)")
     a = ap.parse_args()
+    override = {}
+    for o in a.fill_at:
+        mk, rest = o.split("=", 1)
+        day, how = rest.split(":", 1)
+        if how != "close":
+            raise SystemExit(f"--fill-at {o}: only ':close' is supported")
+        override[mk] = day
     dec_dir = DEC_DIR if a.book == "live" else SHADOW_DIR
     decided = pd.Timestamp(a.decided_at or datetime.now(timezone.utc).isoformat())
     decided = decided.tz_localize("UTC") if decided.tzinfo is None else decided.tz_convert("UTC")
@@ -140,7 +149,7 @@ def main() -> None:
         tg = [t["ticker"] for t in targets]
         trade_t = {t["ticker"] for t in trades}
         out["markets"][m] = {
-            "effective_session": effective_session(m, decided),
+            "effective_session": override.get(m) or effective_session(m, decided),
             "tech_asof": tech.get(m, {}).get("asof"),
             "regime": last.get("regime"),
             "targets": tg,
@@ -151,6 +160,10 @@ def main() -> None:
                           if r["ticker"] in set(tg) | trade_t | set(held) and r.get("cost_side") is not None},
             "checklist": rows,
         }
+        if m in override:
+            out["markets"][m]["fill_at"] = "close"
+            out["markets"][m]["fill_note"] = ("owner override: filled at the " + override[m] +
+                                              " close, the same close the scores use (no next-open lag)")
         print(m, "eff", out["markets"][m]["effective_session"], "targets", len(targets),
               "trades", len(trades), "carried", len(out["markets"][m]["carried"]),
               "rule", B.RULE_VERSION)
