@@ -119,6 +119,8 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
                weight at that session's open. cost_side overrides the flat per-side
                cost for a name; carried names of the FIRST decision cost nothing
                (they were already held in the backfill the live book continues).
+               fill_at="close" fills that decision at its session's close instead of
+               the open (owner override, e.g. a back-dated fill).
     sessions:  the market's sessions from the first effective session to the
                latest closed one, in order.
     opens/closes: {ticker: {date: price}} on one adjustment basis (total return).
@@ -148,22 +150,25 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
 
     for d in sessions:
         traded = 0.0
+        px = opens                              # fill prices for this session
         while queue and queue[0]["effective_session"] <= d:
             dec = queue.pop(0)
             dec_id = dec["id"]
+            if dec.get("fill_at") == "close":
+                px = closes
             costs = {**costs, **(dec.get("cost_side") or {})}
             carried = set(dec.get("carried") or []) if dec_id == first_id else set()
             tgt = list(dict.fromkeys(dec["targets"]))
             w = 1.0 / len(tgt) if tgt else 0.0
             want = {t: w for t in tgt}
             # mark to the open for sizing (fallback: last close)
-            mk = {t: (_px(opens, t, d) if math.isfinite(_px(opens, t, d)) else last_close.get(t, float("nan")))
+            mk = {t: (_px(px, t, d) if math.isfinite(_px(px, t, d)) else last_close.get(t, float("nan")))
                   for t in units}
             nav_open = cash + sum(units[t] * mk[t] for t in units if math.isfinite(mk[t]))
             dec_nav = nav_open
             # sells: names not in the new target, and trims of held targets
             for t in list(units):
-                p = _px(opens, t, d)
+                p = _px(px, t, d)
                 if not math.isfinite(p):
                     res.notes.append(f"{d} {t}: no open, sell/trim deferred")
                     if t not in want:
@@ -185,7 +190,7 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
             want = {t: wt * nav_open for t, wt in want.items()}   # convert to target values
             deferred -= set(want)
         for t in list(deferred):
-            p = _px(opens, t, d)
+            p = _px(px, t, d)
             if t in units and math.isfinite(p):
                 val = units.pop(t) * p
                 c = cst(t)
@@ -199,7 +204,7 @@ def run_book(market: str, decisions: list[dict], sessions: list[str],
                 deferred.discard(t)
         if want:
             for t in list(want):
-                p = _px(opens, t, d)
+                p = _px(px, t, d)
                 if not math.isfinite(p):
                     continue
                 cur = units.get(t, 0.0) * p

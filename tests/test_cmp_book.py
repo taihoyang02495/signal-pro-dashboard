@@ -196,6 +196,21 @@ def test_runner_retries_then_refuses_to_publish_without_prices():
         raise AssertionError("expected MissingPrices")
 
 
+def test_fill_at_close_uses_that_sessions_close():
+    d = ["2026-12-10", "2026-12-11", "2026-12-14"]
+    opens = {"A": {x: 10.0 for x in d}, "B": {x: 20.0 for x in d}}
+    closes = {"A": {"2026-12-10": 10.0, "2026-12-11": 12.0, "2026-12-14": 12.0},
+              "B": {"2026-12-10": 20.0, "2026-12-11": 25.0, "2026-12-14": 25.0}}
+    decs = [{"id": "i", "effective_session": d[0], "targets": ["A"]},
+            {"id": "w", "effective_session": d[1], "targets": ["B"], "fill_at": "close"}]
+    r = B.run_book("KR", decs, d, opens, closes)
+    w = [f for f in r.fills if f["decision_id"] == "w"]
+    assert {f["side"] for f in w} == {"SELL", "BUY"} and all(f["date"] == d[1] for f in w)
+    assert {f["ticker"]: f["px"] for f in w} == {"A": 12.0, "B": 25.0}
+    # the next session trades nothing and later decisions go back to opens
+    assert r.nav[2]["turnover"] == 0.0
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_") and callable(v):
