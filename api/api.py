@@ -522,9 +522,26 @@ def signals_collect():
 # 10:40 UTC is still well before midnight in Seoul (19:40) and Taipei (18:40).
 ASIA_DISPATCH = ("collect-kr.yml", "collect-tw.yml")
 
+# ── GET /api/cron/dispatch-us ───────────────────────────────────────────────
+# Same idea for the US collector (weekly retro 2026-12-13, approved by TY
+# 2026-12-14). The GitHub `schedule` fire at 21:07 UTC ran 8-14 h late on all
+# five sessions 2026-12-07..12-11 (05:33-10:57 UTC next day); the tightest left
+# ~3.5 h before the next 14:30 UTC open.
+#
+# Two Vercel fires, like the Asia pair. When Yahoo publishes the US daily bar
+# varies: run logs show 248/250 stored at 23:22 UTC on 2026-12-08 (2 h 20 min
+# after the close) but nothing yet at 01:14 UTC 11-04 and 01:25 UTC 11-14, with
+# the 03:2x-03:4x UTC re-dispatch storing 248/250. A pass that finds no bar
+# writes nothing and leaves the session to the next run.
+#   22:15 UTC Mon-Fri  -> catches the early days (Hobby fires 22:15-23:14 UTC)
+#   03:40 UTC Tue-Sat  -> the reliable pass, still ~10 h before the next open
+# collect-us.yml on workflow_dispatch collects the most recent closed session;
+# after a US holiday that session is already stored and the run skips it. The
+# GitHub cron and watchdog.yml stay as backups.
+US_DISPATCH = ("collect-us.yml",)
 
-@app.route("/api/cron/dispatch-asia")
-def cron_dispatch_asia():
+
+def _cron_dispatch(workflows):
     import urllib.request
     import urllib.error
     import json as _json
@@ -539,7 +556,7 @@ def cron_dispatch_asia():
         return jsonify({"error": "GITHUB_TOKEN not configured"}), 500
 
     triggered, errors = [], []
-    for wf in ASIA_DISPATCH:
+    for wf in workflows:
         req = urllib.request.Request(
             f"https://api.github.com/repos/{github_repo}/actions/workflows/{wf}/dispatches",
             data=_json.dumps({"ref": "main"}).encode("utf-8"),
@@ -563,6 +580,16 @@ def cron_dispatch_asia():
 
     status = 200 if not errors else (207 if triggered else 502)
     return jsonify({"triggered": triggered, "errors": errors or None}), status
+
+
+@app.route("/api/cron/dispatch-asia")
+def cron_dispatch_asia():
+    return _cron_dispatch(ASIA_DISPATCH)
+
+
+@app.route("/api/cron/dispatch-us")
+def cron_dispatch_us():
+    return _cron_dispatch(US_DISPATCH)
 
 
 # ── GET /api/signals/strategy-ranking ───────────────────────────────────────

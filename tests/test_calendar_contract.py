@@ -67,7 +67,13 @@ KNOWN_GAPS = {
 GH_COLLECT = {"KR": ".github/workflows/collect-kr.yml",
               "TW": ".github/workflows/collect-tw.yml",
               "US": ".github/workflows/collect-us.yml"}
-VERCEL_DISPATCH = {"/api/cron/dispatch-asia": ("KR", "TW")}
+VERCEL_DISPATCH = {"/api/cron/dispatch-asia": ("KR", "TW"),
+                   "/api/cron/dispatch-us": ("US",)}
+# Vercel Hobby crons fire anywhere in the scheduled hour (docs, 2026-07; seen
+# 08:59/10:49 UTC for 08:10/10:40 in Dec 2026). GitHub `schedule` fires have run
+# 8-14 h late, so every market needs a Vercel fire that still lands in time at
+# the end of that window.
+VERCEL_SLACK = pd.Timedelta(minutes=59)
 
 
 # ── cron parsing (only the forms this repo uses: "M H * * D-D" / lists) ──────
@@ -194,6 +200,30 @@ def test_every_session_has_a_collect_fire_after_its_close():
           + ", ".join(f"{k} {v}" for k, v in worst.items()))
 
 
+def test_every_session_has_a_vercel_fire_even_if_late():
+    fires = collect_fires()
+    worst = {}
+    for market in ("KR", "TW", "US"):
+        vf = [f for f in fires[market] if f[3].startswith("vercel ")]
+        assert vf, f"{market}: no Vercel dispatch (GitHub schedule alone runs hours late)"
+        cal = CS._cal(market)
+        for s in _sessions(market)[:-1]:
+            ts = pd.Timestamp(s)
+            close = cal.session_close(ts)
+            nxt_open = cal.session_open(cal.next_session(ts))
+            slack = []
+            for day in (close.normalize(), close.normalize() + pd.Timedelta(days=1)):
+                for h, m, dows, src in vf:
+                    at = day + pd.Timedelta(hours=h, minutes=m)
+                    if day.weekday() in dows and close + MARGIN <= at and at + VERCEL_SLACK < nxt_open:
+                        slack.append(nxt_open - (at + VERCEL_SLACK))
+            assert slack, (f"{market} {s}: no Vercel fire after close+{MARGIN} that still beats "
+                           f"the next open ({nxt_open:%Y-%m-%d %H:%M} UTC) when {VERCEL_SLACK} late")
+            worst[market] = min(worst.get(market, max(slack)), max(slack))
+    print("  ok    every session has a Vercel fire in time even 59 min late; least room to next open: "
+          + ", ".join(f"{k} {v}" for k, v in worst.items()))
+
+
 def test_known_calendar_facts():
     surprises, gaps_seen = [], set()
     for market, facts in KNOWN_FACTS.items():
@@ -226,7 +256,8 @@ def main():
              test_known_calendar_facts,
              test_closed_session_at_the_moments_that_bit,
              test_previous_sessions_on_any_day,
-             test_every_session_has_a_collect_fire_after_its_close]
+             test_every_session_has_a_collect_fire_after_its_close,
+             test_every_session_has_a_vercel_fire_even_if_late]
     print("calendar contract:")
     for t in tests:
         t()
