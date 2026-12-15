@@ -3,7 +3,8 @@ signaldb_daily.py — daily inputs for the Signals DB change page (TY 2026-12-08
 
 Runs in collect-{us,kr,tw}.yml after the session is stored (failure-isolated there):
   1. live transitions: consecutive trend_states rows -> trend_events (source='live', point-in-time)
-  2. default scope = CMP holdings + top-30 non-held of the latest checklist (cmp_* tables)
+  2. default scope = CMP holdings + top-30 non-held of the latest checklist (cmp_* tables),
+     plus TY's watchlist names (lib/watchlist.py, tag "관심종목", own BH family)
   3. 6y Yahoo adjusted closes for the scope + benchmark (SPY / 069500.KS / 0050.TW)
      -> lib.signaldb_stats.compute (durations KM, 4-state hit vs benchmark, P&L, chart)
      -> Benjamini-Hochberg (q=0.10) across every (ticker, state) cell of the market's scope
@@ -34,6 +35,7 @@ import pandas as pd  # noqa: E402
 from lib.signaldb_inputs import RSS_URL, kr_flow_summary, live_events, parse_news, parse_rss, scope, tw_flow_summary  # noqa: E402
 from lib.signaldb_stats import LIVE_START, ORDER, bh, compute  # noqa: E402
 import signaldb_fs_store as FSS  # noqa: E402
+from lib import watchlist as WL  # noqa: E402
 
 BENCH = {"US": "SPY", "KR": "069500.KS", "TW": "0050.TW"}
 Q = 0.10
@@ -102,7 +104,13 @@ def get_scope(m):
     cl = rows("SELECT payload FROM cmp_checklist WHERE market=? ORDER BY decision_id DESC LIMIT 1", [m])
     checklist = json.loads(cl[0]["payload"]).get("checklist", []) if cl else []
     names = {r["ticker"]: r.get("name") for r in checklist if r.get("ticker")}
-    return scope(pos, checklist), names
+    sc = scope(pos, checklist)
+    added = {}
+    for w in WL.rows(rows, m):
+        added[w["ticker"]] = w["added_at"][:10]
+        names.setdefault(w["ticker"], w.get("name"))
+        sc.setdefault(w["ticker"], WL.TAG)    # a CMP-scope name keeps its CMP tag
+    return sc, names, added
 
 
 def download(tickers, period="6y"):
@@ -119,7 +127,7 @@ def mcaps(m):
         "(SELECT MAX(date) FROM daily_snapshots WHERE market=?)", [m, m])}
 
 
-def step_stats(m, sc, close, dry, names=None):
+def step_stats(m, sc, close, dry, names=None, added=None):
     bench = close[BENCH[m]].dropna() if BENCH[m] in close else None
     if bench is None or bench.empty:
         print(f"stats: benchmark {BENCH[m]} missing, skipped")
@@ -128,31 +136,40 @@ def step_stats(m, sc, close, dry, names=None):
     for t in sc:
         if t not in close:
             continue
-        try:
-            r = compute(close[t].dropna(), bench)
+        try:   # the benchmark itself is scored on its absolute return (excess vs itself is always 0)
+            r = compute(close[t].dropna(), None if t == BENCH[m] else bench)
         except Exception as e:  # noqa: BLE001
             print(f"  {t}: {e}")
             r = None
         if r:
             res[t] = r
-    cells = [(t, k) for t in res for k in ORDER]
-    rej = bh([res[t]["hits"][k]["p"] for t, k in cells], Q)
-    for (t, k), x in zip(cells, rej):
-        res[t]["hits"][k]["bh_reject"] = x
+    # two Benjamini-Hochberg families: the CMP default scope, and TY's watchlist names
+    fam = {}
+    for t in res:
+        fam.setdefault(sc[t] == WL.TAG, []).extend((t, k) for k in ORDER)
+    n_rej = 0
+    for cells in fam.values():
+        rej = bh([res[t]["hits"][k]["p"] for t, k in cells], Q)
+        n_rej += sum(rej)
+        for (t, k), x in zip(cells, rej):
+            res[t]["hits"][k]["bh_reject"] = x
+            res[t]["bh_cells"] = len(cells)
     stmts = [("DELETE FROM signaldb_stats WHERE market=?", [m])]
     ev_stmts = []
     for t, r in res.items():
-        r.update({"bench": BENCH[m], "bh_q": Q, "bh_cells": len(cells), "name": (names or {}).get(t)})
+        r.update({"bench": None if t == BENCH[m] else BENCH[m], "bh_q": Q, "name": (names or {}).get(t)})
         ev = r.pop("events")
         stmts.append(("INSERT OR REPLACE INTO signaldb_stats VALUES (?,?,?,?,?,?)",
                       [m, t, r["asof"], sc[t], json.dumps(r, ensure_ascii=False), now()]))
+        cut = max(LIVE_START, (added or {}).get(t, ""))   # a watchlist name: rebuilt up to the day it was added
         for e in ev:
-            if e["date"] < LIVE_START:
+            if e["date"] < cut:
                 ev_stmts.append(("INSERT OR IGNORE INTO trend_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                                  [e["date"], t, m, e["from_state"], e["to_state"], e["close"], e["sma20"],
                                   e["sma120"], e["prev_sessions"], e["why"], "rebuilt", now()]))
     batch(stmts + ev_stmts, dry)
-    print(f"stats: {len(res)}/{len(sc)} names, {len(cells)} BH cells, {sum(rej)} survive q={Q}; "
+    print(f"stats: {len(res)}/{len(sc)} names, {sum(len(c) for c in fam.values())} BH cells "
+          f"in {len(fam)} family(ies), {n_rej} survive q={Q}; "
           f"rebuilt events {len(ev_stmts)}")
 
 
@@ -250,19 +267,19 @@ def main():
     t0 = time.time()
     if not a.dry_run:
         from lib.turso_db import execute_batch
-        execute_batch([(s, None) for s in DDL + FSS.DDL])
+        execute_batch([(s, None) for s in DDL + FSS.DDL + WL.DDL])
     ref = step_live_events(m, a.dry_run) or date.today().isoformat()
     try:
         FSS.live_step(m, rows, batch, a.dry_run)
     except Exception as e:  # noqa: BLE001 — phase 2 must never stop the phase 1 steps
         print(f"fund/style failed: {e}")
-    sc, names = get_scope(m)
-    print(f"{m}: scope {len(sc)} names, ref session {ref}")
+    sc, names, added = get_scope(m)
+    print(f"{m}: scope {len(sc)} names ({sum(v == WL.TAG for v in sc.values())} watchlist only), ref session {ref}")
     if not sc:
         return
     close = download(sorted(set(sc) | {BENCH[m]}))
     try:
-        step_stats(m, sc, close, a.dry_run, names)
+        step_stats(m, sc, close, a.dry_run, names, added)
     except Exception as e:  # noqa: BLE001 — a stats failure must not skip flows and news
         print(f"stats failed: {type(e).__name__}: {e}")
         failed = True

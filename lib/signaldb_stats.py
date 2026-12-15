@@ -145,13 +145,17 @@ def binom_p(h: int, n: int, p0: float) -> float:
     return min(1.0, sum(p for p in pm if p <= ph))
 
 
-def excess_fwd(close: pd.Series, bench: pd.Series, horizon: int = HORIZON) -> pd.Series:
-    """Forward `horizon`-session return minus the benchmark's over the same dates (stock's sessions)."""
+def excess_fwd(close: pd.Series, bench: pd.Series | None, horizon: int = HORIZON) -> pd.Series:
+    """Forward `horizon`-session return minus the benchmark's over the same dates (stock's sessions).
+    bench=None: the plain forward return (a benchmark scored against itself always has excess 0)."""
+    fwd = close.shift(-horizon) / close - 1
+    if bench is None:
+        return fwd
     b = bench.reindex(close.index).ffill()
-    return (close.shift(-horizon) / close - 1) - (b.shift(-horizon) / b - 1)
+    return fwd - (b.shift(-horizon) / b - 1)
 
 
-def hit_table(ss: pd.DataFrame, bench: pd.Series, start=None, horizon: int = HORIZON) -> dict:
+def hit_table(ss: pd.DataFrame, bench: pd.Series | None, start=None, horizon: int = HORIZON) -> dict:
     ex = excess_fwd(ss["close"], bench, horizon)
     st = ss["state"]
     prev = st.shift(1)
@@ -217,8 +221,9 @@ def chart(ss: pd.DataFrame, n: int = 250) -> dict:
             "state": [code.get(x, -1) if isinstance(x, str) else -1 for x in s["state"]]}
 
 
-def compute(close: pd.Series, bench: pd.Series, years: int = 5) -> dict | None:
-    """Everything the detail panel needs for one ticker, from adjusted daily closes."""
+def compute(close: pd.Series, bench: pd.Series | None, years: int = 5) -> dict | None:
+    """Everything the detail panel needs for one ticker, from adjusted daily closes.
+    bench=None scores hits on the absolute 20-session return (used for the benchmark itself)."""
     ss = state_series(close)
     if len(ss) < 140 or ss["state"].notna().sum() < 20:
         return None
@@ -229,4 +234,4 @@ def compute(close: pd.Series, bench: pd.Series, years: int = 5) -> dict | None:
             "window_start": win.index[0].strftime("%Y-%m-%d"),
             "durations": durations(win), "hits": hit_table(ss, bench, start=start),
             "pnl": pnl(ss, start=start), "chart": chart(ss), "events": ev,
-            "rebuilt": True}
+            "absolute": bench is None, "rebuilt": True}

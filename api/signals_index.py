@@ -6,6 +6,7 @@ vs the stock's own history), KR/TW flows, Yahoo news; click a row for the chart,
 durations (Kaplan-Meier), hit ratio per state (BH q=0.10 across the scope) and P&L.
 Display only: below bar, G1 says states carry ~no forward information.
 Fundamental/style/rank/regime rows (phase 2) share the same timeline. Old page: /legacy.
+Tab 관심종목 (TY 2026-12-14): TY's own tickers, e.g. ETFs (lib/watchlist.py, /api/signals/watchlist).
 Data: /api/signals/timeline, /api/signals/detail/<ticker> (lib/signaldb_api.py).
 """
 import sys
@@ -72,6 +73,11 @@ table{width:100%;border-collapse:collapse}
 .hm td{text-align:center;font-size:11.5px;padding:3px 4px;color:#0d1117}.hm th{font-size:11px}
 .cb{height:9px;border-radius:2px;display:inline-block;vertical-align:middle}
 .empty{padding:28px;text-align:center;color:var(--fg2)}
+#tabs .btn{min-height:36px}
+.wlin{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.wlin input{min-height:40px;padding:6px 12px;border-radius:6px;border:1px solid #30363d;background:var(--bg2);color:var(--fg);font:16px/1.3 inherit;width:min(340px,100%)}
+.wlin input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.del{min-height:30px;min-width:30px;padding:2px 8px;border-radius:6px;border:1px solid #30363d;background:transparent;color:var(--fg2);cursor:pointer;font:inherit}.del:hover{color:#f85149;border-color:#f85149}
+.msg{font-size:12.5px;color:var(--warn)}
 a{color:var(--acc)}
 @media(max-width:760px){
  h1{font-size:21px}.breadth{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -95,6 +101,7 @@ a{color:var(--acc)}
    <button class="btn" id="scope" type="button"></button>
   </div>
  </div>
+ <div class="bar" id="tabs" role="tablist"></div>
  <div class="crumb" id="crumb" role="status" aria-live="polite"></div>
  <div class="breadth" id="breadth"></div>
  <div class="main">
@@ -102,7 +109,7 @@ a{color:var(--acc)}
    <div class="small" id="feedinfo"></div>
    <div class="tl"><table><thead id="thead"><tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr></thead>
     <tbody id="rows"><tr><td colspan="6" class="empty">불러오는 중…</td></tr></tbody></table></div>
-   <div class="small">펀더멘털·스타일·순위권·레짐 행 = 주간 CMP 체크리스트 비교 (토요일 날짜, 첫 실시간 비교는 12/12 주간 체크리스트 이후). 표시 기준은 사전등록 연구로 정하며, 예측력이 확인되지 않은 유형은 "큰 변화 (예측 신호 아님)"으로 표시됩니다. 점수 자체가 below bar입니다. <span class="rb">재계산</span> = 12/08까지의 전환은 현재 조정종가로 다시 계산한 이력 (point-in-time 아님). 상태는 예측 신호가 아니라 위치 표시입니다 (G1: 검토 진입 후 63일 내 10% 추가 하락 32-33% vs 기준률 31%).</div>
+   <div class="small" id="feednote">펀더멘털·스타일·순위권·레짐 행 = 주간 CMP 체크리스트 비교 (토요일 날짜, 첫 실시간 비교는 12/12 주간 체크리스트 이후). 표시 기준은 사전등록 연구로 정하며, 예측력이 확인되지 않은 유형은 "큰 변화 (예측 신호 아님)"으로 표시됩니다. 점수 자체가 below bar입니다. <span class="rb">재계산</span> = 12/08까지의 전환은 현재 조정종가로 다시 계산한 이력 (point-in-time 아님). 상태는 예측 신호가 아니라 위치 표시입니다 (G1: 검토 진입 후 63일 내 10% 추가 하락 32-33% vs 기준률 31%).</div>
   </div>
   <div class="panel" id="panel"><div class="empty">행을 누르면 종목 상세가 여기 나옵니다.</div></div>
  </div>
@@ -118,13 +125,13 @@ const pill = k => ST[k] ? '<span class="pill" style="background:'+ST[k].c+'">'+e
 const KD = {fund:{l:'펀더멘털',c:'#58a6ff'},style:{l:'스타일',c:'#bc8cff'},rank:{l:'순위권',c:'#39c5cf'},score:{l:'종합점수',c:'#9aa7b4'},regime:{l:'레짐',c:'#f0883e'}};
 const kb = k => KD[k] ? '<span class="kb" style="color:'+KD[k].c+';border-color:'+KD[k].c+'">'+esc(KD[k].l)+'</span>' : '';
 const FL = {revision:'이익수정',growth:'성장',quality:'퀄리티',value:'밸류',momentum:'모멘텀',lowvol:'저변동'};
-let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null};
+let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null, view:'tl', wst:null, wl:null, msg:''};
 const TL_HEAD = '<tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr>';
 const ST_HEAD = '<tr><th>상태 진입</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>관련 정보</th></tr>';
 { const m = /st=(\w+)/.exec(location.hash); if (m && ST[m[1]]) S.st = m[1]; }
 const setHash = () => { try { history.replaceState(null, '', S.st ? '#st=' + S.st : location.pathname + location.search); } catch (e) {} };
-try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; } catch (e) {}
-const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind})); } catch (e) {} };
+try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; if (sv.view === 'wl') S.view = 'wl'; } catch (e) {}
+const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind, view:S.view})); } catch (e) {} };
 
 function controls() {
   document.getElementById('mk').innerHTML = ['ALL','US','KR','TW'].map(m => '<button type="button" class="btn'+(S.mk===m?' on':'')+'" data-mk="'+m+'">'+(m==='ALL'?'전체 시장':m)+'</button>').join('');
@@ -133,21 +140,35 @@ function controls() {
   const sc = document.getElementById('scope');
   sc.textContent = S.scope === 'all' ? '범위: 전체 종목' : '범위: CMP 보유 + 상위 30';
   sc.className = 'btn' + (S.scope === 'all' ? ' on' : '');
+  const wl = S.view === 'wl', n = S.wl ? S.wl.items.length : null;
+  ['dy','kd','scope'].forEach(id => { const e = document.getElementById(id); e.style.display = wl ? 'none' : ''; const sp = e.previousElementSibling; if (sp && sp.classList.contains('sep')) sp.style.display = wl ? 'none' : ''; });
+  document.getElementById('feednote').style.display = wl ? 'none' : '';
+  document.getElementById('tabs').innerHTML = [['tl','변화 타임라인'],['wl','관심종목'+(n == null ? '' : ' · '+n)]].map(([k, l]) => '<button type="button" role="tab" class="btn'+(S.view===k?' on':'')+'" aria-selected="'+(S.view===k)+'" data-v="'+k+'">'+esc(l)+'</button>').join('')
+    + '<span class="small">'+(wl ? '내가 넣은 티커만 보여 줍니다. 상태 카드와 시장 버튼이 이 목록에 적용됩니다.' : '관심종목 전환도 "관심종목" 태그로 이 타임라인에 나옵니다. 상태 카드는 CMP 범위만 셉니다.')+'</span>';
 }
+document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b || b.dataset.v === S.view) return; S.view = b.dataset.v; S.st = null; S.wst = null; setHash(); save(); load(); });
 document.getElementById('mk').addEventListener('click', e => { const b = e.target.closest('[data-mk]'); if (b) { S.mk = b.dataset.mk; save(); load(); } });
 document.getElementById('dy').addEventListener('click', e => { const b = e.target.closest('[data-dy]'); if (b) { S.days = +b.dataset.dy; save(); load(); } });
 document.getElementById('kd').addEventListener('click', e => { const b = e.target.closest('[data-kd]'); if (b) { S.kind = b.dataset.kd; save(); controls(); render(); } });
 document.getElementById('scope').addEventListener('click', () => { S.scope = S.scope === 'all' ? 'default' : 'all'; save(); load(); });
-document.getElementById('breadth').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (!b) return; const k = b.dataset.st; S.st = (k === 'feed' || S.st === k) ? null : k; setHash(); render(); });
-document.getElementById('crumb').addEventListener('click', e => { if (e.target.closest('[data-clear]')) { S.st = null; setHash(); render(); } });
+document.getElementById('breadth').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (!b) return; const k = b.dataset.st;
+  if (S.view === 'wl') { S.wst = (k === 'feed' || S.wst === k) ? null : k; renderWL(); return; }
+  S.st = (k === 'feed' || S.st === k) ? null : k; setHash(); render(); });
+document.getElementById('crumb').addEventListener('click', e => { if (!e.target.closest('[data-clear]')) return; if (S.view === 'wl') { S.wst = null; renderWL(); } else { S.st = null; setHash(); render(); } });
 
 function flowsText(f) {
   if (!f) return '';
   const a = f.source === 'Naver' ? ['외국인','기관','foreign','inst'] : ['외자','투신','foreign','trust'];
+  if (f[a[2]+'20'] == null && f[a[2]+'20_amt'] != null) {   // no market cap (ETF): money terms
+    const u = f.currency === 'TWD' ? [1e6, '백만 TWD'] : [1e8, '억원'];
+    const am = v => v == null ? '—' : (v >= 0 ? '+' : '') + Math.round(v / u[0]).toLocaleString('en-US') + ' ' + u[1];
+    return a[0]+' 20일 '+am(f[a[2]+'20_amt'])+' · '+a[1]+' 20일 '+am(f[a[3]+'20_amt'])+' · 순매수 금액 (시총 없음), ~'+esc((f.through||'').slice(5))+' (1일 지연)';
+  }
   return a[0]+' 20일 '+sgn(f[a[2]+'20'])+' (5일 '+sgn(f[a[2]+'5'])+') · '+a[1]+' 20일 '+sgn(f[a[3]+'20'])+' · 시총 대비, ~'+esc((f.through||'').slice(5))+' (1일 지연)';
 }
 
 async function load() {
+  if (S.view === 'wl') return loadWL();
   controls();
   document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오는 중…</td></tr>';
   try {
@@ -163,6 +184,7 @@ async function load() {
 }
 
 function render() {
+  if (S.view === 'wl') return renderWL();
   const d = S.data, rows = (d.rows || []).filter(r => S.kind === 'all' || (S.kind === 'tech') === (r.kind === 'tech'));
   S.shown = rows;
   const as = Object.entries(d.asof || {}).map(([m, v]) => m+' '+v).join(' · ');
@@ -238,9 +260,93 @@ function renderStateList() {
     + '<td class="c-info small" style="color:var(--fg3)">기준 '+esc(r.date)+'</td></tr>').join('');
 }
 const rowsEl = document.getElementById('rows');
-const pick = e => { const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; render(); openDetail(r.ticker); };
+const pick = e => { const del = e.target.closest('[data-del]'); if (del) { e.preventDefault(); delWL(del.dataset.del); return; } if (e.target.closest('input,button')) return; const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; render(); openDetail(r.ticker); };
 rowsEl.addEventListener('click', pick);
-rowsEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); } });
+rowsEl.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr')) { e.preventDefault(); pick(e); } });
+
+// ── 관심종목 tab (TY 2026-12-14) ──
+const BN = {US:'SPY', KR:'069500.KS', TW:'0050.TW'};
+const mktOf = t => /\.(KS|KQ)$/.test(t) ? 'KR' : /\.(TW|TWO)$/.test(t) ? 'TW' : 'US';
+const WL_HEAD = '<tr><th>최근 전환</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>20일 hit (현재 상태 진입 시)</th></tr>';
+async function wlApi(method, body, q) {
+  const r = await fetch('/api/signals/watchlist' + (q || ''), method === 'GET' ? {} : {method, headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  if (r.status === 401) { location.href = '/pages?next=/'; throw new Error('로그인 필요'); }
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+async function loadWL() {
+  controls();
+  document.getElementById('thead').innerHTML = WL_HEAD;
+  if (!S.wl) document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오는 중…</td></tr>';
+  try { S.wl = await wlApi('GET'); }
+  catch (e) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오지 못했습니다: '+esc(e.message)+'</td></tr>'; return; }
+  renderWL();
+}
+function renderWL() {
+  controls();
+  const items = (S.wl && S.wl.items || []).filter(w => S.mk === 'ALL' || w.market === S.mk), max = S.wl ? S.wl.max : 30;
+  const asof = {}; items.forEach(w => { if (w.trend) asof[w.market] = w.trend.date; });
+  document.getElementById('asof').textContent = '기준 ' + (Object.entries(asof).map(([m, v]) => m+' '+v).join(' · ') || '—') + ' · 추가하면 바로 계산, 이후 매일 수집 때 갱신 · 최대 ' + max + '개 · 함께 보는 목록 (로그인한 모든 화면)';
+  const cnt = {}; items.forEach(w => { const k = w.trend && w.trend.state; if (k) cnt[k] = (cnt[k] || 0) + 1; });
+  document.getElementById('breadth').innerHTML = ORDER.map(k => '<button type="button" class="card'+(S.wst===k?' on':'')+'" data-st="'+k+'" aria-pressed="'+(S.wst===k)+'" title="'+esc(ST[k].l)+'인 관심종목만 보기"><div class="k"><span class="dot" style="background:'+ST[k].c+'"></span>'+esc(ST[k].l)+(S.wst===k?' · 거르는 중':'')+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+(cnt[k]||0)+'</span><span class="small">관심종목 중</span></div></button>').join('')
+    + '<button type="button" class="card'+(S.wst?'':' on')+'" data-st="feed" aria-pressed="'+(!S.wst)+'"><div class="k"><span class="dot" style="background:var(--acc)"></span>관심종목 전체</div><div class="bar" style="align-items:baseline"><span class="v num">'+items.length+'</span><span class="small">/ '+max+'</span></div></button>';
+  const rows = items.filter(w => !S.wst || (w.trend && w.trend.state === S.wst));
+  document.getElementById('title').textContent = 'Signals DB · 관심종목';
+  document.title = 'Signal Pro — Signals DB · 관심종목 · ' + MKL[S.mk];
+  document.getElementById('crumb').innerHTML = '<span>보고 있는 화면</span> <b>Signals DB › 관심종목</b><span class="chip">시장: <b>'+esc(MKL[S.mk])+'</b></span><span class="chip">상태: <b>'+(S.wst ? esc(ST[S.wst].l) : '전체')+'</b></span><span class="chip">비교 기준: <b>US SPY · KR 069500 · TW 0050</b></span><span class="small">'+rows.length+'종목 · 행을 누르면 상세</span>'
+    + (S.wst ? '<button type="button" class="btn x" data-clear="1">× 상태 필터 해제</button>' : '');
+  const fi = document.getElementById('feedinfo');
+  if (!fi.querySelector('#wlin')) {
+    fi.innerHTML = '<form class="wlin" id="wlform"><input id="wlin" placeholder="티커 입력 (예: SOXX, 091160.KS, 0050.TW)" aria-label="추가할 티커" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="submit" class="btn" id="wladd">추가</button><span class="small" id="wlhint"></span></form><div class="msg" id="wlmsg" role="status" aria-live="polite"></div>';
+    const inp = document.getElementById('wlin');
+    const hint = () => { const t = inp.value.trim().toUpperCase(); document.getElementById('wlhint').textContent = t ? t + ' → ' + mktOf(t) + ' 시장, 비교 기준 ' + BN[mktOf(t)] + (t === BN[mktOf(t)] ? ' (자신이라 절대수익으로 계산)' : '') : '시장은 접미사로 정합니다: .KS·.KQ = KR, .TW·.TWO = TW, 그 밖 = US'; };
+    inp.addEventListener('input', hint); hint();
+    document.getElementById('wlform').addEventListener('submit', e => { e.preventDefault(); addWL(inp.value); });
+  }
+  document.getElementById('wlmsg').textContent = S.msg || '';
+  document.getElementById('thead').innerHTML = WL_HEAD;
+  const pf = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v*100).toFixed(1) + '%';
+  S.shown = rows;
+  document.getElementById('rows').innerHTML = rows.map((w, i) => {
+    const tr = w.trend || {}, ev = w.last_event, hx = w.hit;
+    const del = ' <button type="button" class="del" data-del="'+esc(w.ticker)+'" aria-label="'+esc(w.ticker)+' 삭제" title="목록에서 삭제">×</button>';
+    const tk = '<td class="c-tk"><b>'+esc(w.ticker)+'</b>'+del+' <span class="tag">'+esc(w.name||'')+'</span><div class="tag">'+esc(w.market)+' · '+(w.absolute ? '절대수익 기준' : 'vs '+esc(w.bench))+(w.tag !== '관심종목' ? ' · '+esc(w.tag) : '')+'</div></td>';
+    if (w.status !== 'ok') return '<tr tabindex="0" data-i="'+i+'"><td class="c-date small">—</td>'+tk+'<td colspan="4" class="small" style="color:var(--warn)">아직 계산 전: 추가할 때 바로 계산하지 못했습니다. 다음 매일 수집 때 채워집니다.</td></tr>';
+    const hit = hx && hx.n ? '<span class="num">'+pct(hx.rate)+'</span> <span class="small num">'+hx.h+'/'+hx.n+' · 기준 '+pct(hx.base)+'</span><div class="small">'+esc(hx.verdict)+'</div>' : '<span class="small">표본 없음</span>';
+    return '<tr tabindex="0" data-i="'+i+'" class="'+(S.sel===w.ticker?'sel':'')+'">'
+      + '<td class="c-date num small">'+(ev ? esc(ev.date.slice(2)) + (ev.source==='rebuilt'?'<span class="rb">재계산</span>':'') + '<div class="small">'+esc((ST[ev.from_state]||{}).l||ev.from_state)+' →</div>' : '—')+'</td>'
+      + tk
+      + '<td class="c-chg">'+pill(tr.state)+'<div class="small num">'+esc(tr.state_since||'')+'부터</div></td>'
+      + '<td class="c-why small" style="color:var(--fg3)">종가 vs SMA120 '+pf(tr.dist120)+'<br>SMA20−SMA120 '+pf(tr.gap20_120)+'</td>'
+      + '<td class="c-ctx num" style="text-align:right">'+(tr.state_sessions == null ? '—' : tr.state_sessions+'거래일째')+'<div class="small">과거 같은 상태 '+(w.cur_pct==null?'—':w.cur_pct+'분위')+'</div></td>'
+      + '<td class="c-info small">'+hit+'</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="empty">'+(items.length ? '이 상태인 관심종목이 없습니다.' : '관심종목이 없습니다. 위에 티커를 넣어 추가하세요 (예: SOXX, QQQ, 091160.KS).')+'</td></tr>';
+}
+async function addWL(raw) {
+  const t = String(raw || '').trim().toUpperCase();
+  if (!t) return;
+  const btn = document.getElementById('wladd'), inp = document.getElementById('wlin');
+  btn.disabled = true; inp.disabled = true;
+  S.msg = t + ' 추가 중… Yahoo 5년 종가를 받아 계산합니다 (보통 5~15초).'; renderWL();
+  try {
+    const r = await wlApi('POST', {ticker: t});
+    S.msg = r.ok ? t + ' 추가함 (' + r.market + ', 기준 ' + r.asof + (r.events ? ', 과거 전환 ' + r.events + '건 재계산' : '') + ').' : t + ' 추가함. 바로 계산하지 못해 다음 매일 수집 때 채워집니다 (' + (r.why || '') + ').';
+    inp.value = '';
+    S.sel = t;
+    await loadWL();
+    if (r.ok) openDetail(t);
+  } catch (e) { S.msg = e.message; renderWL(); }
+  finally { const b = document.getElementById('wladd'), i = document.getElementById('wlin'); if (b) b.disabled = false; if (i) { i.disabled = false; i.focus(); } }
+}
+async function delWL(t) {
+  try {
+    await wlApi('DELETE', null, '?ticker=' + encodeURIComponent(t));
+    S.msg = t + ' 삭제함. 지나간 전환 기록은 남고, 매일 갱신만 멈춥니다.';
+    if (S.sel === t) { S.sel = null; document.getElementById('panel').innerHTML = '<div class="empty">행을 누르면 종목 상세가 여기 나옵니다.</div>'; }
+    await loadWL();
+  } catch (e) { S.msg = e.message; renderWL(); }
+}
 
 async function openDetail(t) {
   const p = document.getElementById('panel');
@@ -268,10 +374,10 @@ function renderDetail() {
       + '</tbody></table>';
     if (cur && cur.sessions != null) h += '<div class="small">지금 구간 '+cur.sessions+'거래일 = 같은 상태 완료 구간의 '+(cur.pct==null?'—':cur.pct+'분위')+'. 중앙값은 진행 중 구간을 중도절단으로 넣은 Kaplan-Meier.</div>';
     const H = s.hits;
-    h += '<div class="h2">상태 진입 후 20거래일 초과수익 (vs '+esc(s.bench)+', 최근 5년)</div><div class="hs"><table class="mini"><thead><tr><th>진입 상태</th><th class="mob-hide">hit 정의</th><th>hit</th><th>95% CI</th><th>기준률</th><th>판정 (BH q='+s.bh_q+', '+s.bh_cells+'칸)</th></tr></thead><tbody>'
+    h += (s.absolute ? '<div class="h2">상태 진입 후 20거래일 절대수익 (최근 5년)</div><div class="small">이 종목은 시장 비교 기준 자신이라 초과수익이 항상 0입니다. 그래서 20거래일 수익 자체로 hit를 셉니다.</div>' : '<div class="h2">상태 진입 후 20거래일 초과수익 (vs '+esc(s.bench)+', 최근 5년)</div>') + '<div class="hs"><table class="mini"><thead><tr><th>진입 상태</th><th class="mob-hide">hit 정의</th><th>hit</th><th>95% CI</th><th>기준률</th><th>판정 (BH q='+s.bh_q+', '+s.bh_cells+'칸)</th></tr></thead><tbody>'
       + ORDER.map(k => { const x = H[k] || {}; const st = x.verdict && x.verdict.indexOf('기준률보다') === 0 ? 'color:var(--warn)' : 'color:var(--fg2)';
-          return '<tr><td><span class="dot" style="background:'+ST[k].c+'"></span> '+esc(ST[k].l)+'</td><td class="mob-hide">'+(x.up?'초과 &gt; 0':'초과 &lt; 0')+'</td><td class="num">'+pct(x.rate)+' <span class="small">'+(x.h||0)+'/'+(x.n||0)+'</span></td><td class="num">'+(x.n?pct(x.ci_lo)+'–'+pct(x.ci_hi):'—')+'</td><td class="num">'+pct(x.base)+'</td><td style="text-align:left;'+st+'">'+esc(x.verdict||'')+'</td></tr>'; }).join('')
-      + '</tbody></table></div><div class="small">상승 상태(추세 유지·반등 시도)는 초과 &gt; 0, 하락 상태(단기 이탈·검토)는 초과 &lt; 0 이 hit. 판정은 범위 전체 칸에 Benjamini-Hochberg 보정을 적용한 결과.</div>';
+          return '<tr><td><span class="dot" style="background:'+ST[k].c+'"></span> '+esc(ST[k].l)+'</td><td class="mob-hide">'+(s.absolute?'수익':'초과')+(x.up?' &gt; 0':' &lt; 0')+'</td><td class="num">'+pct(x.rate)+' <span class="small">'+(x.h||0)+'/'+(x.n||0)+'</span></td><td class="num">'+(x.n?pct(x.ci_lo)+'–'+pct(x.ci_hi):'—')+'</td><td class="num">'+pct(x.base)+'</td><td style="text-align:left;'+st+'">'+esc(x.verdict||'')+'</td></tr>'; }).join('')
+      + '</tbody></table></div><div class="small">상승 상태(추세 유지·반등 시도)는 '+(s.absolute?'수익':'초과')+' &gt; 0, 하락 상태(단기 이탈·검토)는 &lt; 0 이 hit. 판정은 '+(d.tag === '관심종목' ? '관심종목 칸끼리' : '범위 전체 칸에')+' Benjamini-Hochberg 보정을 적용한 결과.</div>';
     const P = s.pnl || {};
     h += '<div class="card bar" style="align-items:baseline;gap:14px"><span class="small">P&amp;L 5년: 추세 유지일 때만 보유 vs 계속 보유</span><span class="num" style="font-size:19px">'+pct(P.strat)+' vs '+pct(P.hold)+'</span><span class="small num">보유 비중 '+pct(P.exposure)+' · 현금 0% · 비용 미차감</span></div>';
   } else {
@@ -280,9 +386,10 @@ function renderDetail() {
   h += '<div class="warn">'+esc(d.caveat)+'</div>';
   if (d.events && d.events.length) h += '<div class="h2">최근 전환</div><table class="mini"><tbody>' + d.events.map(e => '<tr><td class="num">'+esc(e.date)+(e.source==='rebuilt'?'<span class="rb">재계산</span>':'')+'</td><td style="text-align:left">'+pill(e.from_state)+' → '+pill(e.to_state)+'</td><td style="text-align:left;color:var(--fg3)">'+esc(e.why)+'</td></tr>').join('') + '</tbody></table>';
   h += '<div class="h2">관련 정보</div><div class="small" style="color:var(--fg3)">'+(d.flows ? '수급 ('+esc(d.flows.source)+'): '+flowsText(d.flows)+'<div class="small">'+esc(d.flows.note||'')+'</div>' : (d.market === 'US' ? '수급: US는 표시하지 않음' : '수급: 아직 수집 전'))+'</div>';
-  h += (d.news || []).map(n => '<div class="small"><span class="num">'+esc(n.date)+'</span> '+(n.link ? '<a href="'+esc(n.link)+'" rel="noopener noreferrer" target="_blank">'+esc(n.title)+'</a>' : esc(n.title))+' <span>· '+esc(n.publisher||'')+'</span></div>').join('') || '<div class="small">뉴스 없음</div>';
-  h += valHtml(d.valuation);
-  h += fundHtml(d.fund_style);
+  const wlOnly = d.tag === '관심종목';
+  h += (d.news || []).map(n => '<div class="small"><span class="num">'+esc(n.date)+'</span> '+(n.link ? '<a href="'+esc(n.link)+'" rel="noopener noreferrer" target="_blank">'+esc(n.title)+'</a>' : esc(n.title))+' <span>· '+esc(n.publisher||'')+'</span></div>').join('') || '<div class="small">뉴스 없음'+(d.market !== 'US' ? ' (Yahoo는 KR·TW 종목 기사를 거의 주지 않음)' : '')+'</div>';
+  if (wlOnly && !d.valuation) h += '<div class="h2">밸류에이션 · 펀더멘털·스타일</div><div class="small">해당 없음: 관심종목은 CMP 체크리스트 유니버스 밖이라 Bloomberg 컨센서스와 팩터 점수가 없습니다 (ETF는 원래 없음).</div>';
+  else { h += valHtml(d.valuation); h += fundHtml(d.fund_style); }
   p.innerHTML = h;
   draw();
   drawRank();

@@ -15,7 +15,7 @@ from lib.turso_db import (
     query_summary, query_available_dates, query_snapshots_with_flips, query_trend_states,
     query_snapshots_with_research,
     query_health_summary, read_progress, query_best_strategy_ranking,
-    execute, _rows_to_dicts,
+    execute, execute_batch, _rows_to_dicts,
     list_reports, get_report,
     query_ticker_full,
     save_chart_cache, load_chart_cache,
@@ -299,6 +299,50 @@ def signals_detail(ticker=None):
     try:
         d = detail(_q, ticker.strip().upper())
         return (jsonify(d), 200) if d else (jsonify({"error": "no data"}), 404)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/signals/watchlist", methods=["GET", "POST", "DELETE"])
+def signals_watchlist():
+    """TY's own tickers (lib/watchlist.py). GET list; POST {"ticker"} adds and scores it at once;
+    DELETE ?ticker= removes it from the list (history rows stay). JSON body only, so a plain
+    cross-site form cannot post here."""
+    from datetime import datetime, timezone
+    from lib import watchlist as W
+    from lib.signaldb_api import watchlist_view
+    try:
+        if request.method == "GET":
+            return jsonify(watchlist_view(_q))
+        execute_batch([(s, None) for s in W.DDL])
+        if request.method == "DELETE":
+            t = W.normalize(request.args.get("ticker"))
+            if not t:
+                return jsonify({"error": "티커 형식이 아닙니다."}), 400
+            execute_batch([("DELETE FROM watchlist WHERE ticker=?", [t]),
+                           ("DELETE FROM signaldb_stats WHERE ticker=? AND tag=?", [t, W.TAG])])
+            return jsonify({"ok": True, "ticker": t})
+        if not request.is_json:
+            return jsonify({"error": "JSON body required"}), 415
+        t = W.normalize((request.get_json(silent=True) or {}).get("ticker"))
+        if not t:
+            return jsonify({"error": "티커 형식이 아닙니다 (예: SOXX, 091160.KS, 0050.TW)."}), 400
+        have = [w["ticker"] for w in W.rows(_q)]
+        if t in have:
+            return jsonify({"error": f"{t}: 이미 목록에 있습니다."}), 409
+        if len(have) >= W.MAX:
+            return jsonify({"error": f"최대 {W.MAX}개입니다. 먼저 하나를 삭제하세요."}), 409
+        m = W.market_of(t)
+        added = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        execute_batch([("INSERT OR IGNORE INTO watchlist VALUES (?,?,?,?)", [t, m, added, None])])
+        try:
+            r = W.compute_one(t, m, added)
+        except Exception as e:  # noqa: BLE001 — the daily collect will score it
+            r = {"ok": False, "why": f"{type(e).__name__}: {e}"[:200]}
+        if not r.get("ok") and r.get("why") == "Yahoo에 데이터 없음":
+            execute_batch([("DELETE FROM watchlist WHERE ticker=?", [t])])
+            return jsonify({"error": f"{t}: Yahoo에 데이터가 없어 추가하지 않았습니다."}), 404
+        return jsonify({"ticker": t, "market": m, **r})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
