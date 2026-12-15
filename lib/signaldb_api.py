@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 
-from lib import bbg_store
+from lib import bbg_store, watchlist
 from lib.signaldb_fs import contributions
 from lib.trend_state import STATES
 
@@ -79,14 +79,15 @@ def timeline(q, market="ALL", days=5, scope="default"):
                 "prev_median": d.get("km_median"), "prev_pct": _pct_rank(e["prev_sessions"], d.get("lengths")),
                 "flows": flows.get(t), "news": nw,
             })
-        # breadth over the default scope: state counts now vs `days` sessions ago
-        if stats:
-            ph = ",".join("?" * len(stats))
+        # breadth over the default scope (CMP holdings + top 30, not the watchlist): now vs `days` ago
+        bscope = [t for t in stats if stats[t]["tag"] != watchlist.TAG]
+        if bscope:
+            ph = ",".join("?" * len(bscope))
             seen = set()
             for col, dt in (("n", sess[0]), ("prev", since)):
                 for r in q("SELECT ticker, state, state_since, state_sessions, close, dist120, gap20_120 "
                            f"FROM trend_states WHERE market=? AND date=? AND ticker IN ({ph})",
-                           [m, dt, *stats]):
+                           [m, dt, *bscope]):
                     if r["state"] not in breadth:
                         continue
                     breadth[r["state"]][col] += 1
@@ -99,7 +100,7 @@ def timeline(q, market="ALL", days=5, scope="default"):
                             "since": r["state_since"], "sessions": r["state_sessions"], "close": r["close"],
                             "dist120": r["dist120"], "gap20_120": r["gap20_120"], "date": sess[0]})
             no_state += [{"ticker": t, "market": m, "name": info.get(t, {}).get("name") or names.get(t),
-                          "tag": stats[t]["tag"]} for t in stats if t not in seen]
+                          "tag": stats[t]["tag"]} for t in bscope if t not in seen]
         # phase 2: weekly fund/style rows; window at least 5 sessions so a weekly batch stays visible
         since_f = sess[min(max(days, 5), len(sess)) - 1]
         for e in q("SELECT * FROM fund_events WHERE market=? AND date>=? ORDER BY date DESC", [m, since_f]):
@@ -136,12 +137,7 @@ def detail(q, ticker):
     if p:
         cells = p.get("hits") or {}
         for k, h in cells.items():
-            if not h.get("n"):
-                h["verdict"] = "표본 없음"
-            elif h.get("bh_reject"):
-                h["verdict"] = "기준률보다 높음" if (h["rate"] or 0) > (h["base"] or 0) else "기준률보다 낮음"
-            else:
-                h["verdict"] = "기준률과 구분 불가"
+            h["verdict"] = _verdict(h)
     fl = q("SELECT payload FROM signaldb_flows WHERE ticker=?", [ticker])
     nw = q("SELECT payload FROM signaldb_news WHERE ticker=?", [ticker])
     ev = q("SELECT * FROM trend_events WHERE ticker=? ORDER BY date DESC LIMIT 12", [ticker])
@@ -156,6 +152,45 @@ def detail(q, ticker):
             "fund_style": fund_block(q, ticker, market),
             "valuation": _valuation(q, ticker),
             "caveat": "below bar · 기술 누적 시행 216회 · DSR ≈ 0 · 상태는 예측 신호가 아닌 위치 표시 (G1)"}
+
+
+def watchlist_view(q):
+    """The 관심종목 tab: each stored name with its latest trend row, the hit cell of its current
+    state (BH-labelled within the watchlist family), the running spell's percentile and the last
+    transition. status 'pending' = added, but not scored yet (instant compute failed)."""
+    out = []
+    for w in watchlist.rows(q):
+        t, m = w["ticker"], w["market"]
+        st = q("SELECT tag, asof, payload FROM signaldb_stats WHERE ticker=?", [t])
+        p = _load(st[0]["payload"]) if st else None
+        tr = q("SELECT date, state, state_since, state_sessions, close, dist120, gap20_120 "
+               "FROM trend_states WHERE ticker=? ORDER BY date DESC LIMIT 1", [t])
+        ev = q("SELECT date, from_state, to_state, source FROM trend_events WHERE ticker=? "
+               "ORDER BY date DESC LIMIT 1", [t])
+        trend = tr[0] if tr else None
+        hit = None
+        if p and trend and trend.get("state"):
+            h = dict((p.get("hits") or {}).get(trend["state"]) or {})
+            if h:
+                h["verdict"] = _verdict(h)
+                hit = h
+        cur = ((p or {}).get("durations") or {}).get("current") or {}
+        out.append({"ticker": t, "market": m, "added_at": w["added_at"],
+                    "name": (p or {}).get("name") or w.get("name"),
+                    "tag": st[0]["tag"] if st else watchlist.TAG, "bench": watchlist.BENCH[m],
+                    "absolute": bool((p or {}).get("absolute")), "asof": (p or {}).get("asof"),
+                    "trend": trend, "hit": hit, "cur_pct": cur.get("pct"),
+                    "last_event": ev[0] if ev else None,
+                    "status": "ok" if (p and trend) else "pending"})
+    return {"items": out, "max": watchlist.MAX, "bench": watchlist.BENCH}
+
+
+def _verdict(h):
+    if not h.get("n"):
+        return "표본 없음"
+    if h.get("bh_reject"):
+        return "기준률보다 높음" if (h.get("rate") or 0) > (h.get("base") or 0) else "기준률보다 낮음"
+    return "기준률과 구분 불가"
 
 
 def _valuation(q, ticker):

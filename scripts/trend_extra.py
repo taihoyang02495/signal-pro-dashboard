@@ -9,6 +9,7 @@ on 2026-12-08, 26 of the 60 CMP targets had no trend row, so their review warnin
 This fills the gap for one market and one session:
   * the targets and checklist ranks <= --top of the latest portfolio/decisions/*.json, and
   * portfolio/trend_extra.json (names held in the real account that no collector covers, e.g. ETFs),
+  * TY's watchlist on the Signals DB page (Turso table `watchlist`, lib/watchlist.py),
   minus the tickers that already have a trend_states row for that session.
 Bars: Yahoo daily (auto_adjust), same lib/trend_state.trend_state as the collector. A row is written
 only when the ticker's last bar is the target session (never a stale or partial bar).
@@ -38,8 +39,10 @@ def latest_decision(dec_dir: str = DEC_DIR) -> dict | None:
     return json.load(open(files[-1])) if files else None
 
 
-def wanted_tickers(market: str, decision: dict | None, extra: dict | None, top: int) -> list[str]:
-    """Targets + checklist ranks <= top of the decision, plus the market's extra list; order kept, no duplicates."""
+def wanted_tickers(market: str, decision: dict | None, extra: dict | None, top: int,
+                   watch: list[str] | None = None) -> list[str]:
+    """Targets + checklist ranks <= top of the decision, plus the market's extra list and watchlist;
+    order kept, no duplicates."""
     out: list[str] = []
     m = ((decision or {}).get("markets") or {}).get(market) or {}
     out += list(m.get("targets") or [])
@@ -47,6 +50,7 @@ def wanted_tickers(market: str, decision: dict | None, extra: dict | None, top: 
         if r.get("ticker") and r.get("rank") is not None and r["rank"] <= top:
             out.append(r["ticker"])
     out += list((extra or {}).get(market) or [])
+    out += list(watch or [])
     seen, res = set(), []
     for t in out:
         if t and t not in seen:
@@ -100,7 +104,13 @@ def main(argv=None) -> int:
         print(f"[{a.market}] no daily_snapshots session; nothing to do")
         return 0
     extra = json.load(open(EXTRA_FILE)) if os.path.exists(EXTRA_FILE) else {}
-    want = wanted_tickers(a.market, latest_decision(), extra, a.top)
+    from lib import watchlist
+
+    def q(sql, args=None):
+        r = execute(sql, args or [])
+        return [dict(zip(r.columns, x)) for x in r.rows]
+    watch = [w["ticker"] for w in watchlist.rows(q, a.market)]
+    want = wanted_tickers(a.market, latest_decision(), extra, a.top, watch)
     if want:
         ph = ",".join("?" * len(want))
         have = {r[0] for r in execute(f"SELECT ticker FROM trend_states WHERE date = ? AND ticker IN ({ph})",

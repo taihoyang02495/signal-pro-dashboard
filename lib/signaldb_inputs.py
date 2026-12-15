@@ -72,8 +72,12 @@ def _sums(daily: list[tuple[str, float | None, float | None]], mcap: float | Non
     def pct(vals):
         vals = [v for v in vals if v is not None]
         return round(100 * sum(vals) / mcap, 3) if (vals and mcap) else None
+    def amt(vals):   # money terms, for names without a market cap (ETFs on the watchlist)
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals)) if vals else None
     return {"a5": pct([d[1] for d in daily[:5]]), "a20": pct([d[1] for d in daily[:20]]),
             "b5": pct([d[2] for d in daily[:5]]), "b20": pct([d[2] for d in daily[:20]]),
+            "a20_amt": amt([d[1] for d in daily[:20]]), "b20_amt": amt([d[2] for d in daily[:20]]),
             "n_days": min(len(daily), 20), "through": daily[0][0] if daily else None}
 
 
@@ -94,6 +98,7 @@ def kr_flow_summary(naver_rows: list[dict], ref: str, mcap: float | None) -> dic
     daily.sort(key=lambda x: x[0], reverse=True)
     s = _sums(daily, mcap)
     return {"foreign5": s["a5"], "foreign20": s["a20"], "inst5": s["b5"], "inst20": s["b20"],
+            "foreign20_amt": s["a20_amt"], "inst20_amt": s["b20_amt"], "currency": "KRW",
             "through": s["through"], "n_days": s["n_days"], "source": "Naver",
             "note": "순매수 수량 x 종가 / 시총 (근사)"}
 
@@ -112,6 +117,7 @@ def tw_flow_summary(t86: list[dict], closes: dict[str, float], ref: str, mcap: f
     daily.sort(key=lambda x: x[0], reverse=True)
     s = _sums(daily, mcap)
     return {"foreign5": s["a5"], "foreign20": s["a20"], "trust5": s["b5"], "trust20": s["b20"],
+            "foreign20_amt": s["a20_amt"], "trust20_amt": s["b20_amt"], "currency": "TWD",
             "through": s["through"], "n_days": s["n_days"], "source": "TWSE T86",
             "note": "순매수 주식수 x 종가 / 시총 (근사)"}
 
