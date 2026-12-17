@@ -86,7 +86,7 @@ def db():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.executescript("""
-    CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, company_name TEXT);
+    CREATE TABLE daily_snapshots (date TEXT, ticker TEXT, market TEXT, company_name TEXT, market_cap REAL);
     CREATE TABLE trend_states (date TEXT, ticker TEXT, market TEXT, state TEXT, close REAL, state_since TEXT,
                                state_sessions INTEGER, dist120 REAL, gap20_120 REAL);
     CREATE TABLE trend_events (date TEXT, ticker TEXT, market TEXT, from_state TEXT, to_state TEXT, close REAL,
@@ -99,7 +99,7 @@ def db():
     for s in W.DDL + FSS.DDL:
         c.execute(s)
     for d in ("2026-12-10", "2026-12-11"):
-        c.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?)", (d, "AAA", "US", "AAA Inc"))
+        c.execute("INSERT INTO daily_snapshots VALUES (?,?,?,?,?)", (d, "AAA", "US", "AAA Inc", 1e9))
         for t, st in (("AAA", "uptrend"), ("SOXX", "weak"), ("SPY", "weak")):
             c.execute("INSERT INTO trend_states VALUES (?,?,?,?,?,?,?,?,?)", (d, t, "US", st, 1.0, "2026-10-23", 35, -0.21, -0.19))
     hits = {"weak": {"n": 27, "h": 18, "rate": 0.67, "base": 0.48, "bh_reject": False}}
@@ -186,7 +186,7 @@ def test_stored_stats_and_db_names():
     q = db()
     assert W.stored_stats(q, "AAA")["tag"] == "CMP 보유" and W.stored_stats(q, "NOPE") is None
     names = W.db_names(q)
-    assert names["AAA"] == {"name": "AAA Inc", "market": "US"}
+    assert names["AAA"] == {"name": "AAA Inc", "market": "US", "cap": 1e9}
     assert W.stored_stats(lambda s, a=None: (_ for _ in ()).throw(RuntimeError("no such table: x")), "A") is None
 
 
@@ -201,6 +201,9 @@ def test_match_names_ranking():
     assert W.match_names(names, "on semi")[0]["ticker"] == "ON"
     assert W.match_names(names, "samsung")[0]["market"] == "KR"
     assert W.match_names(names, "s") == []
+    many = {f"{i:06d}.KS": {"name": f"Samsung Unit {i}", "market": "KR", "cap": i} for i in range(20)}
+    many["005930.KS"] = {"name": "Samsung Electronics", "market": "KR", "cap": 900}
+    assert W.match_names(many, "samsung")[0]["ticker"] == "005930.KS"                # cap breaks ties
 
 
 def test_yahoo_quotes_filter():
