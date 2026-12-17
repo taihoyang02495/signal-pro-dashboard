@@ -13,7 +13,8 @@ A name is scored like a default-scope name, with three differences:
   * transitions before the day it was added are "재계산" (rebuilt from today's closes);
     from then on the daily collect logs them as published (trend_states -> trend_events).
 
-On add, compute_one() scores it at once from 6 years of Yahoo closes (the page calls it through
+On add, a name the daily collect already scores (a CMP-scope stats row) is reused as it is, with no
+download: its tab row and detail read that row. Otherwise compute_one() scores it at once from 6 years of Yahoo closes (the page calls it through
 POST /api/signals/watchlist); the daily collects (scripts/trend_extra.py, scripts/signaldb_daily.py)
 keep it current. If the instant compute fails, the name waits for the next collect.
 """
@@ -116,3 +117,123 @@ def compute_one(ticker: str, market: str, added: str) -> dict:
     execute_batch(statements(ticker, market, payload, ev, tr)
                   + [("UPDATE watchlist SET name=COALESCE(?, name) WHERE ticker=?", [name, ticker])])
     return {"ok": True, "asof": payload["asof"], "name": name, "events": len(ev)}
+
+
+# ── reuse and English-name search (TY 2026-12-17: "기존 db 데이타 사용", "영어이름으로 추가") ──
+def stored_stats(q, ticker: str) -> dict | None:
+    """The stats row the daily collect already keeps for this ticker (any tag), or None."""
+    try:
+        r = q("SELECT market, tag, asof FROM signaldb_stats WHERE ticker=?", [ticker])
+    except Exception as e:  # noqa: BLE001
+        if "no such table" in str(e).lower():
+            return None
+        raise
+    return r[0] if r else None
+
+
+_SUFFIX = {"KSC": ".KS", "KOE": ".KQ", "TAI": ".TW", "TWO": ".TWO"}
+_US_EX = {"NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS", "NAS", "NYS", "PNK"}
+_KINDS = {"EQUITY", "ETF", "INDEX", "MUTUALFUND"}
+
+
+def _clean(s) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def db_names(q) -> dict[str, dict]:
+    """{ticker: {name, market}} from the latest collector snapshot of each market and the latest
+    CMP checklists. English names only (Yahoo shortName / Bloomberg); tables missing -> {}."""
+    out: dict[str, dict] = {}
+
+    def safe(sql, args=None):
+        try:
+            return q(sql, args or [])
+        except Exception as e:  # noqa: BLE001
+            if "no such table" in str(e).lower():
+                return []
+            raise
+    for m in ("US", "KR", "TW"):
+        for r in safe("SELECT ticker, company_name FROM daily_snapshots WHERE market=? AND date="
+                      "(SELECT MAX(date) FROM daily_snapshots WHERE market=?)", [m, m]):
+            if r.get("company_name"):
+                out[r["ticker"]] = {"name": _clean(r["company_name"]), "market": m}
+        for r in safe("SELECT payload FROM cmp_checklist WHERE market=? ORDER BY decision_id DESC LIMIT 1", [m]):
+            try:
+                rows = json.loads(r["payload"]).get("checklist", [])
+            except (TypeError, ValueError):
+                rows = []
+            for c in rows:
+                if c.get("ticker") and c.get("name") and c["ticker"] not in out:
+                    out[c["ticker"]] = {"name": _clean(c["name"]), "market": m}
+    return out
+
+
+def match_names(names: dict[str, dict], text: str, limit: int = 8) -> list[dict]:
+    """Rank DB names for a query: exact ticker, ticker prefix, name prefix, word prefix, substring."""
+    t = _clean(text).upper()
+    if len(t) < 2:
+        return []
+    scored = []
+    for tk, v in names.items():
+        nm = v["name"].upper()
+        base = tk.split(".")[0]
+        if tk == t or base == t:
+            s = 0
+        elif tk.startswith(t):
+            s = 1
+        elif nm.startswith(t):
+            s = 2
+        elif any(w.startswith(t) for w in re.split(r"[^A-Z0-9&]+", nm)):
+            s = 3
+        elif t in nm:
+            s = 4
+        else:
+            continue
+        scored.append((s, len(nm), tk, v))
+    scored.sort(key=lambda x: x[:3])
+    return [{"ticker": tk, "name": v["name"], "market": v["market"], "source": "db"} for _, _, tk, v in scored[:limit]]
+
+
+def yahoo_quotes(quotes: list, limit: int = 8) -> list[dict]:
+    """Yahoo search quotes -> US / KR / TW listings only, Yahoo symbols, English names."""
+    out = []
+    for x in quotes or []:
+        sym, ex, kind = str(x.get("symbol") or ""), x.get("exchange"), str(x.get("quoteType") or "").upper()
+        if not sym or kind not in _KINDS:
+            continue
+        if ex in _SUFFIX:
+            if not sym.endswith(_SUFFIX[ex]):
+                continue
+        elif ex not in _US_EX or "." in sym:
+            continue
+        name = _clean(x.get("longname") or x.get("shortname"))
+        out.append({"ticker": sym.upper(), "name": name, "market": market_of(sym.upper()),
+                    "kind": kind, "source": "yahoo"})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def search(q, text: str, limit: int = 8, yahoo=True) -> list[dict]:
+    """English name or ticker -> candidates: DB names first, then Yahoo search (ETFs, names the
+    collectors don't cover). Each carries `stored`: the daily collect already scores it."""
+    names = db_names(q)
+    res = match_names(names, text, limit)
+    if yahoo and len(_clean(text)) >= 2:
+        try:
+            import yfinance as yf
+            got = yahoo_quotes(yf.Search(_clean(text), max_results=10, news_count=0, lists_count=0,
+                                         recommended=0, timeout=8, raise_errors=False).quotes, limit)
+        except Exception:  # noqa: BLE001 — DB matches still answer
+            got = []
+        have = {r["ticker"] for r in res}
+        res += [r for r in got if r["ticker"] not in have]
+    res = res[:limit]
+    try:
+        tk = [r["ticker"] for r in res]
+        st = {r["ticker"] for r in q(f"SELECT ticker FROM signaldb_stats WHERE ticker IN ({','.join('?' * len(tk))})", tk)} if tk else set()
+    except Exception:  # noqa: BLE001
+        st = set()
+    for r in res:
+        r["stored"] = r["ticker"] in st
+    return res

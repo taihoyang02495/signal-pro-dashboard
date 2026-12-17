@@ -324,7 +324,8 @@ def signals_watchlist():
             return jsonify({"ok": True, "ticker": t})
         if not request.is_json:
             return jsonify({"error": "JSON body required"}), 415
-        t = W.normalize((request.get_json(silent=True) or {}).get("ticker"))
+        body = request.get_json(silent=True) or {}
+        t = W.normalize(body.get("ticker"))
         if not t:
             return jsonify({"error": "티커 형식이 아닙니다 (예: SOXX, 091160.KS, 0050.TW)."}), 400
         have = [w["ticker"] for w in W.rows(_q)]
@@ -334,7 +335,13 @@ def signals_watchlist():
             return jsonify({"error": f"최대 {W.MAX}개입니다. 먼저 하나를 삭제하세요."}), 409
         m = W.market_of(t)
         added = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        execute_batch([("INSERT OR IGNORE INTO watchlist VALUES (?,?,?,?)", [t, m, added, None])])
+        name = (str(body.get("name") or "").strip() or None)
+        name = name[:120] if name else None
+        execute_batch([("INSERT OR IGNORE INTO watchlist VALUES (?,?,?,?)", [t, m, added, name])])
+        have_st = W.stored_stats(_q, t)
+        if have_st:    # the daily collect already scores it: reuse, no download
+            return jsonify({"ticker": t, "market": have_st["market"], "ok": True, "reused": True,
+                            "asof": have_st["asof"], "tag": have_st["tag"], "name": name})
         try:
             r = W.compute_one(t, m, added)
         except Exception as e:  # noqa: BLE001 — the daily collect will score it
@@ -343,6 +350,16 @@ def signals_watchlist():
             execute_batch([("DELETE FROM watchlist WHERE ticker=?", [t])])
             return jsonify({"error": f"{t}: Yahoo에 데이터가 없어 추가하지 않았습니다."}), 404
         return jsonify({"ticker": t, "market": m, **r})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/signals/watchlist/search")
+def signals_watchlist_search():
+    """?q=<English name or ticker> -> candidates (DB names first, then Yahoo search)."""
+    from lib import watchlist as W
+    try:
+        return jsonify({"q": request.args.get("q", ""), "items": W.search(_q, request.args.get("q", ""))})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

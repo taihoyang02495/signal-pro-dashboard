@@ -182,6 +182,44 @@ def test_flow_amounts_for_names_without_cap():
     assert s["currency"] == "KRW"
 
 
+def test_stored_stats_and_db_names():
+    q = db()
+    assert W.stored_stats(q, "AAA")["tag"] == "CMP 보유" and W.stored_stats(q, "NOPE") is None
+    names = W.db_names(q)
+    assert names["AAA"] == {"name": "AAA Inc", "market": "US"}
+    assert W.stored_stats(lambda s, a=None: (_ for _ in ()).throw(RuntimeError("no such table: x")), "A") is None
+
+
+def test_match_names_ranking():
+    names = {"2330.TW": {"name": "TAIWAN SEMICONDUCTOR MANUFACTURING", "market": "TW"},
+             "TSM": {"name": "Taiwan Semiconductor Manufacturing", "market": "US"},
+             "ON": {"name": "ON Semiconductor", "market": "US"},
+             "005930.KS": {"name": "Samsung Electronics", "market": "KR"}}
+    assert {r["ticker"] for r in W.match_names(names, "taiwan semi")} == {"TSM", "2330.TW"}
+    assert W.match_names(names, "2330")[0]["ticker"] == "2330.TW"                # bare code
+    assert [r["ticker"] for r in W.match_names(names, "semicon")][0] == "ON"     # word prefix, shortest name first
+    assert W.match_names(names, "on semi")[0]["ticker"] == "ON"
+    assert W.match_names(names, "samsung")[0]["market"] == "KR"
+    assert W.match_names(names, "s") == []
+
+
+def test_yahoo_quotes_filter():
+    qs = [{"symbol": "2330.TW", "exchange": "TAI", "quoteType": "EQUITY", "longname": "Taiwan Semiconductor Manufacturing Company Limited"},
+          {"symbol": "TSM", "exchange": "NYQ", "quoteType": "EQUITY", "shortname": "Taiwan Semiconductor"},
+          {"symbol": "TSFA.F", "exchange": "FRA", "quoteType": "EQUITY", "shortname": "x"},
+          {"symbol": "SOXX", "exchange": "NGM", "quoteType": "ETF", "longname": "iShares Semiconductor ETF"},
+          {"symbol": "091160.KS", "exchange": "KSC", "quoteType": "ETF", "shortname": "KODEX  Semicon"},
+          {"symbol": "ESZ26.CME", "exchange": "CME", "quoteType": "FUTURE"}]
+    out = W.yahoo_quotes(qs)
+    assert [(r["ticker"], r["market"]) for r in out] == [("2330.TW", "TW"), ("TSM", "US"), ("SOXX", "US"), ("091160.KS", "KR")]
+    assert out[2]["kind"] == "ETF" and out[3]["name"] == "KODEX Semicon"
+
+
+def test_search_without_yahoo_marks_stored():
+    r = W.search(db(), "aaa", yahoo=False)
+    assert r == [{"ticker": "AAA", "name": "AAA Inc", "market": "US", "source": "db", "stored": True}]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
