@@ -78,6 +78,9 @@ table{width:100%;border-collapse:collapse}
 .wlin input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .del{min-height:30px;min-width:30px;padding:2px 8px;border-radius:6px;border:1px solid #30363d;background:transparent;color:var(--fg2);cursor:pointer;font:inherit}.del:hover{color:#f85149;border-color:#f85149}
 .msg{font-size:12.5px;color:var(--warn)}
+.sug{position:relative;width:min(560px,100%)}.sug ul{list-style:none;margin:4px 0 0;padding:4px;position:absolute;z-index:5;left:0;right:0;background:var(--bg2);border:1px solid #30363d;border-radius:8px;max-height:340px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.sug li{padding:8px 10px;border-radius:6px;cursor:pointer;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.sug li.on,.sug li:hover{background:#1f2a3a}
+.sug .sm{font-size:11.5px;color:var(--fg2)}
 a{color:var(--acc)}
 @media(max-width:760px){
  h1{font-size:21px}.breadth{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -125,7 +128,7 @@ const pill = k => ST[k] ? '<span class="pill" style="background:'+ST[k].c+'">'+e
 const KD = {fund:{l:'펀더멘털',c:'#58a6ff'},style:{l:'스타일',c:'#bc8cff'},rank:{l:'순위권',c:'#39c5cf'},score:{l:'종합점수',c:'#9aa7b4'},regime:{l:'레짐',c:'#f0883e'}};
 const kb = k => KD[k] ? '<span class="kb" style="color:'+KD[k].c+';border-color:'+KD[k].c+'">'+esc(KD[k].l)+'</span>' : '';
 const FL = {revision:'이익수정',growth:'성장',quality:'퀄리티',value:'밸류',momentum:'모멘텀',lowvol:'저변동'};
-let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null, view:'tl', wst:null, wl:null, msg:''};
+let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null, view:'tl', wst:null, wl:null, msg:'', sug:[]};
 const TL_HEAD = '<tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr>';
 const ST_HEAD = '<tr><th>상태 진입</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>관련 정보</th></tr>';
 { const m = /st=(\w+)/.exec(location.hash); if (m && ST[m[1]]) S.st = m[1]; }
@@ -298,11 +301,34 @@ function renderWL() {
     + (S.wst ? '<button type="button" class="btn x" data-clear="1">× 상태 필터 해제</button>' : '');
   const fi = document.getElementById('feedinfo');
   if (!fi.querySelector('#wlin')) {
-    fi.innerHTML = '<form class="wlin" id="wlform"><input id="wlin" placeholder="티커 입력 (예: SOXX, 091160.KS, 0050.TW)" aria-label="추가할 티커" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="submit" class="btn" id="wladd">추가</button><span class="small" id="wlhint"></span></form><div class="msg" id="wlmsg" role="status" aria-live="polite"></div>';
-    const inp = document.getElementById('wlin');
-    const hint = () => { const t = inp.value.trim().toUpperCase(); document.getElementById('wlhint').textContent = t ? t + ' → ' + mktOf(t) + ' 시장, 비교 기준 ' + BN[mktOf(t)] + (t === BN[mktOf(t)] ? ' (자신이라 절대수익으로 계산)' : '') : '시장은 접미사로 정합니다: .KS·.KQ = KR, .TW·.TWO = TW, 그 밖 = US'; };
-    inp.addEventListener('input', hint); hint();
-    document.getElementById('wlform').addEventListener('submit', e => { e.preventDefault(); addWL(inp.value); });
+    fi.innerHTML = '<form class="wlin" id="wlform"><div class="sug"><input id="wlin" placeholder="영어 회사 이름 또는 티커 (예: Taiwan Semiconductor, iShares Semiconductor, SOXX)" aria-label="추가할 종목 이름 또는 티커" role="combobox" aria-expanded="false" aria-controls="wlsug" aria-autocomplete="list" autocomplete="off" spellcheck="false"><ul id="wlsug" role="listbox" hidden></ul></div><button type="submit" class="btn" id="wladd">추가</button></form><div class="small" id="wlhint">이름 두 글자 이상 치면 후보가 나옵니다. 고르면 추가됩니다. 이미 매일 계산 중인 종목은 다운로드 없이 바로 들어갑니다.</div><div class="msg" id="wlmsg" role="status" aria-live="polite"></div>';
+    const inp = document.getElementById('wlin'), ul = document.getElementById('wlsug');
+    let timer = null, seq = 0, sel = -1;
+    const show = () => { ul.querySelectorAll('li').forEach((li, i) => li.classList.toggle('on', i === sel)); };
+    const close = () => { ul.hidden = true; inp.setAttribute('aria-expanded', 'false'); sel = -1; };
+    const pickSug = i => { const c = S.sug[i]; if (!c) return; close(); addWL(c.ticker, c.name); };
+    inp.addEventListener('input', () => {
+      clearTimeout(timer); const v = inp.value.trim(), my = ++seq;
+      if (v.length < 2) { S.sug = []; close(); return; }
+      timer = setTimeout(async () => {
+        let items = [];
+        try { const r = await fetch('/api/signals/watchlist/search?q=' + encodeURIComponent(v)); const j = await r.json(); items = j.items || []; } catch (e) {}
+        if (my !== seq) return;
+        S.sug = items; sel = items.length ? 0 : -1;
+        ul.innerHTML = items.length ? items.map((c, i) => '<li role="option" data-k="'+i+'"><b>'+esc(c.ticker)+'</b> <span>'+esc(c.name || '')+'</span> <span class="sm">'+esc(c.market)+(c.kind === 'ETF' ? ' · ETF' : '')+(c.stored ? ' · 매일 계산 중 (다운로드 없음)' : c.source === 'yahoo' ? ' · Yahoo 검색' : '')+'</span></li>').join('')
+          : '<li class="sm" aria-disabled="true">후보 없음. 티커를 그대로 넣고 추가할 수도 있습니다.</li>';
+        ul.hidden = false; inp.setAttribute('aria-expanded', 'true'); show();
+      }, 300);
+    });
+    inp.addEventListener('keydown', e => {
+      if (ul.hidden || !S.sug || !S.sug.length) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % S.sug.length; show(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel - 1 + S.sug.length) % S.sug.length; show(); }
+      else if (e.key === 'Escape') close();
+    });
+    ul.addEventListener('mousedown', e => { const li = e.target.closest('li[data-k]'); if (li) { e.preventDefault(); pickSug(+li.dataset.k); } });
+    inp.addEventListener('blur', () => setTimeout(close, 150));
+    document.getElementById('wlform').addEventListener('submit', e => { e.preventDefault(); if (!ul.hidden && sel >= 0 && S.sug && S.sug[sel]) pickSug(sel); else addWL(inp.value); });
   }
   document.getElementById('wlmsg').textContent = S.msg || '';
   document.getElementById('thead').innerHTML = WL_HEAD;
@@ -323,15 +349,16 @@ function renderWL() {
       + '<td class="c-info small">'+hit+'</td></tr>';
   }).join('') || '<tr><td colspan="6" class="empty">'+(items.length ? '이 상태인 관심종목이 없습니다.' : '관심종목이 없습니다. 위에 티커를 넣어 추가하세요 (예: SOXX, QQQ, 091160.KS).')+'</td></tr>';
 }
-async function addWL(raw) {
+async function addWL(raw, name) {
   const t = String(raw || '').trim().toUpperCase();
   if (!t) return;
+  if (!/^[A-Z0-9][A-Z0-9.\-^=]{0,14}$/.test(t)) { S.msg = '"' + String(raw).trim() + '": 후보 목록에서 골라 주세요 (이름은 두 글자 이상 치면 후보가 나옵니다).'; renderWL(); return; }
   const btn = document.getElementById('wladd'), inp = document.getElementById('wlin');
   btn.disabled = true; inp.disabled = true;
   S.msg = t + ' 추가 중… Yahoo 5년 종가를 받아 계산합니다 (보통 5~15초).'; renderWL();
   try {
-    const r = await wlApi('POST', {ticker: t});
-    S.msg = r.ok ? t + ' 추가함 (' + r.market + ', 기준 ' + r.asof + (r.events ? ', 과거 전환 ' + r.events + '건 재계산' : '') + ').' : t + ' 추가함. 바로 계산하지 못해 다음 매일 수집 때 채워집니다 (' + (r.why || '') + ').';
+    const r = await wlApi('POST', {ticker: t, name: name || null});
+    S.msg = r.reused ? t + ' 추가함: 이미 매일 계산 중인 종목이라 다운로드 없이 기존 결과를 씁니다 (' + (r.tag || '') + ', 기준 ' + r.asof + ').' : r.ok ? t + ' 추가함 (' + r.market + ', 기준 ' + r.asof + (r.events ? ', 과거 전환 ' + r.events + '건 재계산' : '') + ').' : t + ' 추가함. 바로 계산하지 못해 다음 매일 수집 때 채워집니다 (' + (r.why || '') + ').';
     inp.value = '';
     S.sel = t;
     await loadWL();

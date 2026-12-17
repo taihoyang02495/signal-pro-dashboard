@@ -34,6 +34,7 @@
     { "src": "^/api/signals/timeline$", "dest": "/api/api.py" },
     { "src": "^/api/signals/detail/(.+)$", "dest": "/api/api.py?ticker=$1" },
     { "src": "^/api/signals/watchlist$", "dest": "/api/api.py" },
+    { "src": "^/api/signals/watchlist/search$", "dest": "/api/api.py" },
 
     { "src": "^/api/scanner/generate-report$", "dest": "/api/api.py" },
     { "src": "^/api/scanner/chart/(.+)$", "dest": "/api/api.py?ticker=$1" },
