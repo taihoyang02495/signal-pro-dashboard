@@ -153,10 +153,10 @@ def db_names(q) -> dict[str, dict]:
                 return []
             raise
     for m in ("US", "KR", "TW"):
-        for r in safe("SELECT ticker, company_name FROM daily_snapshots WHERE market=? AND date="
+        for r in safe("SELECT ticker, company_name, market_cap FROM daily_snapshots WHERE market=? AND date="
                       "(SELECT MAX(date) FROM daily_snapshots WHERE market=?)", [m, m]):
             if r.get("company_name"):
-                out[r["ticker"]] = {"name": _clean(r["company_name"]), "market": m}
+                out[r["ticker"]] = {"name": _clean(r["company_name"]), "market": m, "cap": r.get("market_cap")}
         for r in safe("SELECT payload FROM cmp_checklist WHERE market=? ORDER BY decision_id DESC LIMIT 1", [m]):
             try:
                 rows = json.loads(r["payload"]).get("checklist", [])
@@ -169,7 +169,8 @@ def db_names(q) -> dict[str, dict]:
 
 
 def match_names(names: dict[str, dict], text: str, limit: int = 8) -> list[dict]:
-    """Rank DB names for a query: exact ticker, ticker prefix, name prefix, word prefix, substring."""
+    """Rank DB names for a query: exact ticker, ticker prefix, name prefix, word prefix, substring;
+    within a rank, bigger market cap first (so "samsung" shows Samsung Electronics before Samsung Card)."""
     t = _clean(text).upper()
     if len(t) < 2:
         return []
@@ -189,9 +190,13 @@ def match_names(names: dict[str, dict], text: str, limit: int = 8) -> list[dict]
             s = 4
         else:
             continue
-        scored.append((s, len(nm), tk, v))
-    scored.sort(key=lambda x: x[:3])
-    return [{"ticker": tk, "name": v["name"], "market": v["market"], "source": "db"} for _, _, tk, v in scored[:limit]]
+        try:
+            cap = -float(v.get("cap") or 0)
+        except (TypeError, ValueError):
+            cap = 0.0
+        scored.append((s, cap, len(nm), tk, v))
+    scored.sort(key=lambda x: x[:4])
+    return [{"ticker": tk, "name": v["name"], "market": v["market"], "source": "db"} for _, _, _, tk, v in scored[:limit]]
 
 
 def yahoo_quotes(quotes: list, limit: int = 8) -> list[dict]:
