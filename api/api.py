@@ -354,6 +354,48 @@ def signals_watchlist():
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/signals/insights")
+def signals_insights():
+    """Ranked insight cards (lib/insights.py): ?n=10&week=0|1&market=ALL|US|KR|TW. Display only."""
+    from lib import insights as INS
+    from lib.signaldb_api import _markets
+    try:
+        n = max(1, min(int(request.args.get("n", INS.CAP)), 50))
+    except ValueError:
+        n = INS.CAP
+    try:
+        return jsonify(INS.view(_q, _markets(request.args.get("market", "ALL")), n,
+                                request.args.get("week") == "1"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/signals/insights/decision", methods=["POST"])
+def signals_insights_decision():
+    """TY's call on one card: JSON {date, market, ticker, action: buy|sell|hold|ignore, note}.
+    Private decision journal (Turso insight_decisions), scored later by the weekly retro."""
+    from datetime import datetime, timezone
+    from lib import insights as INS
+    if not request.is_json:
+        return jsonify({"error": "JSON body required"}), 415
+    b = request.get_json(silent=True) or {}
+    action, m = str(b.get("action") or ""), str(b.get("market") or "").upper()
+    t, d = str(b.get("ticker") or "").strip().upper()[:20], str(b.get("date") or "")[:10]
+    if action not in INS.ACTIONS or m not in ("US", "KR", "TW") or not t or len(d) != 10:
+        return jsonify({"error": "date, market, ticker, action(buy|sell|hold|ignore) 필요"}), 400
+    note = (str(b.get("note") or "").strip() or None)
+    note = note[:300] if note else None
+    try:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        execute_batch([(s, None) for s in INS.DDL] + [(
+            "INSERT INTO insight_decisions (card_date, market, ticker, action, note, decided_at) "
+            "VALUES (?,?,?,?,?,?)", [d, m, t, action, note, now])])
+        return jsonify({"ok": True, "date": d, "market": m, "ticker": t, "action": action,
+                        "note": note, "decided_at": now})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/signals/watchlist/search")
 def signals_watchlist_search():
     """?q=<English name or ticker> -> candidates (DB names first, then Yahoo search)."""
