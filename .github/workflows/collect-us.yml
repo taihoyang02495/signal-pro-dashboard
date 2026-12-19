@@ -156,3 +156,13 @@ jobs:
         timeout-minutes: 15
         run: |
           .venv/bin/python scripts/signaldb_daily.py --market US
+
+      # Insight cards (signals-to-insights phase 2, TY 2026-12-19; display only): ranks this
+      # session's changes by live IC evidence x portfolio impact (lib/insights.py). After
+      # the Signals DB step so it reads today's transitions; never fails the run.
+      - name: Insight cards
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          .venv/bin/python scripts/insights_daily.py --market US

@@ -7,6 +7,8 @@ durations (Kaplan-Meier), hit ratio per state (BH q=0.10 across the scope) and P
 Display only: below bar, G1 says states carry ~no forward information.
 Fundamental/style/rank/regime rows (phase 2) share the same timeline. Old page: /legacy.
 Tab 관심종목 (TY 2026-12-14): TY's own tickers, e.g. ETFs (lib/watchlist.py, /api/signals/watchlist).
+Tab 인사이트 (TY 2026-12-19, signals-to-insights phase 2-3): up to 10 ranked cards a day
+(lib/insights.py, /api/signals/insights) with a decision journal (/api/signals/insights/decision).
 Data: /api/signals/timeline, /api/signals/detail/<ticker> (lib/signaldb_api.py).
 """
 import sys
@@ -128,13 +130,13 @@ const pill = k => ST[k] ? '<span class="pill" style="background:'+ST[k].c+'">'+e
 const KD = {fund:{l:'펀더멘털',c:'#58a6ff'},style:{l:'스타일',c:'#bc8cff'},rank:{l:'순위권',c:'#39c5cf'},score:{l:'종합점수',c:'#9aa7b4'},regime:{l:'레짐',c:'#f0883e'}};
 const kb = k => KD[k] ? '<span class="kb" style="color:'+KD[k].c+';border-color:'+KD[k].c+'">'+esc(KD[k].l)+'</span>' : '';
 const FL = {revision:'이익수정',growth:'성장',quality:'퀄리티',value:'밸류',momentum:'모멘텀',lowvol:'저변동'};
-let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null, view:'tl', wst:null, wl:null, msg:'', sug:[]};
+let S = {mk:'ALL', days:5, scope:'default', kind:'all', st:null, sel:null, data:null, det:null, view:'tl', wst:null, wl:null, msg:'', sug:[], ins:null, insWeek:false, imsg:''};
 const TL_HEAD = '<tr><th>날짜</th><th>종목</th><th>변화</th><th>왜</th><th style="text-align:right">이전 지속 · 판정</th><th>관련 정보</th></tr>';
 const ST_HEAD = '<tr><th>상태 진입</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>관련 정보</th></tr>';
 { const m = /st=(\w+)/.exec(location.hash); if (m && ST[m[1]]) S.st = m[1]; }
 const setHash = () => { try { history.replaceState(null, '', S.st ? '#st=' + S.st : location.pathname + location.search); } catch (e) {} };
-try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; if (sv.view === 'wl') S.view = 'wl'; } catch (e) {}
-const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind, view:S.view})); } catch (e) {} };
+try { const sv = JSON.parse(localStorage.getItem('signaldb') || '{}'); if (sv.mk) S.mk = sv.mk; if (sv.days) S.days = sv.days; if (sv.scope) S.scope = sv.scope; if (sv.kind) S.kind = sv.kind; if (sv.view === 'wl' || sv.view === 'in') S.view = sv.view; if (sv.insWeek) S.insWeek = true; } catch (e) {}
+const save = () => { try { localStorage.setItem('signaldb', JSON.stringify({mk:S.mk, days:S.days, scope:S.scope, kind:S.kind, view:S.view, insWeek:S.insWeek})); } catch (e) {} };
 
 function controls() {
   document.getElementById('mk').innerHTML = ['ALL','US','KR','TW'].map(m => '<button type="button" class="btn'+(S.mk===m?' on':'')+'" data-mk="'+m+'">'+(m==='ALL'?'전체 시장':m)+'</button>').join('');
@@ -143,11 +145,11 @@ function controls() {
   const sc = document.getElementById('scope');
   sc.textContent = S.scope === 'all' ? '범위: 전체 종목' : '범위: CMP 보유 + 상위 30';
   sc.className = 'btn' + (S.scope === 'all' ? ' on' : '');
-  const wl = S.view === 'wl', n = S.wl ? S.wl.items.length : null;
-  ['dy','kd','scope'].forEach(id => { const e = document.getElementById(id); e.style.display = wl ? 'none' : ''; const sp = e.previousElementSibling; if (sp && sp.classList.contains('sep')) sp.style.display = wl ? 'none' : ''; });
-  document.getElementById('feednote').style.display = wl ? 'none' : '';
-  document.getElementById('tabs').innerHTML = [['tl','변화 타임라인'],['wl','관심종목'+(n == null ? '' : ' · '+n)]].map(([k, l]) => '<button type="button" role="tab" class="btn'+(S.view===k?' on':'')+'" aria-selected="'+(S.view===k)+'" data-v="'+k+'">'+esc(l)+'</button>').join('')
-    + '<span class="small">'+(wl ? '내가 넣은 티커만 보여 줍니다. 상태 카드와 시장 버튼이 이 목록에 적용됩니다.' : '관심종목 전환도 "관심종목" 태그로 이 타임라인에 나옵니다. 상태 카드는 CMP 범위만 셉니다.')+'</span>';
+  const wl = S.view === 'wl', ins = S.view === 'in', hide = wl || ins, n = S.wl ? S.wl.items.length : null;
+  ['dy','kd','scope'].forEach(id => { const e = document.getElementById(id); e.style.display = hide ? 'none' : ''; const sp = e.previousElementSibling; if (sp && sp.classList.contains('sep')) sp.style.display = hide ? 'none' : ''; });
+  document.getElementById('feednote').style.display = hide ? 'none' : '';
+  document.getElementById('tabs').innerHTML = [['in','인사이트'],['tl','변화 타임라인'],['wl','관심종목'+(n == null ? '' : ' · '+n)]].map(([k, l]) => '<button type="button" role="tab" class="btn'+(S.view===k?' on':'')+'" aria-selected="'+(S.view===k)+'" data-v="'+k+'">'+esc(l)+'</button>').join('')
+    + '<span class="small">'+(ins ? '오늘 바뀐 신호 중 먼저 볼 것 최대 10개. 매매 신호가 아닙니다.' : wl ? '내가 넣은 티커만 보여 줍니다. 상태 카드와 시장 버튼이 이 목록에 적용됩니다.' : '관심종목 전환도 "관심종목" 태그로 이 타임라인에 나옵니다. 상태 카드는 CMP 범위만 셉니다.')+'</span>';
 }
 document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b || b.dataset.v === S.view) return; S.view = b.dataset.v; S.st = null; S.wst = null; setHash(); save(); load(); });
 document.getElementById('mk').addEventListener('click', e => { const b = e.target.closest('[data-mk]'); if (b) { S.mk = b.dataset.mk; save(); load(); } });
@@ -155,6 +157,7 @@ document.getElementById('dy').addEventListener('click', e => { const b = e.targe
 document.getElementById('kd').addEventListener('click', e => { const b = e.target.closest('[data-kd]'); if (b) { S.kind = b.dataset.kd; save(); controls(); render(); } });
 document.getElementById('scope').addEventListener('click', () => { S.scope = S.scope === 'all' ? 'default' : 'all'; save(); load(); });
 document.getElementById('breadth').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (!b) return; const k = b.dataset.st;
+  if (S.view === 'in') { if (k === 'week' || k === 'today') { S.insWeek = k === 'week'; save(); loadIN(); } return; }
   if (S.view === 'wl') { S.wst = (k === 'feed' || S.wst === k) ? null : k; renderWL(); return; }
   S.st = (k === 'feed' || S.st === k) ? null : k; setHash(); render(); });
 document.getElementById('crumb').addEventListener('click', e => { if (!e.target.closest('[data-clear]')) return; if (S.view === 'wl') { S.wst = null; renderWL(); } else { S.st = null; setHash(); render(); } });
@@ -172,6 +175,7 @@ function flowsText(f) {
 
 async function load() {
   if (S.view === 'wl') return loadWL();
+  if (S.view === 'in') return loadIN();
   controls();
   document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오는 중…</td></tr>';
   try {
@@ -188,6 +192,7 @@ async function load() {
 
 function render() {
   if (S.view === 'wl') return renderWL();
+  if (S.view === 'in') return renderIN();
   const d = S.data, rows = (d.rows || []).filter(r => S.kind === 'all' || (S.kind === 'tech') === (r.kind === 'tech'));
   S.shown = rows;
   const as = Object.entries(d.asof || {}).map(([m, v]) => m+' '+v).join(' · ');
@@ -263,7 +268,7 @@ function renderStateList() {
     + '<td class="c-info small" style="color:var(--fg3)">기준 '+esc(r.date)+'</td></tr>').join('');
 }
 const rowsEl = document.getElementById('rows');
-const pick = e => { const del = e.target.closest('[data-del]'); if (del) { e.preventDefault(); delWL(del.dataset.del); return; } if (e.target.closest('input,button')) return; const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; render(); openDetail(r.ticker); };
+const pick = e => { const act = e.target.closest('[data-act]'); if (act) { e.preventDefault(); decideIN(+act.dataset.ci, act.dataset.act); return; } const del = e.target.closest('[data-del]'); if (del) { e.preventDefault(); delWL(del.dataset.del); return; } if (e.target.closest('input,button')) return; const tr = e.target.closest('tr[data-i]'); if (!tr) return; const r = S.shown[+tr.dataset.i]; if (r.ticker === '_MKT') return; S.sel = r.ticker; (S.view === 'in' ? renderIN : render)(); openDetail(r.ticker); };
 rowsEl.addEventListener('click', pick);
 rowsEl.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr')) { e.preventDefault(); pick(e); } });
 
@@ -271,6 +276,69 @@ rowsEl.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' 
 const BN = {US:'SPY', KR:'069500.KS', TW:'0050.TW'};
 const mktOf = t => /\.(KS|KQ)$/.test(t) ? 'KR' : /\.(TW|TWO)$/.test(t) ? 'TW' : 'US';
 const WL_HEAD = '<tr><th>최근 전환</th><th>종목</th><th>현재 상태</th><th>위치</th><th style="text-align:right">지속</th><th>20일 hit (현재 상태 진입 시)</th></tr>';
+
+const IN_HEAD = '<tr><th style="text-align:right">순서</th><th>종목</th><th>무엇이 바뀌었나</th><th>근거 (실시간 IC)</th><th>포트폴리오 영향 · 반증</th><th>내 결정</th></tr>';
+const EVC = {alive:'#2ea043', watch:'#d29922', none:'#6e7781'};
+const ACT = {buy:'매수', sell:'매도', hold:'유지', ignore:'무시'};
+const VOTE = {tech:'기술', fund:'CMP 점수', flows:'20일 수급'};
+async function loadIN() {
+  controls();
+  document.getElementById('thead').innerHTML = IN_HEAD;
+  if (!S.ins) document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오는 중…</td></tr>';
+  try {
+    const r = await fetch('/api/signals/insights?market='+S.mk+'&week='+(S.insWeek ? 1 : 0));
+    if (r.status === 401) { location.href = '/pages?next=/'; return; }
+    S.ins = await r.json();
+    if (S.ins.error) throw new Error(S.ins.error);
+  } catch (e) { document.getElementById('rows').innerHTML = '<tr><td colspan="6" class="empty">불러오지 못했습니다: '+esc(e.message)+'</td></tr>'; return; }
+  renderIN();
+}
+function renderIN() {
+  controls();
+  const d = S.ins || {cards:[]}, cards = d.cards || [];
+  S.shown = cards;
+  const as = Object.entries(d.asof || {}).map(([m, v]) => m+' '+v).join(' · ');
+  document.getElementById('asof').textContent = '기준 ' + (as || '—') + ' · 매일 수집 때 생성 · 하루 최대 '+(d.cap||10)+'개 (전체 '+(d.total||0)+'개 중)';
+  const held = cards.filter(c => c.impact && c.impact.held).length, dec = cards.filter(c => c.decision).length;
+  const cnt = (k, v, sm, c) => '<div class="card"><div class="k"><span class="dot" style="background:'+c+'"></span>'+esc(k)+'</div><div class="bar" style="align-items:baseline"><span class="v num">'+v+'</span><span class="small">'+esc(sm)+'</span></div></div>';
+  const tg = (k, l, sm) => '<button type="button" class="card'+((k === 'week') === S.insWeek ? ' on' : '')+'" data-st="'+k+'" aria-pressed="'+((k === 'week') === S.insWeek)+'"><div class="k"><span class="dot" style="background:var(--acc)"></span>'+esc(l)+'</div><div class="small">'+esc(sm)+'</div></button>';
+  document.getElementById('breadth').innerHTML = tg('today', '오늘', '최신 세션 카드') + tg('week', '지난 5거래일', '주말 요약: 종목당 가장 높은 카드')
+    + cnt('보유 종목', held, '카드 중', '#7aa7ff') + cnt('근거 있음', d.with_evidence || 0, 'IC 관찰 이상', '#2ea043') + cnt('결정 기록', dec, '카드 중', '#bc8cff');
+  const view = '인사이트 · ' + (S.insWeek ? '지난 5거래일' : '오늘');
+  document.getElementById('title').textContent = 'Signals DB · 인사이트';
+  document.title = 'Signal Pro — Signals DB · ' + view + ' · ' + MKL[S.mk];
+  document.getElementById('crumb').innerHTML = '<span>보고 있는 화면</span> <b>Signals DB › '+esc(view)+'</b><span class="chip">시장: <b>'+esc(MKL[S.mk])+'</b></span><span class="chip">범위: <b>CMP 보유 + 상위 30 + 관심종목</b></span><span class="small">'+cards.length+'개 표시 · 행을 누르면 상세</span>';
+  document.getElementById('feedinfo').innerHTML = '<div class="small">'+esc(d.note || '')+'</div><div class="msg" role="status" aria-live="polite">'+esc(S.imsg || '')+'</div>';
+  document.getElementById('thead').innerHTML = IN_HEAD;
+  const icf = v => v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(3);
+  document.getElementById('rows').innerHTML = cards.map((c, i) => {
+    const ev = c.evidence || {}, im = c.impact || {}, dc = c.decision;
+    const chg = (c.changes || []).map(x => (x.kind === 'tech' ? '<span class="kb" style="color:var(--acc);border-color:var(--acc)">기술</span>' : kb(x.kind)) + ' <b>'+esc(x.label || '')+'</b> <span class="num">'+esc(x.text || '')+'</span>' + (x.verdict ? '<div class="small">'+esc(x.verdict)+'</div>' : '')).join('<div style="height:4px"></div>');
+    const ag = (c.agree || []).map(k => VOTE[k]).join(', '), cf = (c.conflict || []).map(k => VOTE[k]).join(', ');
+    const agt = '<div class="small" style="margin-top:4px">같은 방향: '+(ag || '없음')+(cf ? ' · <span style="color:var(--warn)">반대: '+esc(cf)+'</span>' : '')+'</div>';
+    const sig = (ev.signals || []).map(x => '<div class="small">'+esc(x.label)+': 실시간 n='+(x.live_n||0)+(x.live_ic != null ? ' IC '+icf(x.live_ic) : '')+' · 참고 '+icf(x.ref_ic)+(x.ref_t != null ? ' (t '+Number(x.ref_t).toFixed(1)+')' : '')+'</div>').join('');
+    const dtxt = dc ? '<div class="small"><b style="color:var(--fg)">'+esc(ACT[dc.action] || dc.action)+'</b>'+(dc.note ? ' · '+esc(dc.note) : '')+'<br>'+esc((dc.decided_at || '').slice(0, 16))+' UTC</div>' : '';
+    const btns = Object.entries(ACT).map(([k, l]) => '<button type="button" class="del" data-act="'+k+'" data-ci="'+i+'">'+l+'</button>').join(' ');
+    return '<tr tabindex="0" data-i="'+i+'" class="'+(S.sel===c.ticker?'sel':'')+'">'
+      + '<td class="c-date num" style="text-align:right">'+(i+1)+'<div class="small num">'+Number(c.score).toFixed(1)+'점</div>'+(S.insWeek ? '<div class="small num">'+esc((c.date||'').slice(5))+'</div>' : '')+'</td>'
+      + '<td class="c-tk"><b>'+esc(c.ticker === '_MKT' ? c.market+' 시장' : c.ticker)+'</b> <span class="tag">'+esc(c.name || '')+'</span><div class="tag">'+esc(c.market)+' · '+esc(c.tag || '')+'</div>'+(c.state ? '<div style="margin-top:3px">'+pill(c.state)+'</div>' : '')+'</td>'
+      + '<td class="c-why">'+chg+agt+'</td>'
+      + '<td class="c-info"><span class="pill" style="background:'+(EVC[ev.status]||'#6e7781')+'">'+esc(ev.text || '')+'</span>'+sig+'</td>'
+      + '<td class="c-ctx small" style="color:var(--fg3)">'+esc(im.text || '')+'<div class="small" style="margin-top:4px">반증: '+esc(c.falsifier || '')+'</div></td>'
+      + '<td class="c-info">'+dtxt+'<div class="bar" style="gap:4px;margin-top:4px">'+btns+'</div><input class="dnote" data-ni="'+i+'" maxlength="300" placeholder="한 줄 이유 (선택)" aria-label="'+esc(c.ticker)+' 결정 이유" style="margin-top:4px;width:100%;min-height:30px;padding:4px 8px;border-radius:6px;border:1px solid #30363d;background:var(--bg2);color:var(--fg);font:inherit"></td></tr>';
+  }).join('') || '<tr><td colspan="6" class="empty">'+(S.insWeek ? '지난 5거래일 카드가 없습니다.' : '오늘 카드가 없습니다. 첫 카드는 이 기능이 배포된 뒤 첫 매일 수집 때 만들어집니다.')+'</td></tr>';
+}
+async function decideIN(i, action) {
+  const c = (S.shown || [])[i]; if (!c) return;
+  const inp = document.querySelector('input.dnote[data-ni="'+i+'"]'), note = inp ? inp.value.trim() : '';
+  try {
+    const r = await fetch('/api/signals/insights/decision', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({date:c.date, market:c.market, ticker:c.ticker, action, note})});
+    if (r.status === 401) { location.href = '/pages?next=/'; return; }
+    const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+    c.decision = j; S.imsg = c.ticker + ': ' + ACT[action] + ' 기록함' + (note ? ' (' + note + ')' : '') + '. 주간 회고에서 결과와 맞춰 봅니다.';
+  } catch (e) { S.imsg = '기록하지 못했습니다: ' + e.message; }
+  renderIN();
+}
 async function wlApi(method, body, q) {
   const r = await fetch('/api/signals/watchlist' + (q || ''), method === 'GET' ? {} : {method, headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
   if (r.status === 401) { location.href = '/pages?next=/'; throw new Error('로그인 필요'); }
