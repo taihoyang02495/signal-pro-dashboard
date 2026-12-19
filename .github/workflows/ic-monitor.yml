@@ -1,0 +1,55 @@
+name: IC monitor (weekly signal scorecard)
+
+# Scores every measurable signal in lib/signal_registry.py with rank IC, as fixed in
+# research/results/ic_monitor_prereg.md. Display only: nothing here changes a rank,
+# weight, warning or trade. Writes signal_ic / signal_overlap; the scorecard is also in
+# the run summary, which the Sunday weekly retro reads.
+#
+# Sat 23:17 UTC (Sun 07:17 SGT): after the Friday US session is stored and before the
+#   Sunday 09:39 UTC retro. Off-minute: GitHub delays fires at :00/:30.
+# pull_request: the same run against the real tables, read-only (--dry-run).
+on:
+  schedule:
+    - cron: '17 23 * * 6'
+  workflow_dispatch:
+  pull_request:
+    paths: ['lib/ic_monitor.py', 'lib/signal_registry.py', 'scripts/ic_monitor.py',
+            '.github/workflows/ic-monitor.yml']
+
+concurrency:
+  group: ic-monitor-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: setup-python
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-py${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'scripts/requirements.txt') }}
+      - name: Install dependencies
+        run: |
+          if [ -x .venv/bin/python ] && .venv/bin/python -c '' 2>/dev/null; then
+            echo "venv OK: $(.venv/bin/python -V)"
+          else
+            rm -rf .venv
+            python -m venv .venv
+            .venv/bin/pip install -r requirements.txt -r scripts/requirements.txt
+          fi
+      - name: Score signals
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            .venv/bin/python scripts/ic_monitor.py --dry-run
+          else
+            .venv/bin/python scripts/ic_monitor.py
+          fi
