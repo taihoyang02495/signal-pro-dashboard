@@ -91,6 +91,9 @@ def impact(tag) -> dict:
     if rank is not None and rank <= 30:
         return {"held": False, "rank": rank, "weight": 2,
                 "text": f"비보유, 순위 {rank} (21-30위): 편입은 20위 안 이름이 먼저"}
+    if rank is not None:   # the Signals DB scope takes the top 30 NON-held names, so ranks run past 30
+        return {"held": False, "rank": rank, "weight": 1,
+                "text": f"비보유, 순위 {rank} (30위 밖): CMP 편입 대상 아님"}
     return {"held": False, "rank": rank, "weight": 1, "text": "CMP 범위 밖"}
 
 

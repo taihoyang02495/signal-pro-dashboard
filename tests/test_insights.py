@@ -80,6 +80,7 @@ def test_impact_rules():
     assert "20위 안" in INS.impact("체크리스트 #12")["text"]
     assert "21-30위" in INS.impact("체크리스트 #25")["text"]
     assert INS.impact("관심종목")["weight"] == 1.5
+    assert INS.impact("체크리스트 #37")["text"] == "비보유, 순위 37 (30위 밖): CMP 편입 대상 아님"
     assert INS.rank_of("체크리스트 #3") == 3 and INS.rank_of("CMP 보유") is None
     print("  ok    portfolio impact text and weights")
 
