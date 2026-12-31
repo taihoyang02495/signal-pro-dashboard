@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -30,6 +31,31 @@ from lib.rewrite_guard import recent as recent_rewrites  # noqa: E402
 from lib.turso_db import execute  # noqa: E402
 
 MARKETS = ("US", "KR", "TW")
+ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "research", "data", ".env.turso")
+
+
+def load_env(path: str = ENV_FILE) -> None:
+    """Read NAME=value lines from the gitignored dotfile into os.environ.
+
+    Replaces `set -a && . research/data/.env.turso` in the scheduled task: Claude
+    Code cannot pre-approve `set -a`, so every unattended run stopped there.
+    As with that command, the file wins over a value already set. No file
+    (CI, cloud): nothing happens. Never prints a value.
+    """
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8-sig") as fh:
+        for line in fh:
+            m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)=(.*)", line)
+            if not m:
+                continue
+            value = m.group(2).strip()
+            if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+                value = value[1:value.find(value[0], 1)]
+            else:
+                value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0].strip()
+            os.environ[m.group(1)] = value
 
 
 def _age_h(ts: str, now: datetime) -> float | None:
@@ -151,6 +177,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    load_env()
+    if not (os.environ.get("TURSO_DATABASE_URL") and os.environ.get("TURSO_AUTH_TOKEN")):
+        print(f"alert_digest: TURSO_DATABASE_URL / TURSO_AUTH_TOKEN not set, looked in {ENV_FILE}",
+              file=sys.stderr)
+        return 2
     d = collect()
     print(json.dumps(d, indent=2, default=str) if args.json else render(d))
     return 1 if any(a["severity"] == "page" for a in d["alerts"]) else 0
