@@ -46,5 +46,7 @@ the regime-style doc https://claude.ai/artifact/GL6gZhDkp8pBSX7H6QMu79):
 2. Technical states (`--tech file.json`, or from Turso).
 3. For each variant: `FS_DATA=... python research/harness/cmp_backfill.py OUTDIR --variant V
    --tech tech.json --static-dir cmp_data` (OUTDIR outside the repo).
+   Then `FS_DATA=... python scripts/cmp_lens.py` (cmp_data/lens.json, the philosophy card on
+   /portfolio; display only) and commit it.
 4. (Superseded by the weekly decision; the backfill is kept for the hypothetical record.)
 5. Commit and push cmp_data. The trading decisions come from the weekly steps above.

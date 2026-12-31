@@ -8,6 +8,8 @@ portfolio_api.py — read side of the checklist model portfolio (scripts/cmp_boo
       the full checklist of a decision (latest by default)
   GET /api/portfolio/config, /api/portfolio/backfill?variant=regime|static&market=US|KR|TW
       the 5-year hypothetical backfill (files in cmp_data/, behind the site lock)
+  GET /api/portfolio/lens
+      investment-philosophy checks on the latest decision (scripts/cmp_lens.py, display only)
   POST /api/portfolio/warning-note  {market, ticker, onset_date, kind, followed, note}
       the owner's own record on a review warning: followed = "따름" | "무시" | ""
 
@@ -151,6 +153,11 @@ def warning_note():
 @app.route("/api/portfolio/config")
 def portfolio_config():
     return Response(open(os.path.join(CMP_DATA, "config.json"), "rb").read(), mimetype="application/json")
+
+
+@app.route("/api/portfolio/lens")
+def portfolio_lens():
+    return Response(open(os.path.join(CMP_DATA, "lens.json"), "rb").read(), mimetype="application/json")
 
 
 @app.route("/api/portfolio/backfill")

@@ -1,0 +1,3558 @@
+{
+ "asof": "2026-11-30",
+ "decision_id": "2026-12-20",
+ "hurdle": 9.95,
+ "cycles": [
+  {
+   "cycle": "경기",
+   "label": "ISM 제조업 PMI",
+   "unit": "",
+   "value": 55.4,
+   "chg6m": 1.4,
+   "pctile": 0.64
+  },
+  {
+   "cycle": "신용",
+   "label": "미국 하이일드 스프레드",
+   "unit": "%",
+   "value": 3.52,
+   "chg6m": 0.95,
+   "pctile": 0.31
+  },
+  {
+   "cycle": "신용",
+   "label": "미국 2년-10년 금리차",
+   "unit": "bp",
+   "value": 19.18,
+   "chg6m": -23.56,
+   "pctile": 0.2
+  },
+  {
+   "cycle": "신용",
+   "label": "미국 10년물 금리",
+   "unit": "%",
+   "value": 4.95,
+   "chg6m": 0.52,
+   "pctile": 1.0
+  },
+  {
+   "cycle": "신용",
+   "label": "미국 10년물 실질금리",
+   "unit": "%",
+   "value": 2.79,
+   "chg6m": 0.77,
+   "pctile": 1.0
+  },
+  {
+   "cycle": "신용",
+   "label": "달러지수",
+   "unit": "",
+   "value": 104.39,
+   "chg6m": 5.45,
+   "pctile": 0.92
+  }
+ ],
+ "cycles_missing": [
+  {
+   "cycle": "기술",
+   "why": "측정 지표를 아직 정하지 않았습니다"
+  },
+  {
+   "cycle": "심리",
+   "why": "측정 지표를 아직 정하지 않았습니다"
+  }
+ ],
+ "markets": {
+  "US": {
+   "names": {
+    "MU": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "SNDK": {
+     "grp": null,
+     "share": null
+    },
+    "VLO": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "VTRS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "MPC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PSX": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "BE": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "EG": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "TGT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MRNA": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "NUE": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "HAS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "IVZ": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "SWK": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "SMCI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CNC": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "BEN": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "STLD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CF": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HST": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "WDC": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "HPE": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "FIX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BG": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "FDX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BBY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EXPE": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "ADM": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "GNRC": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "F": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "MAR": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "GPN": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "LITE": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "EXPD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KDP": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "ABNB": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "HUM": {
+     "grp": null,
+     "share": null
+    },
+    "CFG": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "STX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ED": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "ROST": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KEY": {
+     "grp": "R",
+     "share": 0.6
+    },
+    "REGN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "STT": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "SBUX": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "APA": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "FCX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EBAY": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "INCY": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "CPAY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "DVA": {
+     "grp": null,
+     "share": null
+    },
+    "VRT": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "NEM": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "PCG": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "CVS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "C": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "COF": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "ALL": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "TWLO": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "AIZ": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "DAL": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "DD": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "NVDA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MRVL": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "SJM": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "LLY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "VZ": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ECHO": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "FITB": {
+     "grp": "W",
+     "share": 0.85
+    },
+    "CB": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "AMD": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "USB": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "WSM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "DG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TXT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PNW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "UAL": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "MRK": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "FISV": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "RVTY": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "TPR": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "TRV": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "DLTR": {
+     "grp": "R",
+     "share": 0.6
+    },
+    "DOC": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "GWW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BIIB": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "RL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ILMN": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "GRMN": {
+     "grp": null,
+     "share": null
+    },
+    "WELL": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "MTB": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "LUV": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "EIX": {
+     "grp": "W",
+     "share": 0.35
+    },
+    "COHR": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "XYZ": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "EVRG": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "NWSA": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "SPG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BXP": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "NTAP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SYF": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ZBH": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "KIM": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "LYB": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "DRI": {
+     "grp": null,
+     "share": null
+    },
+    "GILD": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "FOX": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "EOG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "YUM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FSLR": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "AES": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "VICI": {
+     "grp": "R",
+     "share": 0.55
+    },
+    "AIG": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "DVN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CCL": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "GEV": {
+     "grp": null,
+     "share": null
+    },
+    "DOW": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "GL": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "EL": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "MAS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "PWR": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "OKTA": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "ACGL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "APTV": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "JCI": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "T": {
+     "grp": "R",
+     "share": 0.75
+    },
+    "TER": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FOXA": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "MSCI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PNC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NDSN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CRWD": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "CIEN": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "IRM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "OMC": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "WAB": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "OXY": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "CMCSA": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "NWS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "CRL": {
+     "grp": "R",
+     "share": 0.6
+    },
+    "CTSH": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CVX": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "NTRS": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "P": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "DELL": {
+     "grp": null,
+     "share": null
+    },
+    "ES": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "UHS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CI": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "TFC": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "SOLV": {
+     "grp": null,
+     "share": null
+    },
+    "AMZN": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "CSX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IEX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ULTA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ABBV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BNY": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "D": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "AMGN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "RCL": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "RF": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EME": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FE": {
+     "grp": null,
+     "share": null
+    },
+    "MO": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "BMY": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "KEYS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MET": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "UNP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PFG": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "GPC": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "PFE": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "SYY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "URI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HII": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CBOE": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "AMCR": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "FLEX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MNST": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ADBE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FANG": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "ELV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HSIC": {
+     "grp": null,
+     "share": null
+    },
+    "EXC": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "ALLE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SWKS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "FDS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ETR": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "EQIX": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "AWK": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "AME": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FTV": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "AEE": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "DIS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "UPS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EMR": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "PANW": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "MCK": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "PRU": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "HIG": {
+     "grp": null,
+     "share": null
+    },
+    "BKNG": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "DECK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BDX": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "REG": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "CSGP": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "AMAT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "Q": {
+     "grp": null,
+     "share": null
+    },
+    "ALB": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "JBHT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "META": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EXR": {
+     "grp": "W",
+     "share": 0.35
+    },
+    "KHC": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "LH": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "PPL": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "MCHP": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "SNPS": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "FAST": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CVNA": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "GD": {
+     "grp": null,
+     "share": null
+    },
+    "PLD": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "PH": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PCAR": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TXN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CNP": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "PNR": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IFF": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "LMT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CMI": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "CCI": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "LNT": {
+     "grp": null,
+     "share": null
+    },
+    "VRSN": {
+     "grp": null,
+     "share": null
+    },
+    "DUK": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "V": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "VTR": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "COP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CINF": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "DOV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ATO": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "HBAN": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "AEP": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "GEN": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "GS": {
+     "grp": null,
+     "share": null
+    },
+    "DLR": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "J": {
+     "grp": "R",
+     "share": 0.55
+    },
+    "PKG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "VLTO": {
+     "grp": null,
+     "share": null
+    },
+    "BAX": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "O": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "DASH": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "PM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TJX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ALGN": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "INVH": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "CAT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "XEL": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "VMRK": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "PSA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "XOM": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "DE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PPG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PLTR": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "INTC": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "GOOGL": {
+     "grp": null,
+     "share": null
+    },
+    "ODFL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SW": {
+     "grp": null,
+     "share": null
+    },
+    "FRT": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "BAC": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "GOOG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ZBRA": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "DDOG": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "SNA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ESS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "PHM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NI": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "WFC": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "DGX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "RJF": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HRL": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "ACN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HON": {
+     "grp": null,
+     "share": null
+    },
+    "DXCM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AFL": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "TROW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CHD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WAT": {
+     "grp": "W",
+     "share": 0.9
+    },
+    "MDLZ": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "CASY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IQV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SRE": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "MDT": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "FERG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CHTR": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "PYPL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "LRCX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AVGO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FFIV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KMB": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WST": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "UBER": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "CBRE": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "ETN": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ADI": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "NSC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WEC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SO": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "JPM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IR": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "PG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CSCO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "RTX": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "AAPL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NXPI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CTAS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NDAQ": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MMM": {
+     "grp": null,
+     "share": null
+    },
+    "LDOS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "TT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "STZ": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "ROP": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "DHI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ROK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TEL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CDW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ANET": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ON": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "BLK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TDY": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "RDDT": {
+     "grp": null,
+     "share": null
+    },
+    "GEHC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ITW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HUBB": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KLAC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BF-B": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TMO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "UNH": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SCHW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "LHX": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "BR": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "A": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AVY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CEG": {
+     "grp": "C",
+     "share": 0.81
+    },
+    "JKHY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "GLW": {
+     "grp": null,
+     "share": null
+    },
+    "BRK-B": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "L": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "KR": {
+     "grp": null,
+     "share": null
+    },
+    "NEE": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "APH": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PTC": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "PAYX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NOC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AKAM": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "TKO": {
+     "grp": "W",
+     "share": 0.35
+    },
+    "VEEV": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "HCA": {
+     "grp": null,
+     "share": null
+    },
+    "MA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AOS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BALL": {
+     "grp": "W",
+     "share": 0.85
+    },
+    "UDR": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "COO": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "JNJ": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PEG": {
+     "grp": "R",
+     "share": 0.75
+    },
+    "HD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TMUS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "DTE": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "WDAY": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "JBL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TPL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AMT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CRM": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "DHR": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "AMP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "VRTX": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "COST": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "RMD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TTWO": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "CMS": {
+     "grp": "W",
+     "share": 0.95
+    },
+    "HPQ": {
+     "grp": "R",
+     "share": 0.75
+    },
+    "RSG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MSFT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "STE": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "CPRT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ADP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ICE": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "LIN": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "TECH": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "HAL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CMG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TSCO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NCLH": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "MOS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "TRGP": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "FTNT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EW": {
+     "grp": "W",
+     "share": 0.9
+    },
+    "MPWR": {
+     "grp": null,
+     "share": null
+    },
+    "MS": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "WRB": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CME": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "CARR": {
+     "grp": "W",
+     "share": 0.85
+    },
+    "WM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IP": {
+     "grp": null,
+     "share": null
+    },
+    "IBKR": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ORLY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TDG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ECL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "MRSH": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PGR": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "GIS": {
+     "grp": null,
+     "share": null
+    },
+    "APP": {
+     "grp": "W",
+     "share": 0.67
+    },
+    "HWM": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "IDXX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WTW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "TRMB": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "AZO": {
+     "grp": null,
+     "share": null
+    },
+    "CHRW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TSN": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "WY": {
+     "grp": "W",
+     "share": 0.3
+    },
+    "SLB": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EFX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AJG": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "ORCL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ADSK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "EXE": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "FIS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "LULU": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "INTU": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "XYL": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "NOW": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "MAA": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "LEN": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "HSY": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "IBM": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "CDNS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "PEP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BRO": {
+     "grp": "W",
+     "share": 0.9
+    },
+    "MGM": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "OKE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "CL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "QCOM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KKR": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "OTIS": {
+     "grp": null,
+     "share": null
+    },
+    "PODD": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "CAH": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "APD": {
+     "grp": "W",
+     "share": 0.8
+    },
+    "MCD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AXP": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "COR": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "TYL": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "MCO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "TSLA": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "GE": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "CRH": {
+     "grp": null,
+     "share": null
+    },
+    "BX": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "ISRG": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "DPZ": {
+     "grp": null,
+     "share": null
+    },
+    "CPT": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "APO": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "NVR": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SPGI": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "SHW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NFLX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "LVS": {
+     "grp": null,
+     "share": null
+    },
+    "MLM": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "SYK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ERIE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "LYV": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "VST": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "ZTS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "VMC": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "MSI": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ABT": {
+     "grp": "W",
+     "share": 0.95
+    },
+    "EQT": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "IT": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "KMI": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "MKC": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "BKR": {
+     "grp": "R",
+     "share": 0.65
+    },
+    "HOOD": {
+     "grp": "R",
+     "share": 0.44
+    },
+    "MTD": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "GDDY": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "SBAC": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "NRG": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "BSX": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "LOW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ARES": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "AXON": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "VRSK": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "LII": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "FICO": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ROL": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "AON": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "NKE": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WMB": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "ARE": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "CLX": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "COIN": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "BA": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "WYNN": {
+     "grp": "W",
+     "share": 0.75
+    }
+   },
+   "universe": {
+    "C": 0.555,
+    "W": 0.192,
+    "R": 0.253
+   },
+   "risk": {
+    "months": 36,
+    "n": 19,
+    "beta": 1.51,
+    "vol": 0.247,
+    "index_vol": 0.118,
+    "avg_corr": 0.18,
+    "stress": [
+     {
+      "name": "2018년 4분기",
+      "n": 17,
+      "book": -0.2347,
+      "index": -0.1353
+     },
+     {
+      "name": "2020년 2~3월",
+      "n": 19,
+      "book": -0.2714,
+      "index": -0.1957
+     },
+     {
+      "name": "2022년 1~9월",
+      "n": 19,
+      "book": -0.142,
+      "index": -0.2387
+     }
+    ]
+   }
+  },
+  "KR": {
+   "names": {
+    "402340.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "034730.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "005930.KS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "000660.KS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "008930.KS": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "032830.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "000210.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "078930.KS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "010950.KS": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "001450.KS": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "017670.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "088350.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "028670.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "007340.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "066570.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "004170.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "375500.KS": {
+     "grp": "R",
+     "share": 0.21
+    },
+    "032640.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "028050.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "096770.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "028260.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "010120.KS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "030200.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "161390.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "036460.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "007070.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "000810.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "005830.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "192820.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "120110.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "068270.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "161890.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "023530.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "000880.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "004020.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "280360.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "128940.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "010060.KS": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "267250.KS": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "298020.KS": {
+     "grp": "W",
+     "share": 0.3
+    },
+    "036570.KS": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "002790.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "003490.KS": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "006280.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "003550.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "062040.KS": {
+     "grp": null,
+     "share": null
+    },
+    "001430.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "093370.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "285130.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "009150.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "000120.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "192080.KS": {
+     "grp": "R",
+     "share": 0.7
+    },
+    "282330.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "006650.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "383220.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "011200.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "267270.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "005850.KS": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "278470.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "073240.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "086790.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "139130.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "086280.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "000990.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "011780.KS": {
+     "grp": "W",
+     "share": 0.3
+    },
+    "047040.KS": {
+     "grp": "R",
+     "share": 0.55
+    },
+    "139480.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "012750.KS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "002380.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "112610.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "006400.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "456040.KS": {
+     "grp": null,
+     "share": null
+    },
+    "483650.KS": {
+     "grp": null,
+     "share": null
+    },
+    "000720.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "055550.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "316140.KS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "001040.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "081660.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "009540.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "021240.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "005490.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "030000.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "033780.KS": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "326030.KS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "111770.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "047050.KS": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "024110.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "069620.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "105560.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "004990.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "175330.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "204320.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "241560.KS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "069960.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "012330.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "051900.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "014680.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "271560.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "443060.KS": {
+     "grp": null,
+     "share": null
+    },
+    "000150.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "298040.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "006260.KS": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "090430.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "010130.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "000240.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "001440.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "138930.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "259960.KS": {
+     "grp": "W",
+     "share": 0.85
+    },
+    "180640.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "003230.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "251270.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "015760.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "009420.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "004370.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "011070.KS": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "009830.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "018260.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "018880.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "082740.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "017800.KS": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "000100.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "011210.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "307950.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "207940.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "035420.KS": {
+     "grp": "W",
+     "share": 0.05
+    },
+    "003670.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "005940.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "000270.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "042700.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "017960.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "010140.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "071970.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "016360.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "103140.KS": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "302440.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "064400.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "329180.KS": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "051600.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "457190.KS": {
+     "grp": null,
+     "share": null
+    },
+    "138040.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "005300.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "267260.KS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "071050.KS": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "005380.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "007660.KS": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "035250.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "051910.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "079550.KS": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "034020.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "052690.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "272210.KS": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "012450.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "047810.KS": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "373220.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "097950.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "034220.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "042660.KS": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "066970.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "029780.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "006800.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "377300.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "011170.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "034230.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "323410.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "039490.KS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "454910.KS": {
+     "grp": null,
+     "share": null
+    },
+    "035720.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "008770.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "022100.KS": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "064350.KS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "352820.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "011790.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "450080.KS": {
+     "grp": null,
+     "share": null
+    },
+    "361610.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "000080.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "000670.KS": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "001680.KS": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "001800.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "002030.KS": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "002840.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "003030.KS": {
+     "grp": "W",
+     "share": 0.5
+    },
+    "003090.KS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "003240.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "004000.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "005420.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "006040.KS": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "007310.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "008730.KS": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "009240.KS": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "009970.KS": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "014820.KS": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "026960.KS": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "069260.KS": {
+     "grp": "R",
+     "share": 0.6
+    },
+    "071320.KS": {
+     "grp": "R",
+     "share": 0.55
+    },
+    "137310.KS": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "185750.KS": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "268280.KS": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "298050.KS": {
+     "grp": "W",
+     "share": 0.35
+    },
+    "300720.KS": {
+     "grp": "R",
+     "share": 0.25
+    }
+   },
+   "universe": {
+    "C": 0.156,
+    "W": 0.234,
+    "R": 0.609
+   },
+   "risk": {
+    "months": 36,
+    "n": 20,
+    "beta": 0.66,
+    "vol": 0.326,
+    "index_vol": 0.447,
+    "avg_corr": 0.31,
+    "stress": [
+     {
+      "name": "2018년 4분기",
+      "n": 19,
+      "book": -0.1169,
+      "index": -0.1133
+     },
+     {
+      "name": "2020년 2~3월",
+      "n": 19,
+      "book": -0.2164,
+      "index": -0.1654
+     },
+     {
+      "name": "2022년 1~9월",
+      "n": 20,
+      "book": -0.1865,
+      "index": -0.28
+     }
+    ]
+   }
+  },
+  "TW": {
+   "names": {
+    "2408.TW": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "2855.TW": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "2344.TW": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "3006.TW": {
+     "grp": "W",
+     "share": 0.35
+    },
+    "1303.TW": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "2451.TW": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "2337.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "6213.TW": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "1802.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "2466.TW": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "6505.TW": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "3189.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "2883.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "3037.TW": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "8046.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "5871.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3026.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "3443.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "8996.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "1326.TW": {
+     "grp": "R",
+     "share": 0.05
+    },
+    "1301.TW": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "7750.TW": {
+     "grp": null,
+     "share": null
+    },
+    "6770.TW": {
+     "grp": "R",
+     "share": 0.45
+    },
+    "1605.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "2885.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "3532.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "2637.TW": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "2615.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "5876.TW": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "2383.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2492.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "1560.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6005.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "2887.TW": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "2603.TW": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "2409.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "1101.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2609.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "3653.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "4958.TW": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "2881.TW": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "2059.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3711.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6691.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3406.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2882.TW": {
+     "grp": "W",
+     "share": 0.6
+    },
+    "6446.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "1717.TW": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "2303.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2368.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2027.TW": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "2006.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1102.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2618.TW": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "2454.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3231.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3008.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3702.TW": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "2347.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2474.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "9945.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "3665.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "3036.TW": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "4938.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "6139.TW": {
+     "grp": "C",
+     "share": 0.85
+    },
+    "3044.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2313.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2002.TW": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "2317.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "2327.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2891.TW": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "1590.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6805.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2049.TW": {
+     "grp": "R",
+     "share": 0.3
+    },
+    "3017.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6669.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2330.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2377.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "7769.TW": {
+     "grp": null,
+     "share": null
+    },
+    "2357.TW": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "2105.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2324.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "6257.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2395.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6196.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2360.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "5434.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2645.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6531.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "3481.TW": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "1503.TW": {
+     "grp": "R",
+     "share": 0.1
+    },
+    "6239.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "2301.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "8464.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1476.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3005.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2376.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2886.TW": {
+     "grp": "R",
+     "share": 0.35
+    },
+    "2353.TW": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "9904.TW": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "2890.TW": {
+     "grp": "C",
+     "share": 0.95
+    },
+    "6285.TW": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "2610.TW": {
+     "grp": "W",
+     "share": 0.75
+    },
+    "2884.TW": {
+     "grp": "W",
+     "share": 0.65
+    },
+    "2404.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2345.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2597.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2892.TW": {
+     "grp": "R",
+     "share": 0.2
+    },
+    "6415.TW": {
+     "grp": "W",
+     "share": 0.4
+    },
+    "5269.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3533.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3034.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3023.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6515.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2801.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "6442.TW": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "6526.TW": {
+     "grp": "C",
+     "share": 0.94
+    },
+    "3661.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "3045.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2379.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2385.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1216.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2412.TW": {
+     "grp": "R",
+     "share": 0.4
+    },
+    "2880.TW": {
+     "grp": "W",
+     "share": 0.7
+    },
+    "2449.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "4904.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2308.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1513.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2912.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "2812.TW": {
+     "grp": "R",
+     "share": 0.5
+    },
+    "1229.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "8210.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1504.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2356.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "2845.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2382.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "6409.TW": {
+     "grp": "C",
+     "share": 1.0
+    },
+    "1519.TW": {
+     "grp": "C",
+     "share": 0.9
+    },
+    "6789.TW": {
+     "grp": "W",
+     "share": 0.45
+    },
+    "1402.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "3706.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "2354.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2542.TW": {
+     "grp": "W",
+     "share": 0.55
+    },
+    "2207.TW": {
+     "grp": "C",
+     "share": 0.8
+    },
+    "2834.TW": {
+     "grp": "R",
+     "share": 0.15
+    },
+    "7799.TW": {
+     "grp": null,
+     "share": null
+    },
+    "5880.TW": {
+     "grp": "R",
+     "share": 0.0
+    },
+    "2633.TW": {
+     "grp": "R",
+     "share": 0.25
+    },
+    "6919.TW": {
+     "grp": null,
+     "share": null
+    },
+    "2838.TW": {
+     "grp": "R",
+     "share": 0.0
+    }
+   },
+   "universe": {
+    "C": 0.493,
+    "W": 0.192,
+    "R": 0.315
+   },
+   "risk": {
+    "months": 36,
+    "n": 20,
+    "beta": 1.57,
+    "vol": 0.472,
+    "index_vol": 0.237,
+    "avg_corr": 0.34,
+    "stress": [
+     {
+      "name": "2018년 4분기",
+      "n": 18,
+      "book": -0.1151,
+      "index": -0.1161
+     },
+     {
+      "name": "2020년 2~3월",
+      "n": 18,
+      "book": -0.1658,
+      "index": -0.1532
+     },
+     {
+      "name": "2022년 1~9월",
+      "n": 19,
+      "book": -0.255,
+      "index": -0.2305
+     }
+    ]
+   }
+  }
+ }
+}
