@@ -225,5 +225,6 @@ HD Hyundai Marine Solution: the video's +18% in three bars was not found with th
 
 ## Checks
 
-- Signals re-derived with a separate plain-Python script for four KR names: dates identical.
+- Signals re-derived with a separate plain-Python script for four KR names: 22 of 23 dates identical. The other (062040, 2024-09-12 vs
+  2024-11-04) falls within 34 sessions of the listing, where the runner still waits for the MACD signal line to warm up.
 - Survivorship: missing delisted names flatter a buy-the-crash rule more than the earlier trend rules.
