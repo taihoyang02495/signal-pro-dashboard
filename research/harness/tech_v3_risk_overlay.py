@@ -47,7 +47,7 @@ def steps(C, A, back, half, full, atr, chk):
         s, hi = 0.0, 0.0
         for t in range(C.shape[0]):
             c = C[t, j]
-            if np.isnan(c):
+            if np.isnan(c) or A[t, j] == 0:                    # no price, or a halted stock with zero ATR
                 w[t, j] = s
                 continue
             if s > 0:
