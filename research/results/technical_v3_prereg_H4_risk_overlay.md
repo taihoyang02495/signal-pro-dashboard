@@ -32,3 +32,9 @@ over constant weight).
 
 ## Stated before the run
 Every rule should cut drawdown against buy-and-hold. Few or none will beat constant weight clearly. Single-stock gaps (earnings) pass any stop.
+
+## Amendment, after the 2010-22 grid and before TEST was opened
+The registered pick is vol25, weekly check. It has no full exit and its 2010-22 median book drawdown was -28%, so it does not do what
+the owner asked for. Two more rules are opened on TEST, chosen on 2010-22 only: **donch_55_120 weekly** (best-scoring family with a full
+exit, fewest changes) and **vol25_200 weekly** (the only weekly rule with a full exit whose median book drawdown was within -20%).
+badge_20_120 is opened with the weekly check. Extra looks add no new configurations to the 108.
