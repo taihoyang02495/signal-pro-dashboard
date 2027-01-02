@@ -166,6 +166,9 @@ class Panel:
         r, used = sleeve(self.P, w, self.side)
         r, used, h = r[a:z][:, cols], used[a:z][:, cols], self.hold[a:z][:, cols]
         live = self.P["Close"].iloc[a:z, cols].bfill().notna().to_numpy()     # ended names stay as cash in every version
+        if self.mk == "US":      # out of the index and under $1 (OTC shells such as BIGGQ, FRCB): prices are noise, all versions go to cash
+            C, M = self.P["Close"].iloc[a:z, cols].to_numpy(), self.P["member"].iloc[a:z, cols].to_numpy()
+            live &= ~np.maximum.accumulate((C < 1) & ~M, axis=0)
         r, h = np.where(live, r, 0), np.where(live, h, 0)
         avg = np.where(live, used, 0).sum(axis=0) / live.sum(axis=0)
         k = avg * h
