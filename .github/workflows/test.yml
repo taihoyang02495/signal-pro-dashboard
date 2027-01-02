@@ -9,7 +9,7 @@ on:
             'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'scripts/model_portfolio.py', 'scripts/freshness_check.py', 'scripts/actions_usage.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py', 'lib/rewrite_guard.py', 'lib/pit_flips.py', 'lib/ic_monitor.py', 'lib/signal_registry.py', 'scripts/ic_monitor.py', 'lib/insights.py', 'scripts/insights_daily.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
-            'scripts/preliminary_research.py', 'research/harness/**',
+            'scripts/preliminary_research.py', 'scripts/cmp_lens.py', 'research/harness/**',
             'tests/**', '.github/workflows/test.yml',
             '.github/workflows/collect-*.yml', 'vercel.json',
             'lib/signaldb_*.py', 'lib/bbg_store.py', 'scripts/signaldb_*.py', 'scripts/bbg_values_load.py', 'api/signals_index.py', 'lib/watchlist.py', 'scripts/trend_extra.py', 'api/api.py']
@@ -18,7 +18,7 @@ on:
             'scripts/collect_signals.py', 'scripts/fill_gaps.py', 'lib/universe_builder.py', 'scripts/alert_issue.py', 'scripts/model_portfolio.py', 'scripts/freshness_check.py', 'scripts/actions_usage.py', 'lib/signal_pro.py', 'lib/digest_renderer.py', 'lib/selection.py',
             'lib/edgar_catalysts.py', 'lib/flips_history.py', 'lib/xfactor.py', 'lib/rewrite_guard.py', 'lib/pit_flips.py', 'lib/ic_monitor.py', 'lib/signal_registry.py', 'scripts/ic_monitor.py', 'lib/insights.py', 'scripts/insights_daily.py',
             'scripts/performance_tracker.py', 'scripts/xsection_score.py',
-            'scripts/preliminary_research.py', 'research/harness/**', 'tests/**',
+            'scripts/preliminary_research.py', 'scripts/cmp_lens.py', 'research/harness/**', 'tests/**',
             '.github/workflows/collect-*.yml', 'vercel.json',
             'lib/signaldb_*.py', 'lib/bbg_store.py', 'scripts/signaldb_*.py', 'scripts/bbg_values_load.py', 'api/signals_index.py', 'lib/watchlist.py', 'scripts/trend_extra.py', 'api/api.py']
   workflow_dispatch:
@@ -172,6 +172,8 @@ jobs:
           python tests/test_trend_shadow_monthly.py
           python tests/test_portfolio_warning_note.py
           python tests/test_cmp_v2.py
+          python tests/test_quality_core.py
+          python tests/test_cmp_lens.py
           python tests/test_cmp_weekly.py
           python tests/test_site_auth.py
           python tests/test_signaldb.py
