@@ -199,6 +199,7 @@ jobs:
           python tests/test_tech_v3_trend_ride.py
           python tests/test_tech_v3_risk_overlay.py
           python tests/test_tech_v3_cross_exit.py
+          python tests/test_tech_v3_disparity.py
           # Every KR/TW/US session 2024-27: closed_session at the moments that bit,
           # holidays, half days, a collect fire after every close, verified holiday facts.
           python tests/test_calendar_contract.py
